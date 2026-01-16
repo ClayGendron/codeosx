@@ -1,0 +1,53 @@
+# Build artifacts
+build/
+*.o
+*.a
+*.so
+*.dylib
+
+# Executables
+codeosx
+test_*
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Dependencies (if vendored)
+deps/bearssl/build/
+deps/sqlite/build/
+
+# Session database
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Logs and debug files
+*.log
+*.dSYM/
+
+# Test artifacts
+tests/*.o
+tests/test_*
+
+# Local configuration
+.env
+.env.local
+config.local.json
+.claude/settings.local.json
+
+# Temporary files
+*.tmp
+tmp/
+
+# Core dumps
+core
+core.*
+
+# Valgrind output
+valgrind-*.log
