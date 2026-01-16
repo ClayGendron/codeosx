@@ -172,11 +172,13 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
                              ANSI_GREEN, ANSI_RESET);
         }
         else if (strcmp(tool_name, "read_file") == 0) {
-            /* Count lines */
+            /* Count lines in content field */
             int line_count = 0;
             const char *p;
-            if (result && result->valuestring) {
-                p = result->valuestring;
+            /* Result is an object with {"success":true, "content":"..."} */
+            field = cJSON_GetObjectItem(result, "content");
+            if (field && field->valuestring) {
+                p = field->valuestring;
                 while (*p) {
                     if (*p == '\n') line_count++;
                     p++;
@@ -188,8 +190,8 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
                              line_count, line_count == 1 ? "" : "s");
         }
         else if (strcmp(tool_name, "write_file") == 0) {
-            /* Show bytes written */
-            field = cJSON_GetObjectItem(result, "bytes_written");
+            /* Show bytes written from size field */
+            field = cJSON_GetObjectItem(result, "size");
             if (field && cJSON_IsNumber(field)) {
                 offset += snprintf(output + offset, output_size - offset,
                                  "%s[OK]%s Wrote %d bytes",
@@ -207,10 +209,18 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
                              ANSI_GREEN, ANSI_RESET);
         }
         else if (strcmp(tool_name, "list_directory") == 0) {
-            /* Count files */
+            /* Count files from count field */
             int file_count = 0;
-            if (result && cJSON_IsArray(result)) {
-                file_count = cJSON_GetArraySize(result);
+            /* Result is {"success":true, "entries":[...], "count":N} */
+            field = cJSON_GetObjectItem(result, "count");
+            if (field && cJSON_IsNumber(field)) {
+                file_count = field->valueint;
+            } else {
+                /* Fallback: count entries array */
+                field = cJSON_GetObjectItem(result, "entries");
+                if (field && cJSON_IsArray(field)) {
+                    file_count = cJSON_GetArraySize(field);
+                }
             }
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Found %d item%s",
@@ -218,10 +228,20 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
                              file_count, file_count == 1 ? "" : "s");
         }
         else if (strcmp(tool_name, "grep") == 0 || strcmp(tool_name, "glob") == 0) {
-            /* Count matches */
+            /* Count matches from count field */
             int match_count = 0;
-            if (result && cJSON_IsArray(result)) {
-                match_count = cJSON_GetArraySize(result);
+            /* For grep: {"success":true, "matches":[...], "count":N} */
+            /* For glob: {"success":true, "files":[...], "count":N} */
+            field = cJSON_GetObjectItem(result, "count");
+            if (field && cJSON_IsNumber(field)) {
+                match_count = field->valueint;
+            } else {
+                /* Fallback: try "matches" or "files" array */
+                field = cJSON_GetObjectItem(result, "matches");
+                if (!field) field = cJSON_GetObjectItem(result, "files");
+                if (field && cJSON_IsArray(field)) {
+                    match_count = cJSON_GetArraySize(field);
+                }
             }
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Found %d match%s",
