@@ -9,7 +9,7 @@ TARGET = codeosx
 VERSION = 0.1.0-alpha
 
 # Source files
-SOURCES = src/main.c src/config.c src/util.c
+SOURCES = src/main.c src/config.c src/util.c src/cJSON.c
 OBJECTS = $(SOURCES:.c=.o)
 
 # BearSSL configuration
