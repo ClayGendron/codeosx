@@ -151,6 +151,7 @@ int parse_questions(const char *input_json, ui_state_t *state) {
  */
 static void clear_ui_lines(int num_lines) {
     int i;
+    fprintf(stderr, "[DEBUG] Clearing %d lines\n", num_lines);
     for (i = 0; i < num_lines; i++) {
         printf("\r\033[A\033[2K");  /* Move to start, move up, clear line */
     }
@@ -245,23 +246,39 @@ static void render_question_inline(ui_state_t *state) {
 
 /*
  * Count lines that will be rendered
+ * MUST match render_question_inline() exactly!
  */
 static int count_render_lines(ui_state_t *state) {
     question_t *q;
     int lines;
     int i;
+    int term_width;
+    int max_desc_len;
+    int total;
 
     q = &state->questions[state->current_question];
-    lines = 4;  /* Header + question + blank + instructions */
+    term_width = terminal_get_width();
 
+    /* Use same logic as render function */
+    max_desc_len = (term_width > 70) ? (term_width - 10) : 60;
+
+    /* Header section: header + blank + question + blank = 4 lines */
+    lines = 4;
+
+    /* Options */
     for (i = 0; i < q->num_options; i++) {
         lines++;  /* Option line */
-        if (q->options[i].description && strlen(q->options[i].description) < 60) {
-            lines++;  /* Description line */
+        /* Description line - use same check as render! */
+        if (q->options[i].description) {
+            lines++;  /* Always count description if it exists (we truncate if needed) */
         }
     }
 
-    return lines + 2;  /* Extra spacing */
+    /* Blank line + instructions line = 2 lines */
+    total = lines + 2;
+    fprintf(stderr, "[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
+            term_width, max_desc_len, total);
+    return total;
 }
 
 /*
@@ -330,6 +347,7 @@ int run_interactive_ui(ui_state_t *state) {
                     q->current_selection--;
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
                 }
                 break;
 
@@ -338,14 +356,22 @@ int run_interactive_ui(ui_state_t *state) {
                     q->current_selection++;
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
                 }
                 break;
 
             case KEY_SPACE:
+                fprintf(stderr, "[DEBUG] Space pressed: multiSelect=%d, current_selection=%d, num_options=%d, has_custom=%d\n",
+                        q->multiSelect, q->current_selection, q->num_options, q->has_custom_option);
                 if (q->multiSelect && q->current_selection < q->num_options - q->has_custom_option) {
                     q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
+                    fprintf(stderr, "[DEBUG] Toggled option %d to selected=%d\n",
+                            q->current_selection, q->options[q->current_selection].selected);
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
+                } else {
+                    fprintf(stderr, "[DEBUG] Space press ignored (condition failed)\n");
                 }
                 break;
 
