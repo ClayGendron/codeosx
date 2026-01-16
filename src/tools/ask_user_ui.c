@@ -1,0 +1,466 @@
+/*
+ * ask_user_ui.c - Rich interactive UI for ask_user tool
+ *
+ * Implements Claude Code-style question interface (inline, non-invasive)
+ *
+ * Compatible with: Mac OS X 10.0+ (GNU C89)
+ */
+
+#include "ask_user_ui.h"
+#include "../terminal.h"
+#include "../cJSON.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MIN(a,b) ((a) < (b) ? (a) : (b))
+#define MAX(a,b) ((a) > (b) ? (a) : (b))
+
+/* Forward declarations */
+static int parse_option(cJSON *option_json, option_t *opt);
+static void render_question_inline(ui_state_t *state);
+static void clear_ui_lines(int num_lines);
+
+/*
+ * Parse a single option from JSON
+ */
+static int parse_option(cJSON *option_json, option_t *opt) {
+    cJSON *label;
+    cJSON *description;
+
+    if (!option_json || !opt) return -1;
+
+    label = cJSON_GetObjectItem(option_json, "label");
+    if (!label || !cJSON_IsString(label)) return -1;
+
+    opt->label = strdup(label->valuestring);
+    if (!opt->label) return -1;
+
+    description = cJSON_GetObjectItem(option_json, "description");
+    if (description && cJSON_IsString(description)) {
+        opt->description = strdup(description->valuestring);
+    } else {
+        opt->description = NULL;
+    }
+
+    opt->selected = 0;
+    return 0;
+}
+
+/*
+ * Parse questions from JSON input
+ */
+int parse_questions(const char *input_json, ui_state_t *state) {
+    cJSON *root;
+    cJSON *questions_array;
+    cJSON *question_obj;
+    cJSON *question_text;
+    cJSON *header;
+    cJSON *multiSelect;
+    cJSON *options_array;
+    cJSON *option_json;
+    int q_idx;
+    int opt_idx;
+    question_t *q;
+
+    if (!input_json || !state) return -1;
+
+    memset(state, 0, sizeof(ui_state_t));
+
+    root = cJSON_Parse(input_json);
+    if (!root) return -1;
+
+    questions_array = cJSON_GetObjectItem(root, "questions");
+    if (!cJSON_IsArray(questions_array)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+
+    state->num_questions = 0;
+    q_idx = 0;
+
+    cJSON_ArrayForEach(question_obj, questions_array) {
+        if (q_idx >= MAX_QUESTIONS) break;
+
+        q = &state->questions[q_idx];
+
+        /* Parse question text */
+        question_text = cJSON_GetObjectItem(question_obj, "question");
+        if (!question_text || !cJSON_IsString(question_text)) continue;
+        q->question = strdup(question_text->valuestring);
+
+        /* Parse header */
+        header = cJSON_GetObjectItem(question_obj, "header");
+        if (header && cJSON_IsString(header)) {
+            q->header = strdup(header->valuestring);
+        }
+
+        /* Parse multiSelect */
+        multiSelect = cJSON_GetObjectItem(question_obj, "multiSelect");
+        q->multiSelect = (multiSelect && cJSON_IsBool(multiSelect) && cJSON_IsTrue(multiSelect));
+
+        /* Parse options */
+        options_array = cJSON_GetObjectItem(question_obj, "options");
+        if (!cJSON_IsArray(options_array)) {
+            free(q->question);
+            if (q->header) free(q->header);
+            continue;
+        }
+
+        q->num_options = 0;
+        opt_idx = 0;
+
+        cJSON_ArrayForEach(option_json, options_array) {
+            if (opt_idx >= MAX_OPTIONS - 1) break;
+
+            if (parse_option(option_json, &q->options[opt_idx]) == 0) {
+                opt_idx++;
+            }
+        }
+
+        q->num_options = opt_idx;
+
+        /* Add "Type something" option */
+        q->options[opt_idx].label = strdup("Type something");
+        q->options[opt_idx].description = NULL;
+        q->options[opt_idx].selected = 0;
+        q->num_options++;
+        q->has_custom_option = 1;
+
+        q->current_selection = 0;
+        q->answer = NULL;
+        q->custom_answer = NULL;
+
+        q_idx++;
+        state->num_questions++;
+    }
+
+    cJSON_Delete(root);
+    return (state->num_questions > 0) ? 0 : -1;
+}
+
+/*
+ * Clear N lines upward (for re-rendering)
+ */
+static void clear_ui_lines(int num_lines) {
+    int i;
+    for (i = 0; i < num_lines; i++) {
+        printf("\033[A\033[2K");  /* Move up and clear line */
+    }
+}
+
+/*
+ * Render question inline (simplified, no full-screen takeover)
+ */
+static void render_question_inline(ui_state_t *state) {
+    question_t *q;
+    int i;
+    option_t *opt;
+
+    q = &state->questions[state->current_question];
+
+    /* Question header with progress */
+    printf("\033[1m[Question %d/%d", state->current_question + 1, state->num_questions);
+    if (q->header) {
+        printf(" - %s", q->header);
+    }
+    printf("]\033[0m\n");
+
+    /* Question text */
+    printf("\n%s\n\n", q->question);
+
+    /* Options */
+    for (i = 0; i < q->num_options; i++) {
+        opt = &q->options[i];
+
+        /* Cursor */
+        if (i == q->current_selection) {
+            printf("\033[1m❯ ");  /* Bold arrow */
+        } else {
+            printf("  ");
+        }
+
+        /* Checkbox or number */
+        if (q->multiSelect) {
+            printf("[%s] ", opt->selected ? "✔" : " ");
+        } else {
+            printf("%d. ", i + 1);
+        }
+
+        /* Label */
+        printf("%s", opt->label);
+
+        /* Selection marker */
+        if (i == q->current_selection) {
+            printf(" \033[2m←\033[0m");  /* Dim arrow */
+        }
+
+        printf("\n");
+
+        /* Description (if present and short) */
+        if (opt->description && strlen(opt->description) < 60) {
+            printf("     \033[2m%s\033[0m\n", opt->description);
+        }
+    }
+
+    /* Instructions */
+    printf("\n\033[2m");
+    if (q->multiSelect) {
+        printf("↑↓: Navigate · Space: Toggle · Enter: Next · Tab: Jump · Esc: Cancel");
+    } else {
+        printf("↑↓: Navigate · Enter: Select · Tab: Next question · Esc: Cancel");
+    }
+    printf("\033[0m\n");
+}
+
+/*
+ * Count lines that will be rendered
+ */
+static int count_render_lines(ui_state_t *state) {
+    question_t *q;
+    int lines;
+    int i;
+
+    q = &state->questions[state->current_question];
+    lines = 4;  /* Header + question + blank + instructions */
+
+    for (i = 0; i < q->num_options; i++) {
+        lines++;  /* Option line */
+        if (q->options[i].description && strlen(q->options[i].description) < 60) {
+            lines++;  /* Description line */
+        }
+    }
+
+    return lines + 2;  /* Extra spacing */
+}
+
+/*
+ * Handle custom text input (restores line buffering temporarily)
+ */
+static int handle_custom_input(question_t *q, terminal_state_t *term_state) {
+    char buffer[1024];
+
+    /* Restore normal mode for text input */
+    terminal_restore_mode(term_state);
+
+    printf("\nEnter your answer: ");
+    fflush(stdout);
+
+    if (fgets(buffer, sizeof(buffer), stdin)) {
+        buffer[strcspn(buffer, "\n")] = '\0';
+        if (strlen(buffer) > 0) {
+            q->custom_answer = strdup(buffer);
+
+            /* Re-enable raw mode */
+            terminal_enable_raw_mode(term_state);
+            return 0;
+        }
+    }
+
+    /* Re-enable raw mode */
+    terminal_enable_raw_mode(term_state);
+    return -1;
+}
+
+/*
+ * Run interactive UI (inline, non-invasive)
+ */
+int run_interactive_ui(ui_state_t *state) {
+    terminal_state_t term_state;
+    int key;
+    question_t *q;
+    int done;
+    int lines_rendered;
+
+    if (!state || state->num_questions == 0) return -1;
+
+    /* Enable raw mode */
+    if (terminal_enable_raw_mode(&term_state) != 0) {
+        return -1;
+    }
+
+    done = 0;
+    state->in_review = 0;
+    state->current_question = 0;
+
+    /* Initial render */
+    printf("\n");
+    render_question_inline(state);
+    lines_rendered = count_render_lines(state);
+
+    while (!done) {
+        q = &state->questions[state->current_question];
+        key = terminal_read_key();
+
+        /* Handle input */
+        switch (key) {
+            case KEY_ARROW_UP:
+                if (q->current_selection > 0) {
+                    q->current_selection--;
+                    clear_ui_lines(lines_rendered);
+                    render_question_inline(state);
+                }
+                break;
+
+            case KEY_ARROW_DOWN:
+                if (q->current_selection < q->num_options - 1) {
+                    q->current_selection++;
+                    clear_ui_lines(lines_rendered);
+                    render_question_inline(state);
+                }
+                break;
+
+            case KEY_SPACE:
+                if (q->multiSelect && q->current_selection < q->num_options - q->has_custom_option) {
+                    q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
+                    clear_ui_lines(lines_rendered);
+                    render_question_inline(state);
+                }
+                break;
+
+            case KEY_ENTER:
+                /* Select and move to next */
+                if (q->has_custom_option && q->current_selection == q->num_options - 1) {
+                    /* Custom text input */
+                    if (handle_custom_input(q, &term_state) != 0) {
+                        break;
+                    }
+                } else if (!q->multiSelect) {
+                    /* Single-select: record answer */
+                    q->answer = strdup(q->options[q->current_selection].label);
+                }
+
+                /* Move to next question or finish */
+                if (state->current_question < state->num_questions - 1) {
+                    clear_ui_lines(lines_rendered);
+                    state->current_question++;
+                    render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
+                } else {
+                    state->submitted = 1;
+                    done = 1;
+                }
+                break;
+
+            case KEY_TAB:
+            case KEY_ARROW_RIGHT:
+                /* Jump to next question */
+                if (state->current_question < state->num_questions - 1) {
+                    clear_ui_lines(lines_rendered);
+                    state->current_question++;
+                    render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
+                }
+                break;
+
+            case KEY_ARROW_LEFT:
+                /* Jump to previous question */
+                if (state->current_question > 0) {
+                    clear_ui_lines(lines_rendered);
+                    state->current_question--;
+                    render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
+                }
+                break;
+
+            case KEY_ESC:
+                state->cancelled = 1;
+                done = 1;
+                break;
+        }
+    }
+
+    terminal_restore_mode(&term_state);
+    printf("\n");
+
+    return state->submitted ? 0 : -1;
+}
+
+/*
+ * Build answers JSON from state
+ */
+char* build_answers_json(ui_state_t *state) {
+    cJSON *root;
+    cJSON *answers;
+    char *json_str;
+    int i;
+    int j;
+    question_t *q;
+    char answer_buffer[4096];
+    int first;
+
+    if (!state) return NULL;
+
+    root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "success", state->submitted ? 1 : 0);
+
+    answers = cJSON_CreateObject();
+
+    for (i = 0; i < state->num_questions; i++) {
+        q = &state->questions[i];
+
+        if (q->multiSelect) {
+            /* Build comma-separated list of selected options */
+            answer_buffer[0] = '\0';
+            first = 1;
+
+            for (j = 0; j < q->num_options - q->has_custom_option; j++) {
+                if (q->options[j].selected) {
+                    if (!first) strcat(answer_buffer, ", ");
+                    strcat(answer_buffer, q->options[j].label);
+                    first = 0;
+                }
+            }
+
+            if (q->custom_answer) {
+                if (!first) strcat(answer_buffer, ", ");
+                strcat(answer_buffer, q->custom_answer);
+            }
+
+            if (strlen(answer_buffer) > 0) {
+                cJSON_AddStringToObject(answers, q->question, answer_buffer);
+            }
+        } else {
+            /* Single answer */
+            if (q->custom_answer) {
+                cJSON_AddStringToObject(answers, q->question, q->custom_answer);
+            } else if (q->answer) {
+                cJSON_AddStringToObject(answers, q->question, q->answer);
+            }
+        }
+    }
+
+    cJSON_AddItemToObject(root, "answers", answers);
+
+    json_str = cJSON_Print(root);
+    cJSON_Delete(root);
+
+    return json_str;
+}
+
+/*
+ * Free UI state
+ */
+void free_ui_state(ui_state_t *state) {
+    int i;
+    int j;
+    question_t *q;
+
+    if (!state) return;
+
+    for (i = 0; i < state->num_questions; i++) {
+        q = &state->questions[i];
+
+        if (q->question) free(q->question);
+        if (q->header) free(q->header);
+        if (q->answer) free(q->answer);
+        if (q->custom_answer) free(q->custom_answer);
+
+        for (j = 0; j < q->num_options; j++) {
+            if (q->options[j].label) free(q->options[j].label);
+            if (q->options[j].description) free(q->options[j].description);
+        }
+    }
+
+    memset(state, 0, sizeof(ui_state_t));
+}

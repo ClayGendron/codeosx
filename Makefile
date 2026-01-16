@@ -11,8 +11,9 @@ VERSION = 0.1.0-alpha
 # Source files
 SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
           src/http.c src/tls.c src/certs.c src/http_client.c src/cli.c src/syntax.c \
-          src/agent.c src/session.c src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
-          src/tools/search.c src/tools/todos.c src/tools/ask_user.c
+          src/agent.c src/session.c src/terminal.c \
+          src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
+          src/tools/search.c src/tools/todos.c src/tools/ask_user.c src/tools/ask_user_ui.c
 OBJECTS = $(SOURCES:.c=.o)
 
 # BearSSL configuration
@@ -111,8 +112,9 @@ test-markdown: src/cli.o src/syntax.o
 # Unit test targets
 TEST_OBJECTS = src/config.o src/util.o src/cJSON.o src/http.o src/tls.o \
                src/certs.o src/http_client.o src/cli.o src/syntax.o src/agent.o \
-               src/session.o src/tools/registry.o src/tools/filesystem.o \
-               src/tools/shell.o src/tools/search.o src/tools/todos.o src/tools/ask_user.o
+               src/session.o src/terminal.o src/tools/registry.o src/tools/filesystem.o \
+               src/tools/shell.o src/tools/search.o src/tools/todos.o src/tools/ask_user.o \
+               src/tools/ask_user_ui.o
 
 build/test_agent_lifecycle: tests/test_agent_lifecycle.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
 	@echo "Building test_agent_lifecycle..."
