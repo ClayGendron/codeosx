@@ -11,7 +11,7 @@ VERSION = 0.1.0-alpha
 # Source files
 SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
           src/http.c src/tls.c src/certs.c src/http_client.c src/cli.c src/syntax.c \
-          src/agent.c src/session.c src/terminal.c \
+          src/agent.c src/session.c src/terminal.c src/tool_approval.c src/tool_display.c \
           src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
           src/tools/search.c src/tools/todos.c src/tools/ask_user.c src/tools/ask_user_ui.c
 OBJECTS = $(SOURCES:.c=.o)
@@ -26,7 +26,8 @@ SQLITE_SRC = $(SQLITE_DIR)/sqlite3.c
 SQLITE_OBJ = build/sqlite3.o
 SQLITE_LIB = build/libsqlite3.a
 
-.PHONY: all bearssl sqlite clean distclean test version test-markdown test-unit test-memory
+.PHONY: all bearssl sqlite clean distclean test version test-markdown test-unit test-memory \
+	visual-framework visual-tests test-visual test-visual-update-baselines
 
 all: version bearssl sqlite $(TARGET)
 	@echo ""
@@ -175,3 +176,65 @@ test-memory: test-build
 		echo "Install valgrind to run memory leak detection"; \
 	fi
 	@echo ""
+
+# ============================================================================
+# Visual Testing Framework
+# ============================================================================
+
+# Visual testing framework sources
+VT_FRAMEWORK_DIR = tests/visual/framework
+VT_FRAMEWORK_SOURCES = $(VT_FRAMEWORK_DIR)/vt_ansi_parser.c \
+                       $(VT_FRAMEWORK_DIR)/vt_capture.c \
+                       $(VT_FRAMEWORK_DIR)/vt_diff.c \
+                       $(VT_FRAMEWORK_DIR)/vt_report.c
+VT_FRAMEWORK_OBJECTS = $(VT_FRAMEWORK_SOURCES:.c=.o)
+
+# Visual testing tools
+VT_TOOLS = build/vt_parse build/vt_compare build/vt_report
+VT_TESTS = build/test_vt_simple
+
+# Compile visual framework objects
+$(VT_FRAMEWORK_DIR)/%.o: $(VT_FRAMEWORK_DIR)/%.c
+	@echo "Compiling $<..."
+	@$(CC) $(CFLAGS) -I$(VT_FRAMEWORK_DIR) -c $< -o $@
+
+# Build visual testing tools
+build/vt_parse: tests/visual/vt_parse_tool.c $(VT_FRAMEWORK_OBJECTS)
+	@echo "Building vt_parse tool..."
+	@$(CC) $(CFLAGS) -I$(VT_FRAMEWORK_DIR) -o $@ $^
+
+build/vt_compare: tests/visual/vt_compare_tool.c $(VT_FRAMEWORK_OBJECTS)
+	@echo "Building vt_compare tool..."
+	@$(CC) $(CFLAGS) -I$(VT_FRAMEWORK_DIR) -o $@ $^
+
+build/vt_report: tests/visual/vt_report_tool.c $(VT_FRAMEWORK_OBJECTS)
+	@echo "Building vt_report tool..."
+	@$(CC) $(CFLAGS) -I$(VT_FRAMEWORK_DIR) -o $@ $^
+
+# Build visual test programs
+build/test_vt_simple: tests/visual/tests/vt_simple.c
+	@echo "Building visual test: vt_simple..."
+	@$(CC) $(CFLAGS) -o $@ $<
+
+# Build all visual testing infrastructure
+visual-framework: $(VT_TOOLS)
+	@echo "Visual testing framework built"
+
+# Build all visual test programs
+visual-tests: $(VT_TESTS)
+	@echo "Visual test programs built"
+
+# Run all visual tests
+test-visual: visual-framework visual-tests
+	@echo ""
+	@echo "========================================="
+	@echo "Running Visual Tests"
+	@echo "========================================="
+	@./tests/visual/scripts/run_all_visual_tests.sh
+	@echo ""
+
+# Update visual test baselines
+test-visual-update-baselines: visual-framework visual-tests
+	@echo "Updating visual test baselines..."
+	@./tests/visual/scripts/capture_baseline.sh --all
+	@echo "Baselines updated"

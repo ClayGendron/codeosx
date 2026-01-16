@@ -189,10 +189,27 @@ int cli_process_command(agent_context_t *agent_ctx, const char *command) {
     /* Check for help command */
     if (strcmp(command, "/help") == 0) {
         printf("\nCodeOSX Commands:\n");
-        printf("  /help   - Show this help message\n");
-        printf("  /quit   - Exit the program\n");
-        printf("  /exit   - Exit the program\n");
+        printf("  /help         - Show this help message\n");
+        printf("  /quit         - Exit the program\n");
+        printf("  /exit         - Exit the program\n");
+        printf("  /control auto - Auto-approve all tool operations\n");
+        printf("  /control ask  - Prompt for approval (default)\n");
         printf("\nOr type any message to send to Claude.\n\n");
+        return 0;
+    }
+
+    /* Check for control command */
+    if (strncmp(command, "/control ", 9) == 0) {
+        const char *mode = command + 9;
+        if (strcmp(mode, "auto") == 0) {
+            approval_set_mode(&agent_ctx->approval_ctx, APPROVAL_MODE_AUTO);
+            printf("\nControl mode: AUTO (all operations auto-approved)\n\n");
+        } else if (strcmp(mode, "ask") == 0) {
+            approval_set_mode(&agent_ctx->approval_ctx, APPROVAL_MODE_NORMAL);
+            printf("\nControl mode: ASK (prompt for approval)\n\n");
+        } else {
+            printf("\nUnknown control mode. Use: /control auto or /control ask\n\n");
+        }
         return 0;
     }
 

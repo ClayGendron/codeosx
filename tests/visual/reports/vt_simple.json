@@ -1,0 +1,22 @@
+{
+  "test": "vt_simple",
+  "status": "PASS",
+  "timestamp": "2026-01-16T19:28:16Z",
+  "terminal_size": {"width": 80, "height": 24},
+  "result": {
+    "identical": true,
+    "summary": "Screens are identical",
+    "num_differences": 0,
+    "differences": [
+
+    ]
+  },
+  "screenshots": {
+    "expected_grid": [],
+    "actual_grid": []
+  },
+  "ai_visibility": {
+    "can_parse": true,
+    "format_version": "1.0"
+  }
+}

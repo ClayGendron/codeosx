@@ -12,9 +12,11 @@
 #include "http_client.h"
 #include "util.h"
 #include "tools/registry.h"
+#include "tool_display.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 #define DEFAULT_MAX_ITERATIONS 10
 #define DEFAULT_TIMEOUT 300
@@ -429,9 +431,39 @@ static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *too
     }
 
     for (i = 0; i < count; i++) {
+        struct timeval start_time, end_time;
+        double elapsed;
+
+        /* Display tool call to stdout (always) */
+        tool_display_before(tool_uses[i].tool_name, tool_uses[i].tool_input_json);
+
+        /* Debug info to stderr */
         if (ctx->config->debug) {
             fprintf(stderr, "\n[Tool] Using %s\n", tool_uses[i].tool_name);
         }
+
+        /* Check if tool needs approval */
+        if (approval_get_mode(&ctx->approval_ctx) != APPROVAL_MODE_AUTO &&
+            approval_needs_approval(tool_uses[i].tool_name)) {
+
+            /* Prompt user for approval */
+            if (!approval_prompt_user(tool_uses[i].tool_name, tool_uses[i].tool_input_json)) {
+                /* User denied - create error result */
+                results[i].type = CONTENT_TYPE_TOOL_RESULT;
+                results[i].tool_use_id = strdup(tool_uses[i].tool_use_id);
+                results[i].tool_result_content = strdup("Operation cancelled by user");
+                results[i].is_error = 1;
+
+                /* Display cancellation */
+                tool_display_after(tool_uses[i].tool_name,
+                                 results[i].tool_result_content,
+                                 1, -1);
+                continue;
+            }
+        }
+
+        /* Start timing */
+        gettimeofday(&start_time, NULL);
 
         /* Execute tool via registry */
         tool_result_str = registry_execute(
@@ -441,12 +473,24 @@ static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *too
             ctx->config
         );
 
+        /* Calculate elapsed time */
+        gettimeofday(&end_time, NULL);
+        elapsed = (end_time.tv_sec - start_time.tv_sec) +
+                 (end_time.tv_usec - start_time.tv_usec) / 1000000.0;
+
         if (!tool_result_str) {
             /* Tool execution failed */
             results[i].type = CONTENT_TYPE_TOOL_RESULT;
             results[i].tool_use_id = strdup(tool_uses[i].tool_use_id);
             results[i].tool_result_content = strdup("Tool execution failed");
             results[i].is_error = 1;
+
+            /* Display failure */
+            tool_display_after(tool_uses[i].tool_name,
+                             results[i].tool_result_content,
+                             1, elapsed);
+
+            /* Debug info */
             if (ctx->config->debug) {
                 fprintf(stderr, "[Error] Tool execution failed\n");
             }
@@ -457,7 +501,12 @@ static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *too
             results[i].tool_result_content = tool_result_str;  /* Takes ownership */
             results[i].is_error = 0;
 
-            /* Print result (truncated if too long) - only in debug mode */
+            /* Display success */
+            tool_display_after(tool_uses[i].tool_name,
+                             tool_result_str,
+                             0, elapsed);
+
+            /* Debug info */
             if (ctx->config->debug) {
                 if (strlen(tool_result_str) > 200) {
                     fprintf(stderr, "[Result] %.200s... (%zu bytes)\n", tool_result_str, strlen(tool_result_str));
@@ -558,6 +607,9 @@ int agent_init(agent_context_t *ctx, config_t *config, tool_registry_t *registry
     ctx->agent_config.timeout_seconds = DEFAULT_TIMEOUT;
     ctx->agent_config.verbose = 1;
 
+    /* Initialize approval context */
+    approval_init(&ctx->approval_ctx);
+
     return 0;
 }
 
@@ -620,6 +672,16 @@ int agent_run(agent_context_t *ctx, const char *user_query) {
 
         /* 4. ADD ASSISTANT RESPONSE TO HISTORY (with tool_use blocks) */
         add_assistant_response(ctx, response);
+
+        /* 4.5. PRINT ANY TEXT CONTENT THAT CAME WITH THE TOOL USES */
+        final_text = extract_text_content(response);
+        if (final_text && strlen(final_text) > 0) {
+            printf("\n");
+            cli_print_markdown(final_text);
+            printf("\n");
+            free(final_text);
+        }
+
         cJSON_Delete(response);
         response = NULL;
 

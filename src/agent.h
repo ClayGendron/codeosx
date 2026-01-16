@@ -12,6 +12,7 @@
 
 #include "config.h"
 #include "tools/registry.h"
+#include "tool_approval.h"
 
 /*
  * Content block types for message contents
@@ -90,6 +91,9 @@ typedef struct {
     /* Current iteration */
     int iteration;
     const char *last_error;
+
+    /* Tool approval */
+    approval_context_t approval_ctx;
 } agent_context_t;
 
 /*
