@@ -1,7 +1,7 @@
 # CodeOSX: Autonomous Implementation Brief
 
 ## Mission
-Build a **complete Claude CLI in pure C89** that runs on Mac OS X 10.0+ (2001-present).
+Build a **complete Claude CLI in GNU C89** that runs on Mac OS X 10.0+ (2001-present).
 
 **Timeline**: 12-14 weeks (Phases 0-5)
 **Current Phase**: Phase 0 - Foundation & Dependencies (Week 1)
@@ -18,7 +18,10 @@ Build a **complete Claude CLI in pure C89** that runs on Mac OS X 10.0+ (2001-pr
 
 ## Key Constraints
 
-- **C89/ANSI C only** - Must compile with GCC 2.95+
+- **GNU C89** (`-std=gnu89`) - ANSI C89 core + POSIX extensions for Mac OS X compatibility
+  - Allows `inline` keyword (needed for BearSSL)
+  - Enables POSIX functions (termios, ioctl, etc.)
+  - Must compile with GCC 2.95+
 - **Zero dependencies** - Bundle BearSSL + SQLite
 - **Binary size** < 200 KB
 - **Memory usage** < 5 MB runtime
@@ -63,12 +66,20 @@ See `Documentation/CODEOSX_IMPLEMENTATION_PLAN.md` for complete phase breakdown.
 
 ## Critical Rules
 
-**C89 Compliance** (verify every commit):
+**GNU C89 Compliance** (verify every commit):
 ```bash
-gcc -std=c89 -pedantic -Wall -Wextra -Werror src/*.c
+gcc -std=gnu89 -pedantic -Wall -Wextra -Werror src/*.c
 ```
 
-**No**: `//` comments, mid-block declarations, `inline`, `long long`, `for (int i...)`
+**Allowed** (GNU C89 extensions):
+- `inline` keyword (needed for BearSSL compatibility)
+- POSIX functions (termios, ioctl, etc. for terminal control)
+- `//` comments (optional, but `/* */` preferred for consistency)
+
+**Still Forbidden** (strict C89 rules):
+- Mid-block declarations (declare at function start only)
+- `long long` type (except in SQLite which uses it internally)
+- `for (int i = 0; ...)` initialization
 
 **Always**: Test immediately, commit frequently, update PROGRESS.md after sessions
 
