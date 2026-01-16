@@ -1,8 +1,9 @@
 # Makefile for CodeOSX
-# A Claude CLI for Mac OS X 10.0+ (C89 compatible)
+# A Claude CLI for Mac OS X 10.0+ (GNU C89 compatible)
+# Note: Uses gnu89 instead of c89 for BearSSL's inline keyword support
 
 CC = gcc
-CFLAGS = -std=c89 -Wall -Wextra -pedantic -O2 -I./src -I./src/bearssl/inc -I./src/sqlite
+CFLAGS = -std=gnu89 -Wall -Wextra -pedantic -O2 -I./src -I./src/bearssl/inc -I./src/sqlite
 LDFLAGS = -L./build -lbearssl -lsqlite3 -lm
 TARGET = codeosx
 VERSION = 0.1.0-alpha
@@ -60,7 +61,7 @@ $(SQLITE_LIB): $(SQLITE_OBJ)
 $(SQLITE_OBJ): $(SQLITE_SRC)
 	@echo "Compiling SQLite amalgamation..."
 	@if [ -f "$(SQLITE_SRC)" ]; then \
-		$(CC) -std=c89 -O2 -c $(SQLITE_SRC) -o $(SQLITE_OBJ); \
+		$(CC) -std=gnu89 -O2 -c $(SQLITE_SRC) -o $(SQLITE_OBJ); \
 	else \
 		echo "SQLite source not found: $(SQLITE_SRC)"; \
 		echo "Please download SQLite amalgamation from https://www.sqlite.org/download.html"; \
