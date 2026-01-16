@@ -7,10 +7,12 @@
  */
 
 #include "session.h"
+#include "util.h"
 #include "sqlite/sqlite3.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <libgen.h>
 
 static sqlite3 *db = NULL;
 static const char *last_error = NULL;
@@ -46,7 +48,19 @@ static const char *CREATE_MESSAGES_INDEX =
  */
 int session_init(const char *db_path) {
     char *err_msg;
+    char *dir_path;
+    char path_copy[512];
     int rc;
+
+    /* Ensure parent directory exists */
+    strncpy(path_copy, db_path, sizeof(path_copy) - 1);
+    path_copy[sizeof(path_copy) - 1] = '\0';
+    dir_path = dirname(path_copy);
+
+    if (util_mkdir_p(dir_path) != 0) {
+        last_error = "Failed to create session directory";
+        return -1;
+    }
 
     /* Open database */
     rc = sqlite3_open(db_path, &db);
