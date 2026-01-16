@@ -14,6 +14,12 @@
 #include "util.h"
 #include "cli.h"
 #include "http_client.h"
+#include "tools/registry.h"
+#include "tools/filesystem.h"
+#include "tools/shell.h"
+#include "tools/search.h"
+#include "tools/todos.h"
+#include "tools/ask_user.h"
 
 #define CODEOSX_VERSION "0.1.0-alpha"
 #define BUILD_DATE __DATE__
@@ -46,6 +52,7 @@ void print_usage(const char *program_name) {
 int main(int argc, char *argv[]) {
     int i;
     config_t config;
+    tool_registry_t *registry;
 
     /* Parse command line arguments */
     for (i = 1; i < argc; i++) {
@@ -76,12 +83,43 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    /* Initialize tool registry */
+    registry = registry_create();
+    if (!registry) {
+        fprintf(stderr, "Error: Failed to create tool registry\n");
+        http_client_cleanup();
+        return 1;
+    }
+
+    /* Register all tools */
+    registry_register(registry, "read_file", "Read contents of a file",
+                     "{}", tool_read_file);
+    registry_register(registry, "write_file", "Write contents to a file",
+                     "{}", tool_write_file);
+    registry_register(registry, "edit_file", "Edit a file by replacing text",
+                     "{}", tool_edit_file);
+    registry_register(registry, "list_directory", "List files in a directory",
+                     "{}", tool_list_directory);
+    registry_register(registry, "bash", "Execute bash commands",
+                     "{}", tool_bash);
+    registry_register(registry, "grep", "Search for patterns in files",
+                     "{}", tool_grep);
+    registry_register(registry, "find_files", "Find files matching a pattern",
+                     "{}", tool_find_files);
+    registry_register(registry, "todos_read", "Read the todo list",
+                     "{}", tool_todos_read);
+    registry_register(registry, "todos_write", "Write to the todo list",
+                     "{}", tool_todos_write);
+    registry_register(registry, "ask_user", "Ask the user questions",
+                     "{}", tool_ask_user);
+
     /* Run interactive CLI */
     print_version();
     printf("\n");
-    cli_run_interactive(&config);
+    cli_run_interactive(&config, registry);
 
     /* Cleanup */
+    registry_destroy(registry);
     http_client_cleanup();
 
     return 0;

@@ -7,6 +7,7 @@
  */
 
 #include "cli.h"
+#include "agent.h"
 #include "http_client.h"
 #include "cJSON.h"
 #include <stdio.h>
@@ -14,79 +15,10 @@
 #include <string.h>
 
 /*
- * Build a simple Claude API request
- */
-static char* build_api_request(const config_t *config, const char *user_message) {
-    cJSON *root;
-    cJSON *messages;
-    cJSON *message;
-    char *json_str;
-
-    /* Create request object */
-    root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "model", config->model);
-    cJSON_AddNumberToObject(root, "max_tokens", config->max_tokens);
-
-    /* Create messages array */
-    messages = cJSON_CreateArray();
-    message = cJSON_CreateObject();
-    cJSON_AddStringToObject(message, "role", "user");
-    cJSON_AddStringToObject(message, "content", user_message);
-    cJSON_AddItemToArray(messages, message);
-    cJSON_AddItemToObject(root, "messages", messages);
-
-    /* Render to string */
-    json_str = cJSON_Print(root);
-    cJSON_Delete(root);
-
-    return json_str;
-}
-
-/*
- * Extract text from Claude API response
- */
-static char* extract_response_text(const char *response_json) {
-    cJSON *root;
-    cJSON *content;
-    cJSON *content_block;
-    cJSON *text;
-    char *result;
-
-    root = cJSON_Parse(response_json);
-    if (!root) {
-        return NULL;
-    }
-
-    /* Get content array */
-    content = cJSON_GetObjectItemCaseSensitive(root, "content");
-    if (!cJSON_IsArray(content) || cJSON_GetArraySize(content) == 0) {
-        cJSON_Delete(root);
-        return NULL;
-    }
-
-    /* Get first content block */
-    content_block = cJSON_GetArrayItem(content, 0);
-    text = cJSON_GetObjectItemCaseSensitive(content_block, "text");
-    if (!cJSON_IsString(text)) {
-        cJSON_Delete(root);
-        return NULL;
-    }
-
-    /* Copy text */
-    result = strdup(text->valuestring);
-    cJSON_Delete(root);
-
-    return result;
-}
-
-/*
  * Process a single command
  */
-int cli_process_command(config_t *config, const char *command) {
-    char *request_json;
-    char *response_body;
-    char *response_text;
-    size_t response_len;
+int cli_process_command(config_t *config, tool_registry_t *registry, const char *command) {
+    agent_context_t agent_ctx;
     int result;
 
     /* Check for quit command */
@@ -109,35 +41,26 @@ int cli_process_command(config_t *config, const char *command) {
         return 0;
     }
 
-    /* Build API request */
-    request_json = build_api_request(config, command);
-    if (!request_json) {
-        fprintf(stderr, "Error: Failed to build API request\n");
+    /* Initialize agent */
+    if (agent_init(&agent_ctx, config, registry) != 0) {
+        fprintf(stderr, "Error: Failed to initialize agent\n");
         return -1;
     }
 
-    /* Send to Claude API */
-    printf("\nThinking...\n");
-    result = http_post_json("/v1/messages", request_json, &response_body, &response_len);
-    free(request_json);
+    /* Run agent with user query */
+    printf("\nWorking...\n");
+    result = agent_run(&agent_ctx, command);
 
     if (result != 0) {
-        fprintf(stderr, "Error: API request failed: %s\n", http_get_error());
+        fprintf(stderr, "\nError: %s\n", agent_get_error(&agent_ctx));
+        agent_cleanup(&agent_ctx);
         return -1;
     }
 
-    /* Extract response text */
-    response_text = extract_response_text(response_body);
-    free(response_body);
+    printf("\nTask complete!\n\n");
 
-    if (!response_text) {
-        fprintf(stderr, "Error: Failed to parse API response\n");
-        return -1;
-    }
-
-    /* Display response */
-    printf("\n%s\n\n", response_text);
-    free(response_text);
+    /* Cleanup */
+    agent_cleanup(&agent_ctx);
 
     return 0;
 }
@@ -145,7 +68,7 @@ int cli_process_command(config_t *config, const char *command) {
 /*
  * Run the CLI in interactive mode
  */
-int cli_run_interactive(config_t *config) {
+int cli_run_interactive(config_t *config, tool_registry_t *registry) {
     char input[4096];
     int result;
 
@@ -166,7 +89,7 @@ int cli_run_interactive(config_t *config) {
         input[strcspn(input, "\n")] = '\0';
 
         /* Process command */
-        result = cli_process_command(config, input);
+        result = cli_process_command(config, registry, input);
         if (result == 1) {
             /* Exit requested */
             printf("Goodbye!\n");
