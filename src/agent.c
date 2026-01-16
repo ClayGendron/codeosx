@@ -429,7 +429,9 @@ static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *too
     }
 
     for (i = 0; i < count; i++) {
-        printf("\n[Tool] Using %s\n", tool_uses[i].tool_name);
+        if (ctx->config->debug) {
+            fprintf(stderr, "\n[Tool] Using %s\n", tool_uses[i].tool_name);
+        }
 
         /* Execute tool via registry */
         tool_result_str = registry_execute(
@@ -445,7 +447,9 @@ static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *too
             results[i].tool_use_id = strdup(tool_uses[i].tool_use_id);
             results[i].tool_result_content = strdup("Tool execution failed");
             results[i].is_error = 1;
-            printf("[Error] Tool execution failed\n");
+            if (ctx->config->debug) {
+                fprintf(stderr, "[Error] Tool execution failed\n");
+            }
         } else {
             /* Tool succeeded */
             results[i].type = CONTENT_TYPE_TOOL_RESULT;
@@ -453,11 +457,13 @@ static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *too
             results[i].tool_result_content = tool_result_str;  /* Takes ownership */
             results[i].is_error = 0;
 
-            /* Print result (truncated if too long) */
-            if (strlen(tool_result_str) > 200) {
-                printf("[Result] %.200s... (%zu bytes)\n", tool_result_str, strlen(tool_result_str));
-            } else {
-                printf("[Result] %s\n", tool_result_str);
+            /* Print result (truncated if too long) - only in debug mode */
+            if (ctx->config->debug) {
+                if (strlen(tool_result_str) > 200) {
+                    fprintf(stderr, "[Result] %.200s... (%zu bytes)\n", tool_result_str, strlen(tool_result_str));
+                } else {
+                    fprintf(stderr, "[Result] %s\n", tool_result_str);
+                }
             }
         }
     }

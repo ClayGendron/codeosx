@@ -22,6 +22,7 @@
 #include "tools/search.h"
 #include "tools/todos.h"
 #include "tools/ask_user.h"
+#include "tools/ask_user_ui.h"
 
 #define CODEOSX_VERSION "0.1.0-alpha"
 #define BUILD_DATE __DATE__
@@ -44,6 +45,7 @@ void print_usage(const char *program_name) {
     printf("Options:\n");
     printf("  --version           Show version information\n");
     printf("  --help              Show this help message\n");
+    printf("  --debug             Enable debug output to stderr\n");
     printf("  --test-connection   Test API connection (future)\n");
     printf("\n");
 }
@@ -56,7 +58,7 @@ int main(int argc, char *argv[]) {
     config_t config;
     tool_registry_t *registry;
 
-    /* Parse command line arguments */
+    /* Parse command line arguments (first pass - immediate actions) */
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0) {
             print_version();
@@ -65,6 +67,10 @@ int main(int argc, char *argv[]) {
         else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
             return 0;
+        }
+        else if (strcmp(argv[i], "--debug") == 0) {
+            /* Will be processed after config load */
+            continue;
         }
         else {
             fprintf(stderr, "Error: Unknown option: %s\n", argv[i]);
@@ -77,6 +83,18 @@ int main(int argc, char *argv[]) {
     if (config_load(&config) != 0) {
         fprintf(stderr, "Error: Failed to load configuration\n");
         return 1;
+    }
+
+    /* Parse command line arguments (second pass - config overrides) */
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--debug") == 0) {
+            config.debug = 1;
+        }
+    }
+
+    /* Set debug mode for UI components */
+    if (config.debug) {
+        ask_user_ui_set_debug(1);
     }
 
     /* Initialize HTTP client */

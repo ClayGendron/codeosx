@@ -107,6 +107,11 @@ int terminal_read_key(void) {
         return KEY_ESC;
     }
 
+    /* Handle carriage return (\r) as Enter on Mac */
+    if (c == '\r') {
+        return KEY_ENTER;
+    }
+
     return c;
 }
 

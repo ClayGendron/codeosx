@@ -80,4 +80,10 @@ char* build_answers_json(ui_state_t *state);
  */
 void free_ui_state(ui_state_t *state);
 
+/*
+ * Enable or disable debug output
+ * Call with debug=1 to enable debug logging to stderr
+ */
+void ask_user_ui_set_debug(int debug);
+
 #endif /* ASK_USER_UI_H */

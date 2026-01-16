@@ -89,5 +89,8 @@ int config_load(config_t *config) {
     /* Set default agent */
     strncpy(config->current_agent, "build", MAX_AGENT_LEN - 1);
 
+    /* Debug mode (default: 0) */
+    config->debug = 0;
+
     return 0;
 }

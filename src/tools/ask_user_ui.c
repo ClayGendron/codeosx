@@ -16,10 +16,26 @@
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
 
+/* Global debug flag - controlled by --debug flag (non-static for external access) */
+int g_debug_enabled = 0;
+
+/* Debug output macro */
+#define DEBUG_LOG(fmt, ...) \
+    do { if (g_debug_enabled) fprintf(stderr, fmt, ##__VA_ARGS__); } while(0)
+
 /* Forward declarations */
 static int parse_option(cJSON *option_json, option_t *opt);
 static void render_question_inline(ui_state_t *state);
+static void render_confirmation(ui_state_t *state);
+static int count_confirmation_lines(ui_state_t *state);
 static void clear_ui_lines(int num_lines);
+
+/*
+ * Enable or disable debug output
+ */
+void ask_user_ui_set_debug(int debug) {
+    g_debug_enabled = debug;
+}
 
 /*
  * Parse a single option from JSON
@@ -152,13 +168,13 @@ int parse_questions(const char *input_json, ui_state_t *state) {
  */
 static void clear_ui_lines(int num_lines) {
     int i;
-    fprintf(stderr, "[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
+    DEBUG_LOG("[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
 
     /* Move up to the top of what we want to clear */
     for (i = 0; i < num_lines; i++) {
         printf("\033[A");  /* Move up one line */
     }
-    fprintf(stderr, "[DEBUG] Moved up %d lines\n", num_lines);
+    DEBUG_LOG("[DEBUG] Moved up %d lines\n", num_lines);
 
     /* Now clear each line, moving down as we go */
     for (i = 0; i < num_lines; i++) {
@@ -167,7 +183,7 @@ static void clear_ui_lines(int num_lines) {
             printf("\n");      /* Move to next line (except on last line) */
         }
     }
-    fprintf(stderr, "[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
+    DEBUG_LOG("[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
 
     /* Move back up to the top to start rendering */
     /* We cleared N lines, cursor is at the last cleared line */
@@ -176,7 +192,7 @@ static void clear_ui_lines(int num_lines) {
         printf("\033[A");  /* Move up one line */
     }
     printf("\r");  /* Move to column 0 */
-    fprintf(stderr, "[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
+    DEBUG_LOG("[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
 
     fflush(stdout);
 }
@@ -267,6 +283,90 @@ static void render_question_inline(ui_state_t *state) {
 }
 
 /*
+ * Render confirmation screen showing all answers
+ */
+static void render_confirmation(ui_state_t *state) {
+    int i;
+    int j;
+    question_t *q;
+    char answer_buffer[4096];
+    int first;
+
+    /* Header */
+    printf("\r\033[1m[Review Your Answers]\033[0m\n\n");
+
+    /* Show each question and its answer */
+    for (i = 0; i < state->num_questions; i++) {
+        q = &state->questions[i];
+
+        /* Question */
+        printf("\r\033[1m%d. %s\033[0m\n", i + 1, q->question);
+
+        /* Answer */
+        printf("\r   \033[32m→\033[0m ");  /* Green arrow */
+
+        if (q->multiSelect) {
+            /* Build comma-separated list of selected options */
+            answer_buffer[0] = '\0';
+            first = 1;
+            for (j = 0; j < q->num_options; j++) {
+                if (q->options[j].selected) {
+                    if (!first) {
+                        strcat(answer_buffer, ", ");
+                    }
+                    strcat(answer_buffer, q->options[j].label);
+                    first = 0;
+                }
+            }
+            if (answer_buffer[0] == '\0') {
+                printf("\033[2m(none selected)\033[0m");
+            } else {
+                printf("%s", answer_buffer);
+            }
+        } else {
+            /* Single select or custom answer */
+            if (q->answer) {
+                printf("%s", q->answer);
+            } else if (q->custom_answer) {
+                printf("%s", q->custom_answer);
+            } else {
+                printf("\033[2m(no answer)\033[0m");
+            }
+        }
+        printf("\n\n");
+    }
+
+    /* Instructions */
+    printf("\r\033[2mEnter: Submit · ←: Go back and edit · Esc: Cancel\033[0m\n");
+    fflush(stdout);
+}
+
+/*
+ * Count lines for confirmation screen
+ * MUST match render_confirmation() exactly!
+ */
+static int count_confirmation_lines(ui_state_t *state) {
+    int lines;
+    int i;
+
+    lines = 0;
+
+    /* Header line + blank line */
+    lines += 2;
+
+    /* Each question: question line + answer line + blank line */
+    for (i = 0; i < state->num_questions; i++) {
+        lines += 3;
+    }
+
+    /* Instructions line */
+    lines += 1;
+
+    DEBUG_LOG("[DEBUG] count_confirmation_lines: total=%d\n", lines);
+    return lines;
+}
+
+/*
  * Count lines that will be rendered
  * MUST match render_question_inline() exactly!
  */
@@ -298,7 +398,7 @@ static int count_render_lines(ui_state_t *state) {
 
     /* Blank line + instructions line = 2 lines */
     total = lines + 2;
-    fprintf(stderr, "[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
+    DEBUG_LOG("[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
             term_width, max_desc_len, total);
     return total;
 }
@@ -358,8 +458,41 @@ int run_interactive_ui(ui_state_t *state) {
     lines_rendered = count_render_lines(state);
 
     while (!done) {
-        q = &state->questions[state->current_question];
         key = terminal_read_key();
+
+        /* Handle confirmation screen separately */
+        if (state->in_review) {
+            switch (key) {
+                case KEY_ENTER:
+                case KEY_TAB:
+                    /* Submit answers */
+                    state->submitted = 1;
+                    done = 1;
+                    break;
+
+                case KEY_ARROW_LEFT:
+                    /* Go back to edit last question */
+                    clear_ui_lines(lines_rendered);
+                    state->in_review = 0;
+                    state->current_question = state->num_questions - 1;
+                    render_question_inline(state);
+                    lines_rendered = count_render_lines(state);
+                    break;
+
+                case KEY_ESC:
+                    state->cancelled = 1;
+                    done = 1;
+                    break;
+
+                default:
+                    /* Ignore other keys in review mode */
+                    break;
+            }
+            continue;
+        }
+
+        /* Normal question handling */
+        q = &state->questions[state->current_question];
 
         /* Handle input */
         switch (key) {
@@ -383,7 +516,7 @@ int run_interactive_ui(ui_state_t *state) {
 
             case KEY_SPACE:
                 /* Space key disabled - use Enter to toggle in multi-select */
-                fprintf(stderr, "[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
+                DEBUG_LOG("[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
                 break;
 
             case KEY_ENTER:
@@ -399,13 +532,16 @@ int run_interactive_ui(ui_state_t *state) {
                         render_question_inline(state);
                         lines_rendered = count_render_lines(state);
                     } else {
-                        state->submitted = 1;
-                        done = 1;
+                        /* Last question answered - show confirmation */
+                        clear_ui_lines(lines_rendered);
+                        state->in_review = 1;
+                        render_confirmation(state);
+                        lines_rendered = count_confirmation_lines(state);
                     }
                 } else if (q->multiSelect) {
                     /* Multi-select: toggle checkbox, DON'T advance */
                     q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
-                    fprintf(stderr, "[DEBUG] Enter toggled option %d to selected=%d\n",
+                    DEBUG_LOG("[DEBUG] Enter toggled option %d to selected=%d\n",
                             q->current_selection, q->options[q->current_selection].selected);
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
@@ -420,8 +556,11 @@ int run_interactive_ui(ui_state_t *state) {
                         render_question_inline(state);
                         lines_rendered = count_render_lines(state);
                     } else {
-                        state->submitted = 1;
-                        done = 1;
+                        /* Last question answered - show confirmation */
+                        clear_ui_lines(lines_rendered);
+                        state->in_review = 1;
+                        render_confirmation(state);
+                        lines_rendered = count_confirmation_lines(state);
                     }
                 }
                 break;
@@ -433,7 +572,7 @@ int run_interactive_ui(ui_state_t *state) {
                     /* Single-select: record current selection */
                     if (q->has_custom_option && q->current_selection == q->num_options - 1) {
                         /* Don't auto-advance for custom input, user must type */
-                        fprintf(stderr, "[DEBUG] Tab on custom option - ignored\n");
+                        DEBUG_LOG("[DEBUG] Tab on custom option - ignored\n");
                         break;
                     }
                     q->answer = strdup(q->options[q->current_selection].label);
@@ -447,9 +586,11 @@ int run_interactive_ui(ui_state_t *state) {
                     render_question_inline(state);
                     lines_rendered = count_render_lines(state);
                 } else {
-                    /* Last question - submit */
-                    state->submitted = 1;
-                    done = 1;
+                    /* Last question - show confirmation */
+                    clear_ui_lines(lines_rendered);
+                    state->in_review = 1;
+                    render_confirmation(state);
+                    lines_rendered = count_confirmation_lines(state);
                 }
                 break;
 
@@ -468,6 +609,11 @@ int run_interactive_ui(ui_state_t *state) {
                 done = 1;
                 break;
         }
+    }
+
+    /* Clear UI before exiting */
+    if (state->submitted || state->cancelled) {
+        clear_ui_lines(lines_rendered);
     }
 
     terminal_restore_mode(&term_state);
