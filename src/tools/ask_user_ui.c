@@ -258,9 +258,9 @@ static void render_question_inline(ui_state_t *state) {
     /* Instructions */
     printf("\n\r\033[2m");
     if (q->multiSelect) {
-        printf("↑↓: Navigate · Space: Toggle · Enter: Next · Tab: Jump · Esc: Cancel");
+        printf("↑↓: Navigate · Enter: Toggle · Tab: Next question · Esc: Cancel");
     } else {
-        printf("↑↓: Navigate · Enter: Select · Tab: Next question · Esc: Cancel");
+        printf("↑↓: Navigate · Enter/Tab: Next question · Esc: Cancel");
     }
     printf("\033[0m\n");
     fflush(stdout);
@@ -382,31 +382,63 @@ int run_interactive_ui(ui_state_t *state) {
                 break;
 
             case KEY_SPACE:
-                fprintf(stderr, "[DEBUG] Space pressed: multiSelect=%d, current_selection=%d, num_options=%d, has_custom=%d\n",
-                        q->multiSelect, q->current_selection, q->num_options, q->has_custom_option);
-                if (q->multiSelect && q->current_selection < q->num_options - q->has_custom_option) {
+                /* Space key disabled - use Enter to toggle in multi-select */
+                fprintf(stderr, "[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
+                break;
+
+            case KEY_ENTER:
+                /* Handle custom text input first */
+                if (q->has_custom_option && q->current_selection == q->num_options - 1) {
+                    if (handle_custom_input(q, &term_state) != 0) {
+                        break;
+                    }
+                    /* After custom input, advance to next question */
+                    if (state->current_question < state->num_questions - 1) {
+                        clear_ui_lines(lines_rendered);
+                        state->current_question++;
+                        render_question_inline(state);
+                        lines_rendered = count_render_lines(state);
+                    } else {
+                        state->submitted = 1;
+                        done = 1;
+                    }
+                } else if (q->multiSelect) {
+                    /* Multi-select: toggle checkbox, DON'T advance */
                     q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
-                    fprintf(stderr, "[DEBUG] Toggled option %d to selected=%d\n",
+                    fprintf(stderr, "[DEBUG] Enter toggled option %d to selected=%d\n",
                             q->current_selection, q->options[q->current_selection].selected);
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
                     lines_rendered = count_render_lines(state);
                 } else {
-                    fprintf(stderr, "[DEBUG] Space press ignored (condition failed)\n");
+                    /* Single-select: Enter does same as Tab (advance) */
+                    /* Record answer and advance */
+                    q->answer = strdup(q->options[q->current_selection].label);
+                    if (state->current_question < state->num_questions - 1) {
+                        clear_ui_lines(lines_rendered);
+                        state->current_question++;
+                        render_question_inline(state);
+                        lines_rendered = count_render_lines(state);
+                    } else {
+                        state->submitted = 1;
+                        done = 1;
+                    }
                 }
                 break;
 
-            case KEY_ENTER:
-                /* Select and move to next */
-                if (q->has_custom_option && q->current_selection == q->num_options - 1) {
-                    /* Custom text input */
-                    if (handle_custom_input(q, &term_state) != 0) {
+            case KEY_TAB:
+            case KEY_ARROW_RIGHT:
+                /* Tab: record selection and advance to next question */
+                if (!q->multiSelect) {
+                    /* Single-select: record current selection */
+                    if (q->has_custom_option && q->current_selection == q->num_options - 1) {
+                        /* Don't auto-advance for custom input, user must type */
+                        fprintf(stderr, "[DEBUG] Tab on custom option - ignored\n");
                         break;
                     }
-                } else if (!q->multiSelect) {
-                    /* Single-select: record answer */
                     q->answer = strdup(q->options[q->current_selection].label);
                 }
+                /* Multi-select: checkboxes already set, just advance */
 
                 /* Move to next question or finish */
                 if (state->current_question < state->num_questions - 1) {
@@ -415,19 +447,9 @@ int run_interactive_ui(ui_state_t *state) {
                     render_question_inline(state);
                     lines_rendered = count_render_lines(state);
                 } else {
+                    /* Last question - submit */
                     state->submitted = 1;
                     done = 1;
-                }
-                break;
-
-            case KEY_TAB:
-            case KEY_ARROW_RIGHT:
-                /* Jump to next question */
-                if (state->current_question < state->num_questions - 1) {
-                    clear_ui_lines(lines_rendered);
-                    state->current_question++;
-                    render_question_inline(state);
-                    lines_rendered = count_render_lines(state);
                 }
                 break;
 

@@ -4,12 +4,27 @@
 
 The ask_user tool now has a rich interactive UI with:
 - Arrow key navigation (↑↓←→)
-- Multi-select checkboxes with Space key
-- Tab navigation between questions
+- **Enter key to toggle checkboxes (multi-select) or advance (single-select)**
+- **Tab key to advance to next question**
 - Custom text input option
 - Inline rendering (non-invasive, appears below Claude's message)
 - Terminal width aware (truncates long descriptions, prevents wrapping)
 - Proper screen clearing between renders
+
+## Keybindings
+
+### Single-Select Questions
+- **↑↓**: Navigate between options
+- **Enter** or **Tab**: Select current option and advance to next question
+- **←→**: Jump between questions
+- **Esc**: Cancel
+
+### Multi-Select Questions
+- **↑↓**: Navigate between options
+- **Enter**: Toggle checkbox on/off for current option
+- **Tab**: Advance to next question (keeps all selected options)
+- **←→**: Jump between questions
+- **Esc**: Cancel
 
 ## Recent Fixes (2026-01-16)
 

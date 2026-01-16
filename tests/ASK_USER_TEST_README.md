@@ -23,17 +23,17 @@ Basic single-selection question with 3 programming language options.
 
 **Test:**
 - Arrow keys (↑↓) navigate between options
-- Enter selects and submits
+- **Enter or Tab** selects current option and advances
 - Each option has a short description
 
-### 2. Multi-select (3 options) ⚠️
+### 2. Multi-select (3 options) ✅
 Multi-selection question with 3 development tool options.
 
-**Test THIS ONE for multi-select issues:**
+**Test:**
 - Arrow keys (↑↓) navigate between options
-- **Space key should toggle checkboxes** [ ] ↔ [✔]
-- Enter submits all selected options
-- Does Space key work? Do checkboxes toggle?
+- **Enter key toggles checkboxes** [ ] ↔ [✔]
+- **Tab** advances to next question (keeps selections)
+- Can toggle multiple options before advancing
 
 ### 3. Multiple questions (2 questions)
 Two questions in sequence: single-select then multi-select.
