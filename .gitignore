@@ -5,9 +5,12 @@ build/
 *.so
 *.dylib
 
+# BearSSL build artifacts
+src/bearssl/build/
+
 # Executables
 codeosx
-build/test_*
+test_*
 
 # IDE and editor files
 .vscode/
@@ -30,9 +33,12 @@ deps/sqlite/build/
 # Logs and debug files
 *.log
 *.dSYM/
+debug.txt
+*_debug.txt
 
 # Test artifacts
 tests/*.o
+*_test.txt
 
 # Local configuration
 .env
