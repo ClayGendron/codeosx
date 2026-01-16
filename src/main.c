@@ -14,6 +14,7 @@
 #include "util.h"
 #include "cli.h"
 #include "http_client.h"
+#include "session.h"
 #include "tools/registry.h"
 #include "tools/filesystem.h"
 #include "tools/shell.h"
@@ -83,6 +84,14 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    /* Initialize session database */
+    if (session_init(config.session_db_path) != 0) {
+        fprintf(stderr, "Error: Failed to initialize session database: %s\n",
+                session_get_error());
+        http_client_cleanup();
+        return 1;
+    }
+
     /* Initialize tool registry */
     registry = registry_create();
     if (!registry) {
@@ -120,6 +129,7 @@ int main(int argc, char *argv[]) {
 
     /* Cleanup */
     registry_destroy(registry);
+    session_cleanup();
     http_client_cleanup();
 
     return 0;

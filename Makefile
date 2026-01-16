@@ -10,7 +10,7 @@ VERSION = 0.1.0-alpha
 
 # Source files
 SOURCES = src/main.c src/config.c src/util.c src/cJSON.c src/http_client.c src/cli.c \
-          src/agent.c src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
+          src/agent.c src/session.c src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
           src/tools/search.c src/tools/todos.c src/tools/ask_user.c
 OBJECTS = $(SOURCES:.c=.o)
 
