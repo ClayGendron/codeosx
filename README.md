@@ -21,9 +21,11 @@ CodeOSX is a complete Claude CLI implementation written in pure C89/ANSI C, desi
 
 - **Pure C89 Implementation** - Compiles with GCC 2.95+ for maximum compatibility
 - **ReAct Agent System** - Autonomous reasoning and tool execution loop
-- **11 Built-in Tools** - File ops, shell commands, search, todos, user interaction
+- **10 Built-in Tools** - File ops, shell commands, search, todos, interactive user questions
+- **Rich Terminal UI** - Interactive question prompts with arrow navigation and checkboxes
 - **Session Persistence** - SQLite-based conversation history
 - **TLS 1.2 Support** - Powered by BearSSL for secure API communication
+- **Debug Mode** - Optional detailed logging to stderr for troubleshooting
 - **Zero Dependencies** - Single self-contained binary (1.2MB)
 - **Cross-Platform** - PowerPC, Intel i386, x86_64, ARM64 (Apple Silicon)
 
@@ -71,9 +73,20 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 
 # Show help
 ./build/codeosx --help
+
+# Run with debug output
+./build/codeosx --debug 2> debug.txt
 ```
 
-## CLI Commands
+## Command-Line Options
+
+| Option | Description |
+|--------|-------------|
+| `--version` | Show version information |
+| `--help` | Show help message |
+| `--debug` | Enable debug output to stderr |
+
+## Interactive Commands
 
 | Command | Description |
 |---------|-------------|
@@ -84,7 +97,7 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 
 ## Available Tools
 
-The agent has access to 11 tools:
+The agent has access to 10 tools:
 
 ### File Operations
 - `read_file` - Read contents of a file
@@ -104,7 +117,12 @@ The agent has access to 11 tools:
 - `todos_write` - Write todo list
 
 ### User Interaction
-- `ask_user` - Ask user questions with multiple choice
+- `ask_user` - Interactive question prompts with:
+  - Single-select and multi-select questions
+  - Arrow key navigation (↑↓) and checkbox toggling
+  - Custom text input option
+  - Confirmation page before submission
+  - Clean inline UI that doesn't take over the screen
 
 ## Configuration
 
@@ -118,7 +136,7 @@ Environment variables:
 | `CODEOSX_USE_HTTPS` | Use HTTPS | 1 (true) |
 | `CODEOSX_MODEL` | Claude model | claude-sonnet-4-5-20250929 |
 | `CODEOSX_MAX_TOKENS` | Max response tokens | 4096 |
-| `CODEOSX_MAX_ITERATIONS` | Agent max iterations | 10 |
+| `CODEOSX_MAX_ITERATIONS` | Agent max iterations | 25 |
 | `CODEOSX_SESSION_DB_PATH` | Session database path | ~/.codeosx/sessions.db |
 
 ## Architecture
@@ -155,17 +173,20 @@ codeosx/
 │   ├── config.c/h          # Configuration
 │   ├── http_client.c/h     # TLS HTTP client (BearSSL)
 │   ├── session.c/h         # Session persistence (SQLite)
+│   ├── terminal.c/h        # Terminal control (raw mode, arrow keys)
 │   ├── util.c/h            # Utilities
 │   ├── cJSON.c/h           # JSON parser (bundled)
 │   ├── bearssl/            # BearSSL 0.6 (TLS library)
 │   ├── sqlite/             # SQLite 3.46.1 (database)
 │   └── tools/
 │       ├── registry.c/h    # Tool registry
+│       ├── schemas.h       # Tool JSON schemas
 │       ├── filesystem.c/h  # File operations
 │       ├── shell.c/h       # Bash execution
 │       ├── search.c/h      # Grep and find
 │       ├── todos.c/h       # Todo management
-│       └── ask_user.c/h    # User interaction
+│       ├── ask_user.c/h    # User interaction (tool handler)
+│       └── ask_user_ui.c/h # Rich terminal UI (questions, navigation)
 ├── build/                  # Build output
 ├── tests/                  # Test programs
 ├── Documentation/          # Design docs
@@ -218,6 +239,23 @@ make test
 make distclean
 ```
 
+### Debugging
+
+When troubleshooting issues, use the `--debug` flag to capture detailed output:
+
+```bash
+# Capture debug output to file
+./build/codeosx --debug 2> debug.txt
+
+# Debug output includes:
+# - Tool execution ([Tool] Using...)
+# - Tool results ([Result]...)
+# - UI rendering details (when using ask_user)
+# - Cursor positioning and line counts
+```
+
+Debug messages go to stderr while the UI appears on stdout, ensuring they don't interfere with the user interface.
+
 ## Documentation
 
 - [ARCHITECTURE.md](Documentation/CODEOSX_ARCHITECTURE.md) - System design
@@ -261,4 +299,4 @@ MIT License
 
 **Status**: Alpha - Core functionality complete, testing in progress
 
-**Last Updated**: 2026-01-15
+**Last Updated**: 2026-01-16
