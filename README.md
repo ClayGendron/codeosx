@@ -1,6 +1,6 @@
 # CodeOSX
 
-A pure C89 Claude CLI with agent system for Mac OS X 10.0+
+A GNU C89 Claude CLI with agent system for Mac OS X 10.0+
 
 ```
   ██████╗ ██████╗ ██████╗ ███████╗ ██████╗ ███████╗██╗  ██╗
@@ -15,11 +15,11 @@ A pure C89 Claude CLI with agent system for Mac OS X 10.0+
 
 ## Overview
 
-CodeOSX is a complete Claude CLI implementation written in pure C89/ANSI C, designed to run on Mac OS X 10.0 (Cheetah, 2001) through modern macOS. It features a ReAct (Reasoning and Acting) agent architecture, comprehensive tool system, and SQLite-based session persistence.
+CodeOSX is a complete Claude CLI implementation written in GNU C89, designed to run on Mac OS X 10.0 (Cheetah, 2001) through modern macOS. It features a ReAct (Reasoning and Acting) agent architecture, comprehensive tool system, and SQLite-based session persistence.
 
 ## Features
 
-- **Pure C89 Implementation** - Compiles with GCC 2.95+ for maximum compatibility
+- **GNU C89 Implementation** - Compiles with GCC 2.95+ for maximum compatibility
 - **ReAct Agent System** - Autonomous reasoning and tool execution loop
 - **10 Built-in Tools** - File ops, shell commands, search, todos, interactive user questions
 - **Rich Terminal UI** - Interactive question prompts with arrow navigation and checkboxes

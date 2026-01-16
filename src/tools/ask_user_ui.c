@@ -19,9 +19,22 @@
 /* Global debug flag - controlled by --debug flag (non-static for external access) */
 int g_debug_enabled = 0;
 
-/* Debug output macro */
-#define DEBUG_LOG(fmt, ...) \
-    do { if (g_debug_enabled) fprintf(stderr, fmt, ##__VA_ARGS__); } while(0)
+/* Debug output functions (C89 compliant - no variadic macros) */
+static void debug_log(const char *msg) {
+    if (g_debug_enabled) fprintf(stderr, "%s", msg);
+}
+
+static void debug_log_int(const char *msg, int val) {
+    if (g_debug_enabled) fprintf(stderr, msg, val);
+}
+
+static void debug_log_int2(const char *msg, int val1, int val2) {
+    if (g_debug_enabled) fprintf(stderr, msg, val1, val2);
+}
+
+static void debug_log_int3(const char *msg, int val1, int val2, int val3) {
+    if (g_debug_enabled) fprintf(stderr, msg, val1, val2, val3);
+}
 
 /* Forward declarations */
 static int parse_option(cJSON *option_json, option_t *opt);
@@ -168,13 +181,13 @@ int parse_questions(const char *input_json, ui_state_t *state) {
  */
 static void clear_ui_lines(int num_lines) {
     int i;
-    DEBUG_LOG("[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
+    debug_log_int("[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
 
     /* Move up to the top of what we want to clear */
     for (i = 0; i < num_lines; i++) {
         printf("\033[A");  /* Move up one line */
     }
-    DEBUG_LOG("[DEBUG] Moved up %d lines\n", num_lines);
+    debug_log_int("[DEBUG] Moved up %d lines\n", num_lines);
 
     /* Now clear each line, moving down as we go */
     for (i = 0; i < num_lines; i++) {
@@ -183,7 +196,7 @@ static void clear_ui_lines(int num_lines) {
             printf("\n");      /* Move to next line (except on last line) */
         }
     }
-    DEBUG_LOG("[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
+    debug_log_int("[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
 
     /* Move back up to the top to start rendering */
     /* We cleared N lines, cursor is at the last cleared line */
@@ -192,7 +205,7 @@ static void clear_ui_lines(int num_lines) {
         printf("\033[A");  /* Move up one line */
     }
     printf("\r");  /* Move to column 0 */
-    DEBUG_LOG("[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
+    debug_log_int("[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
 
     fflush(stdout);
 }
@@ -362,7 +375,7 @@ static int count_confirmation_lines(ui_state_t *state) {
     /* Instructions line */
     lines += 1;
 
-    DEBUG_LOG("[DEBUG] count_confirmation_lines: total=%d\n", lines);
+    debug_log_int("[DEBUG] count_confirmation_lines: total=%d\n", lines);
     return lines;
 }
 
@@ -398,7 +411,7 @@ static int count_render_lines(ui_state_t *state) {
 
     /* Blank line + instructions line = 2 lines */
     total = lines + 2;
-    DEBUG_LOG("[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
+    debug_log_int3("[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
             term_width, max_desc_len, total);
     return total;
 }
@@ -516,7 +529,7 @@ int run_interactive_ui(ui_state_t *state) {
 
             case KEY_SPACE:
                 /* Space key disabled - use Enter to toggle in multi-select */
-                DEBUG_LOG("[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
+                debug_log("[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
                 break;
 
             case KEY_ENTER:
@@ -541,7 +554,7 @@ int run_interactive_ui(ui_state_t *state) {
                 } else if (q->multiSelect) {
                     /* Multi-select: toggle checkbox, DON'T advance */
                     q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
-                    DEBUG_LOG("[DEBUG] Enter toggled option %d to selected=%d\n",
+                    debug_log_int2("[DEBUG] Enter toggled option %d to selected=%d\n",
                             q->current_selection, q->options[q->current_selection].selected);
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
@@ -572,7 +585,7 @@ int run_interactive_ui(ui_state_t *state) {
                     /* Single-select: record current selection */
                     if (q->has_custom_option && q->current_selection == q->num_options - 1) {
                         /* Don't auto-advance for custom input, user must type */
-                        DEBUG_LOG("[DEBUG] Tab on custom option - ignored\n");
+                        debug_log("[DEBUG] Tab on custom option - ignored\n");
                         break;
                     }
                     q->answer = strdup(q->options[q->current_selection].label);
