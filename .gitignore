@@ -56,3 +56,6 @@ core.*
 
 # Valgrind output
 valgrind-*.log
+
+# Project instructions (local modifications)
+CLAUDE.md
