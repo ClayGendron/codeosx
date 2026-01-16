@@ -148,14 +148,36 @@ int parse_questions(const char *input_json, ui_state_t *state) {
 
 /*
  * Clear N lines upward (for re-rendering)
+ * Strategy: Move up N lines, then clear each line going down
  */
 static void clear_ui_lines(int num_lines) {
     int i;
-    fprintf(stderr, "[DEBUG] Clearing %d lines\n", num_lines);
+    fprintf(stderr, "[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
+
+    /* Move up to the top of what we want to clear */
     for (i = 0; i < num_lines; i++) {
-        printf("\r\033[A\033[2K");  /* Move to start, move up, clear line */
+        printf("\033[A");  /* Move up one line */
     }
-    printf("\r");  /* Move to start of current line */
+    fprintf(stderr, "[DEBUG] Moved up %d lines\n", num_lines);
+
+    /* Now clear each line, moving down as we go */
+    for (i = 0; i < num_lines; i++) {
+        printf("\r\033[2K");   /* Clear entire line */
+        if (i < num_lines - 1) {
+            printf("\n");      /* Move to next line (except on last line) */
+        }
+    }
+    fprintf(stderr, "[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
+
+    /* Move back up to the top to start rendering */
+    /* We cleared N lines, cursor is at the last cleared line */
+    /* Need to move up (N-1) lines to get to the first cleared line */
+    for (i = 0; i < num_lines - 1; i++) {
+        printf("\033[A");  /* Move up one line */
+    }
+    printf("\r");  /* Move to column 0 */
+    fprintf(stderr, "[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
+
     fflush(stdout);
 }
 
@@ -330,8 +352,7 @@ int run_interactive_ui(ui_state_t *state) {
     state->in_review = 0;
     state->current_question = 0;
 
-    /* Initial render */
-    printf("\n");
+    /* Initial render - no leading blank, UI manages its own spacing */
     fflush(stdout);
     render_question_inline(state);
     lines_rendered = count_render_lines(state);
