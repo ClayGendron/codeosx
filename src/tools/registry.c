@@ -9,6 +9,7 @@
 #include "registry.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #define INITIAL_CAPACITY 16
 
@@ -118,6 +119,48 @@ const tool_t* registry_get_tool(tool_registry_t *reg, int index) {
         return NULL;
     }
     return &reg->tools[index];
+}
+
+/*
+ * Get tool definitions as JSON array for Claude API
+ * Returns: [{"name":"...","description":"...","input_schema":{...}}, ...]
+ * Caller must free returned string
+ */
+char* registry_get_tools_json(tool_registry_t *reg) {
+    char *buf;
+    size_t offset = 0;
+    size_t buf_size = 32768;
+    int i;
+
+    if (!reg || reg->num_tools == 0) {
+        buf = (char*)malloc(3);
+        if (buf) {
+            strcpy(buf, "[]");
+        }
+        return buf;
+    }
+
+    buf = (char*)malloc(buf_size);
+    if (buf == NULL) {
+        return NULL;
+    }
+
+    offset += snprintf(buf + offset, buf_size - offset, "[");
+
+    for (i = 0; i < reg->num_tools; i++) {
+        if (i > 0) {
+            offset += snprintf(buf + offset, buf_size - offset, ",");
+        }
+        offset += snprintf(buf + offset, buf_size - offset,
+            "{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}",
+            reg->tools[i].name,
+            reg->tools[i].description,
+            reg->tools[i].input_schema_json);
+    }
+
+    offset += snprintf(buf + offset, buf_size - offset, "]");
+
+    return buf;
 }
 
 /*

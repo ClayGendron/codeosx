@@ -9,7 +9,8 @@ TARGET = codeosx
 VERSION = 0.1.0-alpha
 
 # Source files
-SOURCES = src/main.c src/config.c src/util.c src/cJSON.c src/http_client.c src/cli.c \
+SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
+          src/http.c src/tls.c src/certs.c src/http_client.c src/cli.c src/syntax.c \
           src/agent.c src/session.c src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
           src/tools/search.c src/tools/todos.c src/tools/ask_user.c
 OBJECTS = $(SOURCES:.c=.o)
@@ -24,7 +25,7 @@ SQLITE_SRC = $(SQLITE_DIR)/sqlite3.c
 SQLITE_OBJ = build/sqlite3.o
 SQLITE_LIB = build/libsqlite3.a
 
-.PHONY: all bearssl sqlite clean distclean test version
+.PHONY: all bearssl sqlite clean distclean test version test-markdown test-unit test-memory
 
 all: version bearssl sqlite $(TARGET)
 	@echo ""
@@ -99,3 +100,76 @@ test: $(TARGET)
 	@echo "Running basic tests..."
 	@./build/$(TARGET) --version
 	@echo "Basic tests complete"
+
+test-markdown: src/cli.o src/syntax.o
+	@echo "Building markdown test..."
+	@$(CC) $(CFLAGS) tests/test_markdown_simple.c src/cli.o src/syntax.o -o build/test_markdown
+	@echo "Running markdown test..."
+	@./build/test_markdown tests/markdown_test.md
+	@echo "Markdown test complete"
+
+# Unit test targets
+TEST_OBJECTS = src/config.o src/util.o src/cJSON.o src/http.o src/tls.o \
+               src/certs.o src/http_client.o src/cli.o src/syntax.o src/agent.o \
+               src/session.o src/tools/registry.o src/tools/filesystem.o \
+               src/tools/shell.o src/tools/search.o src/tools/todos.o src/tools/ask_user.o
+
+build/test_agent_lifecycle: tests/test_agent_lifecycle.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+	@echo "Building test_agent_lifecycle..."
+	@$(CC) $(CFLAGS) -o $@ $< $(TEST_OBJECTS) $(LDFLAGS)
+
+build/test_cli_context: tests/test_cli_context.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+	@echo "Building test_cli_context..."
+	@$(CC) $(CFLAGS) -o $@ $< $(TEST_OBJECTS) $(LDFLAGS)
+
+build/test_session_boundaries: tests/test_session_boundaries.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+	@echo "Building test_session_boundaries..."
+	@$(CC) $(CFLAGS) -o $@ $< $(TEST_OBJECTS) $(LDFLAGS)
+
+# Build all unit tests
+test-build: build/test_agent_lifecycle build/test_cli_context build/test_session_boundaries
+	@echo "All unit tests built"
+
+# Run unit tests
+test-unit: test-build
+	@echo ""
+	@echo "========================================="
+	@echo "Running Unit Tests"
+	@echo "========================================="
+	@echo ""
+	@./build/test_agent_lifecycle
+	@./build/test_cli_context
+	@./build/test_session_boundaries
+	@echo "========================================="
+	@echo "All unit tests passed!"
+	@echo "========================================="
+	@echo ""
+
+# Run memory leak tests with valgrind (if available)
+test-memory: test-build
+	@echo ""
+	@echo "========================================="
+	@echo "Running Memory Leak Tests"
+	@echo "========================================="
+	@echo ""
+	@if command -v valgrind >/dev/null 2>&1; then \
+		echo "Running test_agent_lifecycle with valgrind..."; \
+		valgrind --leak-check=full --error-exitcode=1 --show-leak-kinds=all \
+			./build/test_agent_lifecycle 2>&1 | grep -E "(ERROR SUMMARY|definitely lost|indirectly lost|possibly lost)" || true; \
+		echo ""; \
+		echo "Running test_cli_context with valgrind..."; \
+		valgrind --leak-check=full --error-exitcode=1 --show-leak-kinds=all \
+			./build/test_cli_context 2>&1 | grep -E "(ERROR SUMMARY|definitely lost|indirectly lost|possibly lost)" || true; \
+		echo ""; \
+		echo "Running test_session_boundaries with valgrind..."; \
+		valgrind --leak-check=full --error-exitcode=1 --show-leak-kinds=all \
+			./build/test_session_boundaries 2>&1 | grep -E "(ERROR SUMMARY|definitely lost|indirectly lost|possibly lost)" || true; \
+		echo ""; \
+		echo "========================================"; \
+		echo "Memory leak tests complete"; \
+		echo "========================================"; \
+	else \
+		echo "valgrind not found - skipping memory tests"; \
+		echo "Install valgrind to run memory leak detection"; \
+	fi
+	@echo ""

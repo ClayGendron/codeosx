@@ -16,6 +16,7 @@
 #include "http_client.h"
 #include "session.h"
 #include "tools/registry.h"
+#include "tools/schemas.h"
 #include "tools/filesystem.h"
 #include "tools/shell.h"
 #include "tools/search.h"
@@ -100,31 +101,40 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    /* Register all tools */
-    registry_register(registry, "read_file", "Read contents of a file",
-                     "{}", tool_read_file);
-    registry_register(registry, "write_file", "Write contents to a file",
-                     "{}", tool_write_file);
-    registry_register(registry, "edit_file", "Edit a file by replacing text",
-                     "{}", tool_edit_file);
-    registry_register(registry, "list_directory", "List files in a directory",
-                     "{}", tool_list_directory);
-    registry_register(registry, "bash", "Execute bash commands",
-                     "{}", tool_bash);
-    registry_register(registry, "grep", "Search for patterns in files",
-                     "{}", tool_grep);
-    registry_register(registry, "find_files", "Find files matching a pattern",
-                     "{}", tool_find_files);
-    registry_register(registry, "todos_read", "Read the todo list",
-                     "{}", tool_todos_read);
-    registry_register(registry, "todos_write", "Write to the todo list",
-                     "{}", tool_todos_write);
-    registry_register(registry, "ask_user", "Ask the user questions",
-                     "{}", tool_ask_user);
+    /* Register all tools with proper JSON schemas */
+    registry_register(registry, "read_file",
+                     "Read contents of a file from the filesystem",
+                     READ_FILE_SCHEMA, tool_read_file);
+    registry_register(registry, "write_file",
+                     "Write content to a file, creating or overwriting it",
+                     WRITE_FILE_SCHEMA, tool_write_file);
+    registry_register(registry, "edit_file",
+                     "Edit a file by replacing text",
+                     EDIT_FILE_SCHEMA, tool_edit_file);
+    registry_register(registry, "list_directory",
+                     "List files in a directory",
+                     LIST_DIR_SCHEMA, tool_list_directory);
+    registry_register(registry, "bash",
+                     "Execute bash commands",
+                     BASH_SCHEMA, tool_bash);
+    registry_register(registry, "grep",
+                     "Search for patterns in files",
+                     GREP_SCHEMA, tool_grep);
+    registry_register(registry, "find_files",
+                     "Find files matching a pattern",
+                     FIND_FILES_SCHEMA, tool_find_files);
+    registry_register(registry, "todos_read",
+                     "Read the todo list",
+                     TODOS_READ_SCHEMA, tool_todos_read);
+    registry_register(registry, "todos_write",
+                     "Write to the todo list",
+                     TODOS_WRITE_SCHEMA, tool_todos_write);
+    registry_register(registry, "ask_user",
+                     "Ask the user questions",
+                     ASK_USER_SCHEMA, tool_ask_user);
 
     /* Run interactive CLI */
-    print_version();
-    printf("\n");
+    cli_print_banner();
     cli_run_interactive(&config, registry);
 
     /* Cleanup */

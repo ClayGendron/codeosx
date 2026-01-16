@@ -14,6 +14,46 @@
 #include "tools/registry.h"
 
 /*
+ * Content block types for message contents
+ */
+typedef enum {
+    CONTENT_TYPE_TEXT,
+    CONTENT_TYPE_TOOL_USE,
+    CONTENT_TYPE_TOOL_RESULT
+} content_type_t;
+
+/*
+ * Content block structure
+ * Represents a single block within a message's content array
+ */
+typedef struct {
+    content_type_t type;
+
+    /* For text blocks */
+    char *text;
+
+    /* For tool_use blocks */
+    char *tool_use_id;
+    char *tool_name;
+    char *tool_input_json;
+
+    /* For tool_result blocks */
+    char *tool_result_content;
+    int is_error;
+} content_block_t;
+
+/*
+ * Agent message structure
+ * Represents a complete message with role and content blocks
+ * (distinct from session.h message_t used for DB persistence)
+ */
+typedef struct {
+    char *role;                   /* "user" or "assistant" */
+    content_block_t *content;     /* Array of content blocks */
+    int content_count;
+} agent_message_t;
+
+/*
  * Agent state
  */
 typedef enum {
@@ -43,7 +83,7 @@ typedef struct {
     agent_config_t agent_config;
 
     /* Conversation history */
-    char **messages;         /* Array of message strings */
+    agent_message_t *messages;     /* Array of message structures */
     int num_messages;
     int messages_capacity;
 

@@ -16,6 +16,22 @@
 #define MAX_PATH_LEN 512
 #define MAX_AGENT_LEN 64
 
+/* HTTP buffer sizes */
+#define HTTP_SEND_BUF_SIZE    8192
+#define HTTP_RECV_BUF_SIZE    65536
+
+/* Error codes for HTTP/TLS operations */
+#define COSX_OK              0
+#define COSX_ERR_SOCKET      -1
+#define COSX_ERR_TLS         -2
+#define COSX_ERR_HTTP        -3
+#define COSX_ERR_JSON        -4
+#define COSX_ERR_API         -5
+#define COSX_ERR_TIMEOUT     -6
+#define COSX_ERR_CERT        -7
+#define COSX_ERR_MEMORY      -8
+#define COSX_ERR_IO          -9
+
 /*
  * Configuration structure for CodeOSX
  */

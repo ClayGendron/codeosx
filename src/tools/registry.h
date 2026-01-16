@@ -90,6 +90,17 @@ int registry_count(tool_registry_t *reg);
 const tool_t* registry_get_tool(tool_registry_t *reg, int index);
 
 /*
+ * Get tool definitions as JSON array for Claude API
+ *
+ * Builds a JSON array containing all tool definitions:
+ * [{"name":"...","description":"...","input_schema":{...}}, ...]
+ *
+ * @param reg Registry pointer
+ * @return JSON array string (caller must free), or NULL on error
+ */
+char* registry_get_tools_json(tool_registry_t *reg);
+
+/*
  * Destroy a registry and free all resources
  *
  * @param reg Registry pointer

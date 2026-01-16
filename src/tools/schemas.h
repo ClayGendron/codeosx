@@ -1,0 +1,123 @@
+/*
+ * schemas.h - Tool JSON schema definitions for Claude API
+ *
+ * These schemas define the input parameters for each tool in JSON Schema format.
+ * They are sent to the Claude API so the model knows what tools are available
+ * and what parameters each tool expects.
+ */
+
+#ifndef TOOLS_SCHEMAS_H
+#define TOOLS_SCHEMAS_H
+
+/*
+ * read_file tool schema
+ * Parameters:
+ *   - path (required): Absolute path to the file to read
+ */
+static const char *READ_FILE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\","
+    "\"description\":\"Absolute path to the file to read\"}},\"required\":[\"path\"]}";
+
+/*
+ * write_file tool schema
+ * Parameters:
+ *   - path (required): Absolute path to the file to write
+ *   - content (required): Content to write to the file
+ */
+static const char *WRITE_FILE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\","
+    "\"description\":\"Absolute path to the file to write\"},"
+    "\"content\":{\"type\":\"string\",\"description\":\"Content to write\"}},"
+    "\"required\":[\"path\",\"content\"]}";
+
+/*
+ * edit_file tool schema
+ * Parameters:
+ *   - path (required): Absolute path to the file to edit
+ *   - old_string (required): String to find in the file
+ *   - new_string (required): Replacement string
+ *   - replace_all (optional): Replace all occurrences (boolean)
+ */
+static const char *EDIT_FILE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\","
+    "\"description\":\"Absolute path to the file to edit\"},"
+    "\"old_string\":{\"type\":\"string\",\"description\":\"String to find\"},"
+    "\"new_string\":{\"type\":\"string\",\"description\":\"Replacement string\"},"
+    "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace all occurrences\"}},"
+    "\"required\":[\"path\",\"old_string\",\"new_string\"]}";
+
+/*
+ * list_directory tool schema
+ * Parameters:
+ *   - path (required): Absolute path to directory to list
+ */
+static const char *LIST_DIR_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\","
+    "\"description\":\"Absolute path to directory to list\"}},\"required\":[\"path\"]}";
+
+/*
+ * bash tool schema
+ * Parameters:
+ *   - command (required): Shell command to execute
+ *   - timeout (optional): Timeout in seconds (integer)
+ */
+static const char *BASH_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\","
+    "\"description\":\"Shell command to execute\"},"
+    "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds\"}},"
+    "\"required\":[\"command\"]}";
+
+/*
+ * grep tool schema
+ * Parameters:
+ *   - pattern (required): Regex pattern to search
+ *   - path (required): File or directory to search
+ *   - ignore_case (optional): Case insensitive search (boolean)
+ */
+static const char *GREP_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
+    "\"description\":\"Regex pattern to search\"},"
+    "\"path\":{\"type\":\"string\",\"description\":\"File or directory to search\"},"
+    "\"ignore_case\":{\"type\":\"boolean\",\"description\":\"Case insensitive search\"}},"
+    "\"required\":[\"pattern\",\"path\"]}";
+
+/*
+ * find_files tool schema
+ * Parameters:
+ *   - path (required): Directory to search in
+ *   - pattern (required): Glob pattern (e.g. *.py)
+ */
+static const char *FIND_FILES_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\","
+    "\"description\":\"Directory to search in\"},"
+    "\"pattern\":{\"type\":\"string\",\"description\":\"Glob pattern (e.g. *.py)\"}},"
+    "\"required\":[\"path\",\"pattern\"]}";
+
+/*
+ * todos_read tool schema
+ * Parameters: none (empty object)
+ */
+static const char *TODOS_READ_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{}}";
+
+/*
+ * todos_write tool schema
+ * Parameters:
+ *   - todos (required): Array of todo items
+ */
+static const char *TODOS_WRITE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"todos\":{\"type\":\"array\","
+    "\"description\":\"Array of todo items\"}},"
+    "\"required\":[\"todos\"]}";
+
+/*
+ * ask_user tool schema
+ * Parameters:
+ *   - questions (required): Array of question objects
+ */
+static const char *ASK_USER_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"questions\":{\"type\":\"array\","
+    "\"description\":\"Array of questions to ask the user\"}},"
+    "\"required\":[\"questions\"]}";
+
+#endif /* TOOLS_SCHEMAS_H */
