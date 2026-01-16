@@ -1,6 +1,6 @@
 # CodeOSX
 
-A GNU C89 Claude CLI with agent system for Mac OS X 10.0+
+A Claude CLI for vintage and modern Macs (Mac OS X 10.0+)
 
 ```
   ██████╗ ██████╗ ██████╗ ███████╗ ██████╗ ███████╗██╗  ██╗
