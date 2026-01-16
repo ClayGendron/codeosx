@@ -127,3 +127,32 @@
 - In-memory database test passed (test_sqlite.c)
 - Library created: build/libsqlite3.a (1.4MB)
 **Status**: Active
+
+---
+
+## 2026-01-15: Binary Size Trade-off
+
+**Decision**: Accept 1.2MB binary size with static SQLite linking
+**Rationale**:
+- Original 200KB budget was ambitious for a full-featured Claude CLI
+- Static linking of dependencies (BearSSL 504KB + SQLite 1.4MB) is necessary for portability
+- Core application code (~2,600 LOC) is reasonably small
+- Modern Macs have abundant storage, vintage Macs can spare a few MB
+- Trade convenience (single binary, no dependencies) for size
+**Alternatives Considered**:
+- Dynamic linking to system SQLite - not available on all target OS versions
+- Remove session persistence - poor user experience
+- Use custom flat-file storage - increases code complexity, error-prone
+- Compress binary with UPX - adds complexity, may break on some OS versions
+**Trade-offs**:
+- Gain: Full persistence with robust SQL database
+- Gain: Single self-contained binary
+- Gain: Works on all target platforms (Mac OS X 10.0+)
+- Sacrifice: Binary size increased from 188KB to 1.2MB
+- Sacrifice: Longer download time on slow connections
+**Testing**:
+- Binary compiles and links successfully
+- Session database initialization works
+- Sessions created and messages saved successfully
+**Status**: Active
+**Impact**: Low - Storage is not a constraint on target systems
