@@ -63,15 +63,22 @@ int parse_questions(const char *input_json, ui_state_t *state) {
     int opt_idx;
     question_t *q;
 
-    if (!input_json || !state) return -1;
+    if (!input_json || !state) {
+        fprintf(stderr, "[DEBUG parse_questions] NULL input or state\n");
+        return -1;
+    }
 
     memset(state, 0, sizeof(ui_state_t));
 
     root = cJSON_Parse(input_json);
-    if (!root) return -1;
+    if (!root) {
+        fprintf(stderr, "[DEBUG parse_questions] Failed to parse JSON\n");
+        return -1;
+    }
 
     questions_array = cJSON_GetObjectItem(root, "questions");
     if (!cJSON_IsArray(questions_array)) {
+        fprintf(stderr, "[DEBUG parse_questions] 'questions' is not an array or missing\n");
         cJSON_Delete(root);
         return -1;
     }
@@ -145,8 +152,10 @@ int parse_questions(const char *input_json, ui_state_t *state) {
 static void clear_ui_lines(int num_lines) {
     int i;
     for (i = 0; i < num_lines; i++) {
-        printf("\033[A\033[2K");  /* Move up and clear line */
+        printf("\r\033[A\033[2K");  /* Move to start, move up, clear line */
     }
+    printf("\r");  /* Move to start of current line */
+    fflush(stdout);
 }
 
 /*
@@ -156,11 +165,17 @@ static void render_question_inline(ui_state_t *state) {
     question_t *q;
     int i;
     option_t *opt;
+    int term_width;
+    int max_desc_len;
 
     q = &state->questions[state->current_question];
+    term_width = terminal_get_width();
+
+    /* Reserve space for description indentation and formatting */
+    max_desc_len = (term_width > 70) ? (term_width - 10) : 60;
 
     /* Question header with progress */
-    printf("\033[1m[Question %d/%d", state->current_question + 1, state->num_questions);
+    printf("\r\033[1m[Question %d/%d", state->current_question + 1, state->num_questions);
     if (q->header) {
         printf(" - %s", q->header);
     }
@@ -175,9 +190,9 @@ static void render_question_inline(ui_state_t *state) {
 
         /* Cursor */
         if (i == q->current_selection) {
-            printf("\033[1m❯ ");  /* Bold arrow */
+            printf("\r\033[1m❯ ");  /* Bold arrow */
         } else {
-            printf("  ");
+            printf("\r  ");
         }
 
         /* Checkbox or number */
@@ -197,20 +212,35 @@ static void render_question_inline(ui_state_t *state) {
 
         printf("\n");
 
-        /* Description (if present and short) */
-        if (opt->description && strlen(opt->description) < 60) {
-            printf("     \033[2m%s\033[0m\n", opt->description);
+        /* Description (if present and not too long) */
+        if (opt->description) {
+            int desc_len = strlen(opt->description);
+            if (desc_len < max_desc_len) {
+                printf("\r     \033[2m%s\033[0m\n", opt->description);
+            } else {
+                /* Truncate if too long */
+                printf("\r     \033[2m");
+                {
+                    int j;
+                    int print_len = max_desc_len - 3;  /* Reserve space for "..." */
+                    for (j = 0; j < print_len && j < desc_len; j++) {
+                        putchar(opt->description[j]);
+                    }
+                }
+                printf("...\033[0m\n");
+            }
         }
     }
 
     /* Instructions */
-    printf("\n\033[2m");
+    printf("\n\r\033[2m");
     if (q->multiSelect) {
         printf("↑↓: Navigate · Space: Toggle · Enter: Next · Tab: Jump · Esc: Cancel");
     } else {
         printf("↑↓: Navigate · Enter: Select · Tab: Next question · Esc: Cancel");
     }
     printf("\033[0m\n");
+    fflush(stdout);
 }
 
 /*
@@ -285,6 +315,7 @@ int run_interactive_ui(ui_state_t *state) {
 
     /* Initial render */
     printf("\n");
+    fflush(stdout);
     render_question_inline(state);
     lines_rendered = count_render_lines(state);
 

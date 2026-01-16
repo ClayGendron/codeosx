@@ -39,8 +39,12 @@ char* tool_ask_user(const char *input_json, void *context) {
 
     (void)context;  /* Unused */
 
+    /* Debug: Log input JSON */
+    fprintf(stderr, "\n[DEBUG ask_user] Input JSON:\n%s\n\n", input_json);
+
     /* Parse questions */
     if (parse_questions(input_json, &state) != 0) {
+        fprintf(stderr, "[DEBUG ask_user] Failed to parse questions\n");
         return create_error("Failed to parse questions");
     }
 

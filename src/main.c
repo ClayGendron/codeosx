@@ -32,7 +32,7 @@
 void print_version(void) {
     printf("CodeOSX version %s (build date: %s)\n", CODEOSX_VERSION, BUILD_DATE);
     printf("A Claude CLI for Mac OS X 10.0+\n");
-    printf("Built with C89 for maximum compatibility\n");
+    printf("Built with GNU C89 for maximum compatibility\n");
 }
 
 /*

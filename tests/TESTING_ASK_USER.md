@@ -8,6 +8,34 @@ The ask_user tool now has a rich interactive UI with:
 - Tab navigation between questions
 - Custom text input option
 - Inline rendering (non-invasive, appears below Claude's message)
+- Terminal width aware (truncates long descriptions, prevents wrapping)
+- Proper screen clearing between renders
+
+## Recent Fixes (2026-01-16)
+
+### Rendering Issues Fixed:
+1. **Multiple renders bug**: Added `\r` (carriage return) to move cursor to start of line before clearing
+2. **Output buffering**: Added `fflush(stdout)` after renders to ensure immediate display
+3. **Text wrapping**: Added terminal width detection to truncate long descriptions
+4. **Line clearing**: Improved `clear_ui_lines()` to properly position cursor before clearing
+
+### What Was Broken:
+- Question header appearing multiple times across screen
+- Overlapping text from previous renders
+- Text wrapping causing incorrect line counts
+- Clear operation not moving cursor properly
+
+## Test Scripts
+
+### Quick Test Suite
+
+Run all tests:
+```bash
+./tests/test_ui_render.sh       # Full rendering test
+./tests/test_ui_sizes.sh        # Terminal size testing
+./build/test_ui_static          # Static render (no interaction)
+./build/test_ask_user_ui        # Interactive test with sample questions
+```
 
 ## Manual Testing
 

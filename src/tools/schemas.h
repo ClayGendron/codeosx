@@ -112,12 +112,60 @@ static const char *TODOS_WRITE_SCHEMA =
 
 /*
  * ask_user tool schema
+ * Matches Claude's AskUserQuestion format exactly
  * Parameters:
- *   - questions (required): Array of question objects
+ *   - questions (required): Array of question objects with options
  */
 static const char *ASK_USER_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{\"questions\":{\"type\":\"array\","
-    "\"description\":\"Array of questions to ask the user\"}},"
-    "\"required\":[\"questions\"]}";
+    "{\"type\":\"object\","
+    "\"properties\":{"
+        "\"questions\":{"
+            "\"type\":\"array\","
+            "\"description\":\"Questions to ask the user (1-4 questions)\","
+            "\"items\":{"
+                "\"type\":\"object\","
+                "\"properties\":{"
+                    "\"question\":{"
+                        "\"type\":\"string\","
+                        "\"description\":\"The complete question to ask\""
+                    "},"
+                    "\"header\":{"
+                        "\"type\":\"string\","
+                        "\"description\":\"Short label (max 12 chars) for the question\""
+                    "},"
+                    "\"multiSelect\":{"
+                        "\"type\":\"boolean\","
+                        "\"description\":\"Allow multiple options to be selected\","
+                        "\"default\":false"
+                    "},"
+                    "\"options\":{"
+                        "\"type\":\"array\","
+                        "\"description\":\"Available choices (2-4 options)\","
+                        "\"items\":{"
+                            "\"type\":\"object\","
+                            "\"properties\":{"
+                                "\"label\":{"
+                                    "\"type\":\"string\","
+                                    "\"description\":\"Display text for this option (1-5 words)\""
+                                "},"
+                                "\"description\":{"
+                                    "\"type\":\"string\","
+                                    "\"description\":\"Explanation of what this option means\""
+                                "}"
+                            "},"
+                            "\"required\":[\"label\",\"description\"]"
+                        "},"
+                        "\"minItems\":2,"
+                        "\"maxItems\":4"
+                    "}"
+                "},"
+                "\"required\":[\"question\",\"header\",\"options\",\"multiSelect\"]"
+            "},"
+            "\"minItems\":1,"
+            "\"maxItems\":4"
+        "}"
+    "},"
+    "\"required\":[\"questions\"]"
+    "}";
 
 #endif /* TOOLS_SCHEMAS_H */
