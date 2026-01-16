@@ -7,7 +7,7 @@ build/
 
 # Executables
 codeosx
-test_*
+build/test_*
 
 # IDE and editor files
 .vscode/
@@ -33,7 +33,6 @@ deps/sqlite/build/
 
 # Test artifacts
 tests/*.o
-tests/test_*
 
 # Local configuration
 .env
