@@ -1,0 +1,45 @@
+# Files removed during cleanup on 2026-01-15
+# This list can be used to recover files if needed
+
+## Python 2.7 LionCode (removed)
+lioncode/
+lioncode.egg-info/
+dist/
+setup.py
+.python-version
+count_lines.py
+tests/__init__.py
+
+## Old compiled binaries (removed)
+codeosx
+test_markdown
+test_syntax
+test_prompt_caching
+logo_animation
+
+## Old test/experiment files (removed)
+test_markdown.c
+test_syntax.c
+test_syntax.md
+logo_animation.c
+run_animation.sh
+test_formatting.sh
+hello_world.md
+hi_clay.md
+
+## Old documentation (removed - superseded)
+IMPLEMENTATION_PLAN.md
+C_IMPLEMENTATION.md
+BUILDING.md
+FORMATTING_CHANGES.md
+SYNTAX_HIGHLIGHTING.md
+VISUAL_COMPARISON.md
+
+## IDE/OS files (removed)
+.DS_Store
+.idea/
+.codeosx/
+
+## Renamed (kept as reference)
+src/ -> src.old/
+Makefile -> Makefile.old
