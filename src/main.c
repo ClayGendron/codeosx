@@ -12,6 +12,8 @@
 #include <string.h>
 #include "config.h"
 #include "util.h"
+#include "cli.h"
+#include "http_client.h"
 
 #define CODEOSX_VERSION "0.1.0-alpha"
 #define BUILD_DATE __DATE__
@@ -43,6 +45,7 @@ void print_usage(const char *program_name) {
  */
 int main(int argc, char *argv[]) {
     int i;
+    config_t config;
 
     /* Parse command line arguments */
     for (i = 1; i < argc; i++) {
@@ -54,10 +57,6 @@ int main(int argc, char *argv[]) {
             print_usage(argv[0]);
             return 0;
         }
-        else if (strcmp(argv[i], "--test-connection") == 0) {
-            printf("Error: API connection testing not yet implemented\n");
-            return 1;
-        }
         else {
             fprintf(stderr, "Error: Unknown option: %s\n", argv[i]);
             print_usage(argv[0]);
@@ -65,11 +64,25 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    /* Default: Print version and basic info */
+    /* Load configuration */
+    if (config_load(&config) != 0) {
+        fprintf(stderr, "Error: Failed to load configuration\n");
+        return 1;
+    }
+
+    /* Initialize HTTP client */
+    if (http_client_init(&config) != 0) {
+        fprintf(stderr, "Error: Failed to initialize HTTP client\n");
+        return 1;
+    }
+
+    /* Run interactive CLI */
     print_version();
     printf("\n");
-    printf("Interactive mode not yet implemented.\n");
-    printf("Run with --help for options.\n");
+    cli_run_interactive(&config);
+
+    /* Cleanup */
+    http_client_cleanup();
 
     return 0;
 }
