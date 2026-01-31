@@ -11,6 +11,8 @@
 #include "session.h"
 #include "http_client.h"
 #include "cJSON.h"
+#include "terminal.h"
+#include "ui/ui_caps.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,6 +89,27 @@ static char get_scramble_char(void)
     return SCRAMBLE_CHARS[simple_random(sizeof(SCRAMBLE_CHARS) - 1)];
 }
 
+/* Render full-screen logo (clears screen, positions at top) */
+static void render_full_screen_logo(char display[LOGO_HEIGHT][LOGO_WIDTH + 1], int is_final)
+{
+    int row;
+
+    /* Clear screen and move cursor to top-left */
+    terminal_clear_screen();
+
+    printf("\n");  /* Top blank line */
+    for (row = 0; row < LOGO_HEIGHT; row++) {
+        printf("%s\n", is_final ? LOGO_LINES[row] : display[row]);
+    }
+    printf("\n");
+    printf("CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X\n");
+    printf("Type /help for commands, /quit to exit.\n");
+    printf("----------------------------------------\n");
+    /* One blank line before prompt (prompt added by REPL) */
+
+    fflush(stdout);
+}
+
 /* Play the logo reveal animation */
 static void play_logo_animation(void)
 {
@@ -101,7 +124,7 @@ static void play_logo_animation(void)
     /* Animation loop */
     for (frame = 0; frame <= LOGO_TOTAL_FRAMES; frame++) {
         /* Calculate probability of showing correct character (0.0 to 1.0) */
-        correct_probability = (double)frame / LOGO_TOTAL_FRAMES;
+        correct_probability = (double)frame / (double)LOGO_TOTAL_FRAMES;
 
         /* Build the display buffer */
         for (row = 0; row < LOGO_HEIGHT; row++) {
@@ -123,37 +146,15 @@ static void play_logo_animation(void)
             display[row][LOGO_WIDTH] = '\0';
         }
 
-        /* Clear screen and print the current frame */
-        printf("\033[2J\033[H");
-        printf("\n");
-        for (row = 0; row < LOGO_HEIGHT; row++) {
-            printf("%s\n", display[row]);
-        }
+        /* Render full-screen frame (clears screen each time) */
+        render_full_screen_logo(display, 0);
 
-        /* Print the static text below the animation */
-        printf("\n");
-        printf("CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X\n");
-        printf("Type /help for commands, /quit to exit.\n");
-        printf("----------------------------------------\n\n\n");
-        printf("> ");
-
-        /* Flush output and wait */
-        fflush(stdout);
+        /* Wait between frames */
         usleep(LOGO_FRAME_DELAY_MS * 1000);
     }
 
-    /* Final frame - ensure logo is complete with text */
-    printf("\033[2J\033[H");
-    printf("\n");
-    for (row = 0; row < LOGO_HEIGHT; row++) {
-        printf("%s\n", LOGO_LINES[row]);
-    }
-
-    /* Print the static text */
-    printf("\n");
-    printf("CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X\n");
-    printf("Type /help for commands, /quit to exit.\n");
-    printf("----------------------------------------\n\n");
+    /* Final frame with clean logo */
+    render_full_screen_logo(display, 1);
 
     /* Show cursor again */
     printf("\033[?25h");
@@ -165,6 +166,21 @@ static void play_logo_animation(void)
  */
 void cli_print_banner(void)
 {
+    int row;
+
+    /* Skip animation for dumb terminals */
+    if (ui_caps_is_dumb()) {
+        printf("\n");
+        for (row = 0; row < LOGO_HEIGHT; row++) {
+            printf("%s\n", LOGO_LINES[row]);
+        }
+        printf("\n");
+        printf("CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X\n");
+        printf("Type /help for commands, /quit to exit.\n");
+        printf("----------------------------------------\n");
+        return;
+    }
+
     /* Play the animated logo reveal (includes all text) */
     play_logo_animation();
 }
