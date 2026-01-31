@@ -13,7 +13,9 @@
 #include "tools/registry.h"
 #include "agent.h"
 
-/* ANSI escape codes */
+/* ANSI escape codes - provided for backward compatibility
+ * New code should use ui/ui.h for styling instead
+ */
 #define ANSI_BRIGHT_BLACK "\033[90m"
 #define ANSI_CYAN    "\033[36m"
 #define ANSI_BOLD    "\033[1m"
@@ -28,6 +30,9 @@
 #define ANSI_YELLOW  "\033[33m"
 #define ANSI_BLUE    "\033[34m"
 #define ANSI_MAGENTA "\033[35m"
+
+/* Include new UI library */
+#include "ui/ui.h"
 
 /*
  * Run the CLI in interactive mode

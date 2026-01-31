@@ -13,6 +13,10 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <string.h>
+#include <signal.h>
+
+/* Resize callback storage */
+static void (*g_resize_callback)(int width, int height) = NULL;
 
 /*
  * Enable raw mode (disable line buffering, echo)
@@ -177,4 +181,50 @@ int terminal_get_height(void) {
     }
 
     return ws.ws_row;
+}
+
+/*
+ * SIGWINCH signal handler
+ */
+static void sigwinch_handler(int sig) {
+    int width, height;
+
+    (void)sig; /* Unused */
+
+    if (g_resize_callback) {
+        width = terminal_get_width();
+        height = terminal_get_height();
+        g_resize_callback(width, height);
+    }
+}
+
+/*
+ * Install SIGWINCH handler for terminal resize
+ */
+void terminal_install_resize_handler(void (*callback)(int width, int height)) {
+    struct sigaction sa;
+
+    g_resize_callback = callback;
+
+    if (callback) {
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = sigwinch_handler;
+        sa.sa_flags = SA_RESTART;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGWINCH, &sa, NULL);
+    }
+}
+
+/*
+ * Remove resize handler
+ */
+void terminal_remove_resize_handler(void) {
+    struct sigaction sa;
+
+    g_resize_callback = NULL;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGWINCH, &sa, NULL);
 }

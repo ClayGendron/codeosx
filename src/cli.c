@@ -45,16 +45,10 @@ static const char *ACTIONS[] = {
 };
 #define NUM_ACTIONS 17
 
-/* Spinner frames - ASCII spinner for vintage Mac compatibility */
-static const char *SPINNER_FRAMES[] = {
-    "|", "/", "-", "\\", "|", "/", "-", "\\"
-};
-#define NUM_FRAMES 8
-
-/* Spinner state */
-static volatile int spinner_running = 0;
+/* Global spinner instance using new UI library */
+static ui_spinner_t g_spinner;
+static int g_spinner_initialized = 0;
 static int current_action = 0;
-static int spinner_frame = 0;
 
 /* Logo animation settings */
 #define LOGO_ANIMATION_DURATION_MS 500
@@ -304,11 +298,16 @@ void cli_spinner_start(void)
 {
     /* Pick a random action for this session */
     current_action = simple_random(NUM_ACTIONS);
-    spinner_frame = 0;
-    spinner_running = 1;
 
-    /* Print initial state with text then spinner on right */
-    printf("\n%s %s", ACTIONS[current_action], SPINNER_FRAMES[0]);
+    /* Initialize spinner with LINE type (ASCII compatible) */
+    ui_spinner_init(&g_spinner, UI_SPINNER_LINE);
+    ui_spinner_set_label(&g_spinner, ACTIONS[current_action]);
+    ui_spinner_set_label_position(&g_spinner, 1);  /* Label before spinner */
+    ui_spinner_start(&g_spinner);
+    g_spinner_initialized = 1;
+
+    /* Print initial state with label then spinner */
+    printf("\n%s %s", g_spinner.label, ui_spinner_get_frame(&g_spinner));
     fflush(stdout);
 }
 
@@ -317,8 +316,8 @@ void cli_spinner_start(void)
  */
 void cli_spinner_stop(void)
 {
-    if (spinner_running) {
-        spinner_running = 0;
+    if (g_spinner_initialized && ui_spinner_is_running(&g_spinner)) {
+        ui_spinner_stop(&g_spinner);
         /* Clear the spinner line */
         printf("\r%s\r", ANSI_CLEAR);
         fflush(stdout);
@@ -330,9 +329,9 @@ void cli_spinner_stop(void)
  */
 void cli_spinner_tick(void)
 {
-    if (spinner_running) {
-        spinner_frame = (spinner_frame + 1) % NUM_FRAMES;
-        printf("\r%s %s", ACTIONS[current_action], SPINNER_FRAMES[spinner_frame]);
+    if (g_spinner_initialized && ui_spinner_is_running(&g_spinner)) {
+        ui_spinner_tick(&g_spinner);
+        printf("\r%s %s", g_spinner.label, ui_spinner_get_frame(&g_spinner));
         fflush(stdout);
     }
 }

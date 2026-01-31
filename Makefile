@@ -13,7 +13,12 @@ SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
           src/http.c src/tls.c src/certs.c src/http_client.c src/cli.c src/syntax.c \
           src/agent.c src/session.c src/terminal.c src/tool_approval.c src/tool_display.c \
           src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
-          src/tools/search.c src/tools/todos.c src/tools/ask_user.c src/tools/ask_user_ui.c
+          src/tools/search.c src/tools/todos.c src/tools/ask_user.c src/tools/ask_user_ui.c \
+          src/ui/ui_buffer.c src/ui/ui_style.c src/ui/ui_caps.c src/ui/ui_layout.c \
+          src/ui/ui_text.c src/ui/widgets/ui_block.c src/ui/widgets/ui_list.c \
+          src/ui/widgets/ui_gauge.c src/ui/widgets/ui_spinner.c \
+          src/ui/widgets/ui_input.c src/ui/widgets/ui_confirm.c \
+          src/ui/widgets/ui_dropdown.c src/ui/widgets/ui_message.c
 OBJECTS = $(SOURCES:.c=.o)
 
 # BearSSL configuration
@@ -27,7 +32,7 @@ SQLITE_OBJ = build/sqlite3.o
 SQLITE_LIB = build/libsqlite3.a
 
 .PHONY: all bearssl sqlite clean distclean test version test-markdown test-unit test-memory \
-	visual-framework visual-tests test-visual test-visual-update-baselines
+	visual-framework visual-tests test-visual test-visual-update-baselines ui-lib test-ui
 
 all: version bearssl sqlite $(TARGET)
 	@echo ""
@@ -113,9 +118,10 @@ test-markdown: src/cli.o src/syntax.o
 # Unit test targets
 TEST_OBJECTS = src/config.o src/util.o src/cJSON.o src/http.o src/tls.o \
                src/certs.o src/http_client.o src/cli.o src/syntax.o src/agent.o \
-               src/session.o src/terminal.o src/tools/registry.o src/tools/filesystem.o \
+               src/session.o src/terminal.o src/tool_approval.o src/tool_display.o \
+               src/tools/registry.o src/tools/filesystem.o \
                src/tools/shell.o src/tools/search.o src/tools/todos.o src/tools/ask_user.o \
-               src/tools/ask_user_ui.o
+               src/tools/ask_user_ui.o $(UI_OBJECTS)
 
 build/test_agent_lifecycle: tests/test_agent_lifecycle.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
 	@echo "Building test_agent_lifecycle..."
@@ -238,3 +244,63 @@ test-visual-update-baselines: visual-framework visual-tests
 	@echo "Updating visual test baselines..."
 	@./tests/visual/scripts/capture_baseline.sh --all
 	@echo "Baselines updated"
+
+# ============================================================================
+# UI Component Library
+# ============================================================================
+
+# UI library sources
+UI_DIR = src/ui
+UI_SOURCES = $(UI_DIR)/ui_buffer.c $(UI_DIR)/ui_style.c $(UI_DIR)/ui_caps.c \
+             $(UI_DIR)/ui_layout.c $(UI_DIR)/ui_text.c \
+             $(UI_DIR)/widgets/ui_block.c $(UI_DIR)/widgets/ui_list.c \
+             $(UI_DIR)/widgets/ui_gauge.c $(UI_DIR)/widgets/ui_spinner.c \
+             $(UI_DIR)/widgets/ui_input.c $(UI_DIR)/widgets/ui_confirm.c \
+             $(UI_DIR)/widgets/ui_dropdown.c $(UI_DIR)/widgets/ui_message.c
+UI_OBJECTS = $(UI_SOURCES:.c=.o)
+
+# Compile UI library objects
+$(UI_DIR)/%.o: $(UI_DIR)/%.c
+	@echo "Compiling $<..."
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(UI_DIR)/widgets/%.o: $(UI_DIR)/widgets/%.c
+	@echo "Compiling $<..."
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+# Build UI library objects
+ui-lib: $(UI_OBJECTS)
+	@echo "UI library objects built"
+
+# UI library tests
+build/test_ui_buffer: tests/ui/test_ui_buffer.c $(UI_OBJECTS)
+	@echo "Building test_ui_buffer..."
+	@$(CC) $(CFLAGS) -o $@ $^
+
+build/test_ui_layout: tests/ui/test_ui_layout.c $(UI_OBJECTS)
+	@echo "Building test_ui_layout..."
+	@$(CC) $(CFLAGS) -o $@ $^
+
+build/test_ui_widgets: tests/ui/test_ui_widgets.c $(UI_OBJECTS)
+	@echo "Building test_ui_widgets..."
+	@$(CC) $(CFLAGS) -o $@ $^
+
+build/test_ui_interactive: tests/ui/test_ui_interactive.c $(UI_OBJECTS)
+	@echo "Building test_ui_interactive..."
+	@$(CC) $(CFLAGS) -o $@ $^
+
+# Run UI library tests
+test-ui: build/test_ui_buffer build/test_ui_layout build/test_ui_widgets build/test_ui_interactive
+	@echo ""
+	@echo "========================================="
+	@echo "Running UI Library Tests"
+	@echo "========================================="
+	@echo ""
+	@./build/test_ui_buffer
+	@echo ""
+	@./build/test_ui_layout
+	@echo ""
+	@./build/test_ui_widgets
+	@echo ""
+	@./build/test_ui_interactive
+	@echo ""

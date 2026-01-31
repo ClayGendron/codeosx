@@ -81,4 +81,16 @@ int terminal_get_width(void);
  */
 int terminal_get_height(void);
 
+/*
+ * Install SIGWINCH handler for terminal resize
+ * Calls the provided callback when terminal is resized
+ * Pass NULL to remove handler
+ */
+void terminal_install_resize_handler(void (*callback)(int width, int height));
+
+/*
+ * Remove resize handler
+ */
+void terminal_remove_resize_handler(void);
+
 #endif /* TERMINAL_H */

@@ -4,18 +4,36 @@
  */
 
 #include "tool_display.h"
+#include "ui/ui.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
-/* ANSI color codes */
-#define ANSI_RESET "\033[0m"
-#define ANSI_BOLD "\033[1m"
-#define ANSI_GREEN "\033[32m"
-#define ANSI_RED "\033[31m"
-#define ANSI_CYAN "\033[36m"
-#define ANSI_YELLOW "\033[33m"
+/* ANSI color codes - use ui_style for generation */
+static char ansi_reset[32];
+static char ansi_bold_cyan[32];
+static char ansi_green[32];
+static char ansi_red[32];
+static int styles_initialized = 0;
+
+static void init_styles(void) {
+    ui_style_t style;
+    ui_style_t green_style;
+    ui_style_t red_style;
+
+    if (styles_initialized) return;
+
+    ui_style_to_ansi(&UI_STYLE_DEFAULT, ansi_reset, sizeof(ansi_reset));
+    style = ui_style_add_bold(ui_style_fg(UI_COLOR_CYAN));
+    ui_style_to_ansi(&style, ansi_bold_cyan, sizeof(ansi_bold_cyan));
+    green_style = ui_style_fg(UI_COLOR_GREEN);
+    ui_style_to_ansi(&green_style, ansi_green, sizeof(ansi_green));
+    red_style = ui_style_fg(UI_COLOR_RED);
+    ui_style_to_ansi(&red_style, ansi_red, sizeof(ansi_red));
+
+    styles_initialized = 1;
+}
 
 /* Extract basename from path */
 static const char* get_basename(const char *path) {
@@ -130,14 +148,15 @@ void tool_display_extract_params(const char *tool_name, const char *input_json,
 void tool_display_before(const char *tool_name, const char *input_json) {
     char params[128];
 
+    init_styles();
     tool_display_extract_params(tool_name, input_json, params, sizeof(params));
 
-    /* Display with color */
+    /* Display with color using UI library styles */
     printf("\n%s> %s(%s)%s\n",
-           ANSI_BOLD ANSI_CYAN,
+           ansi_bold_cyan,
            tool_name,
            params,
-           ANSI_RESET);
+           ansi_reset);
     fflush(stdout);
 }
 
@@ -148,6 +167,7 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
     cJSON *field;
     int offset = 0;
 
+    init_styles();
     result = cJSON_Parse(result_json);
 
     if (is_error) {
@@ -155,12 +175,12 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
         if (result && cJSON_IsString(result)) {
             offset += snprintf(output + offset, output_size - offset,
                              "%s[ERROR]%s %s",
-                             ANSI_RED, ANSI_RESET,
+                             ansi_red, ansi_reset,
                              result->valuestring);
         } else {
             offset += snprintf(output + offset, output_size - offset,
                              "%s[ERROR]%s Operation failed",
-                             ANSI_RED, ANSI_RESET);
+                             ansi_red, ansi_reset);
         }
     }
     else {
@@ -169,7 +189,7 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
             /* Show exit code */
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Exit code: 0",
-                             ANSI_GREEN, ANSI_RESET);
+                             ansi_green, ansi_reset);
         }
         else if (strcmp(tool_name, "read_file") == 0) {
             /* Count lines in content field */
@@ -186,7 +206,7 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
             }
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Read %d line%s",
-                             ANSI_GREEN, ANSI_RESET,
+                             ansi_green, ansi_reset,
                              line_count, line_count == 1 ? "" : "s");
         }
         else if (strcmp(tool_name, "write_file") == 0) {
@@ -195,18 +215,18 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
             if (field && cJSON_IsNumber(field)) {
                 offset += snprintf(output + offset, output_size - offset,
                                  "%s[OK]%s Wrote %d bytes",
-                                 ANSI_GREEN, ANSI_RESET,
+                                 ansi_green, ansi_reset,
                                  field->valueint);
             } else {
                 offset += snprintf(output + offset, output_size - offset,
                                  "%s[OK]%s File written",
-                                 ANSI_GREEN, ANSI_RESET);
+                                 ansi_green, ansi_reset);
             }
         }
         else if (strcmp(tool_name, "edit_file") == 0) {
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s File edited",
-                             ANSI_GREEN, ANSI_RESET);
+                             ansi_green, ansi_reset);
         }
         else if (strcmp(tool_name, "list_directory") == 0) {
             /* Count files from count field */
@@ -224,7 +244,7 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
             }
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Found %d item%s",
-                             ANSI_GREEN, ANSI_RESET,
+                             ansi_green, ansi_reset,
                              file_count, file_count == 1 ? "" : "s");
         }
         else if (strcmp(tool_name, "grep") == 0 || strcmp(tool_name, "glob") == 0) {
@@ -245,13 +265,13 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
             }
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Found %d match%s",
-                             ANSI_GREEN, ANSI_RESET,
+                             ansi_green, ansi_reset,
                              match_count, match_count == 1 ? "" : "es");
         }
         else if (strcmp(tool_name, "todos_write") == 0) {
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Todos updated",
-                             ANSI_GREEN, ANSI_RESET);
+                             ansi_green, ansi_reset);
         }
         else if (strcmp(tool_name, "ask_user") == 0) {
             /* Show selected answer */
@@ -259,19 +279,19 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
             if (field && field->valuestring) {
                 offset += snprintf(output + offset, output_size - offset,
                                  "%s[OK]%s User selected: %s",
-                                 ANSI_GREEN, ANSI_RESET,
+                                 ansi_green, ansi_reset,
                                  field->valuestring);
             } else {
                 offset += snprintf(output + offset, output_size - offset,
                                  "%s[OK]%s User responded",
-                                 ANSI_GREEN, ANSI_RESET);
+                                 ansi_green, ansi_reset);
             }
         }
         else {
             /* Generic success */
             offset += snprintf(output + offset, output_size - offset,
                              "%s[OK]%s Completed",
-                             ANSI_GREEN, ANSI_RESET);
+                             ansi_green, ansi_reset);
         }
     }
 
