@@ -630,7 +630,6 @@ int run_interactive_ui(ui_state_t *state) {
     }
 
     terminal_restore_mode(&term_state);
-    printf("\n");
 
     return state->submitted ? 0 : -1;
 }
