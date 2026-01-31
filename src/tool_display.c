@@ -71,7 +71,9 @@ void tool_display_extract_params(const char *tool_name, const char *input_json,
         }
     }
     else if (strcmp(tool_name, "read_file") == 0) {
-        field = cJSON_GetObjectItem(input, "path");
+        /* Support both filePath and path parameter names */
+        field = cJSON_GetObjectItem(input, "filePath");
+        if (!field) field = cJSON_GetObjectItem(input, "path");
         if (field && field->valuestring) {
             snprintf(output, output_size, "%s", get_basename(field->valuestring));
         } else {
@@ -79,7 +81,8 @@ void tool_display_extract_params(const char *tool_name, const char *input_json,
         }
     }
     else if (strcmp(tool_name, "write_file") == 0) {
-        field = cJSON_GetObjectItem(input, "path");
+        field = cJSON_GetObjectItem(input, "filePath");
+        if (!field) field = cJSON_GetObjectItem(input, "path");
         if (field && field->valuestring) {
             snprintf(output, output_size, "%s", get_basename(field->valuestring));
         } else {
@@ -87,7 +90,8 @@ void tool_display_extract_params(const char *tool_name, const char *input_json,
         }
     }
     else if (strcmp(tool_name, "edit_file") == 0) {
-        field = cJSON_GetObjectItem(input, "path");
+        field = cJSON_GetObjectItem(input, "filePath");
+        if (!field) field = cJSON_GetObjectItem(input, "path");
         if (field && field->valuestring) {
             snprintf(output, output_size, "%s", get_basename(field->valuestring));
         } else {
@@ -151,7 +155,7 @@ void tool_display_before(const char *tool_name, const char *input_json) {
     init_styles();
     tool_display_extract_params(tool_name, input_json, params, sizeof(params));
 
-    /* Display with color using UI library styles */
+    /* Display with color using UI library styles (blank line before) */
     printf("\n%s> %s(%s)%s\n",
            ansi_bold_cyan,
            tool_name,
@@ -192,22 +196,39 @@ void tool_display_format_result(const char *tool_name, const char *result_json,
                              ansi_green, ansi_reset);
         }
         else if (strcmp(tool_name, "read_file") == 0) {
-            /* Count lines in content field */
-            int line_count = 0;
-            const char *p;
-            /* Result is an object with {"success":true, "content":"..."} */
-            field = cJSON_GetObjectItem(result, "content");
-            if (field && field->valuestring) {
-                p = field->valuestring;
-                while (*p) {
-                    if (*p == '\n') line_count++;
-                    p++;
+            /* Use lines_read field if available, otherwise count lines */
+            field = cJSON_GetObjectItem(result, "lines_read");
+            if (field && cJSON_IsNumber(field)) {
+                int lines_read = field->valueint;
+                cJSON *total_field = cJSON_GetObjectItem(result, "total_lines");
+                if (total_field && cJSON_IsNumber(total_field)) {
+                    offset += snprintf(output + offset, output_size - offset,
+                                     "%s[OK]%s Read %d of %d lines",
+                                     ansi_green, ansi_reset,
+                                     lines_read, total_field->valueint);
+                } else {
+                    offset += snprintf(output + offset, output_size - offset,
+                                     "%s[OK]%s Read %d line%s",
+                                     ansi_green, ansi_reset,
+                                     lines_read, lines_read == 1 ? "" : "s");
                 }
+            } else {
+                /* Fallback: count lines in content field */
+                int line_count = 0;
+                const char *p;
+                field = cJSON_GetObjectItem(result, "content");
+                if (field && field->valuestring) {
+                    p = field->valuestring;
+                    while (*p) {
+                        if (*p == '\n') line_count++;
+                        p++;
+                    }
+                }
+                offset += snprintf(output + offset, output_size - offset,
+                                 "%s[OK]%s Read %d line%s",
+                                 ansi_green, ansi_reset,
+                                 line_count, line_count == 1 ? "" : "s");
             }
-            offset += snprintf(output + offset, output_size - offset,
-                             "%s[OK]%s Read %d line%s",
-                             ansi_green, ansi_reset,
-                             line_count, line_count == 1 ? "" : "s");
         }
         else if (strcmp(tool_name, "write_file") == 0) {
             /* Show bytes written from size field */

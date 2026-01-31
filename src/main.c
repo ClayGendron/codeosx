@@ -141,6 +141,9 @@ int main(int argc, char *argv[]) {
     registry_register(registry, "find_files",
                      "Find files matching a pattern",
                      FIND_FILES_SCHEMA, tool_find_files);
+    registry_register(registry, "glob",
+                     "Fast file pattern matching. Returns files sorted by modification time.",
+                     GLOB_SCHEMA, tool_glob);
     registry_register(registry, "todos_read",
                      "Read the todo list",
                      TODOS_READ_SCHEMA, tool_todos_read);
