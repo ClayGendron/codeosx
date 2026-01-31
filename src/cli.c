@@ -270,14 +270,21 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
         input[strcspn(input, "\n")] = '\0';
 
         if (!ui_caps_is_dumb()) {
+            /* Clear the typed text from prompt area */
+            {
+                int height = terminal_get_height();
+                terminal_move_cursor(height - 1, 1);
+                printf("> \033[K");  /* Redraw prompt and clear to end of line */
+                fflush(stdout);
+            }
+
             /* Restore cursor to where content should continue */
-            fflush(stdout);
             terminal_restore_cursor();
         }
 
         /* Print user message to conversation history (if not empty) */
         if (strlen(input) > 0) {
-            printf("%s> %s%s\n", ANSI_DIM, input, ANSI_RESET);
+            printf("\n%s> %s%s\n", ANSI_DIM, input, ANSI_RESET);
             fflush(stdout);
         }
 
@@ -334,8 +341,11 @@ void cli_spinner_start(void)
     ui_spinner_start(&g_spinner);
     g_spinner_initialized = 1;
 
+    /* Hide cursor during spinner animation */
+    terminal_hide_cursor();
+
     /* Print initial state with label then spinner */
-    printf("\n  %s %s", g_spinner.label, ui_spinner_get_frame(&g_spinner));
+    printf("\n  %s %s\n", g_spinner.label, ui_spinner_get_frame(&g_spinner));
     fflush(stdout);
 }
 
@@ -346,9 +356,12 @@ void cli_spinner_stop(void)
 {
     if (g_spinner_initialized && ui_spinner_is_running(&g_spinner)) {
         ui_spinner_stop(&g_spinner);
-        /* Clear the spinner line */
-        printf("\r%s\r", ANSI_CLEAR);
+        /* Move up to spinner line, clear it, stay there for output */
+        printf("\033[A\r\033[K");
         fflush(stdout);
+
+        /* Show cursor again */
+        terminal_show_cursor();
     }
 }
 
@@ -359,7 +372,8 @@ void cli_spinner_tick(void)
 {
     if (g_spinner_initialized && ui_spinner_is_running(&g_spinner)) {
         ui_spinner_tick(&g_spinner);
-        printf("\r  %s %s", g_spinner.label, ui_spinner_get_frame(&g_spinner));
+        /* Move up one line, update spinner, move back down */
+        printf("\033[A\r  %s %s\n", g_spinner.label, ui_spinner_get_frame(&g_spinner));
         fflush(stdout);
     }
 }
