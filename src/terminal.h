@@ -93,4 +93,25 @@ void terminal_install_resize_handler(void (*callback)(int width, int height));
  */
 void terminal_remove_resize_handler(void);
 
+/*
+ * Set scroll region (1-based, inclusive)
+ * Lines outside the region are protected from scrolling
+ */
+void terminal_set_scroll_region(int top, int bottom);
+
+/*
+ * Reset scroll region to full screen
+ */
+void terminal_reset_scroll_region(void);
+
+/*
+ * Save cursor position (DECSC)
+ */
+void terminal_save_cursor(void);
+
+/*
+ * Restore cursor position (DECRC)
+ */
+void terminal_restore_cursor(void);
+
 #endif /* TERMINAL_H */

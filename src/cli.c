@@ -13,6 +13,7 @@
 #include "cJSON.h"
 #include "terminal.h"
 #include "ui/ui_caps.h"
+#include "ui/ui_logo.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,25 +53,8 @@ static ui_spinner_t g_spinner;
 static int g_spinner_initialized = 0;
 static int current_action = 0;
 
-/* Logo animation settings */
-#define LOGO_ANIMATION_DURATION_MS 500
-#define LOGO_FRAME_DELAY_MS 50
-#define LOGO_TOTAL_FRAMES (LOGO_ANIMATION_DURATION_MS / LOGO_FRAME_DELAY_MS)
-#define LOGO_HEIGHT 5
-#define LOGO_WIDTH 44
-
-/* Characters for scrambling effect */
-static const char SCRAMBLE_CHARS[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;':\",./<>?`~";
-
-/* Logo lines */
-static const char *LOGO_LINES[] = {
-    "   ______          __     ____  ______  __",
-    "  / ____/___  ____/ /__  / __ \\/ ___/ |/ /",
-    " / /   / __ \\/ __  / _ \\/ / / /\\__ \\|   /",
-    "/ /___/ /_/ / /_/ /  __/ /_/ /___/ /   |",
-    "\\____/\\____/\\__,_/\\___/\\____//____/_/|_|"
-};
+/* Prompt area border - ASCII for Mac OS X 10.0+ compatibility */
+#define PROMPT_BORDER_CHAR  '-'
 
 /* Simple random number (using current time) */
 static int simple_random(int max)
@@ -83,106 +67,100 @@ static int simple_random(int max)
     return (seed / 65536) % max;
 }
 
-/* Get a random scramble character */
-static char get_scramble_char(void)
+/* Draw the fixed prompt area at the bottom of the screen */
+static void draw_prompt_area(void)
 {
-    return SCRAMBLE_CHARS[simple_random(sizeof(SCRAMBLE_CHARS) - 1)];
+    int height = terminal_get_height();
+    int width = cli_get_terminal_width();
+    int i;
+
+    /* Flush before any cursor operations to sync stdio with terminal */
+    fflush(stdout);
+
+    /* Save cursor position (where content should continue later) */
+    terminal_save_cursor();
+
+    /* Clear all 3 lines of the prompt area first */
+    terminal_move_cursor(height - 2, 1);
+    terminal_clear_line();
+    terminal_move_cursor(height - 1, 1);
+    terminal_clear_line();
+    terminal_move_cursor(height, 1);
+    terminal_clear_line();
+
+    /* Top border */
+    terminal_move_cursor(height - 2, 1);
+    printf("%s", ANSI_DIM);
+    for (i = 0; i < width; i++) {
+        putchar(PROMPT_BORDER_CHAR);
+    }
+    printf("%s", ANSI_RESET);
+    fflush(stdout);
+
+    /* Prompt line */
+    terminal_move_cursor(height - 1, 1);
+    printf("> ");
+    fflush(stdout);
+
+    /* Bottom border */
+    terminal_move_cursor(height, 1);
+    printf("%s", ANSI_DIM);
+    for (i = 0; i < width; i++) {
+        putchar(PROMPT_BORDER_CHAR);
+    }
+    printf("%s", ANSI_RESET);
+    fflush(stdout);
+
+    /* Position cursor after "> " on prompt line */
+    terminal_move_cursor(height - 1, 3);
 }
 
-/* Render full-screen logo (clears screen, positions at top) */
-static void render_full_screen_logo(char display[LOGO_HEIGHT][LOGO_WIDTH + 1], int is_final)
+/* Set up scroll region to exclude bottom 3 lines */
+static void setup_scroll_region(void)
 {
-    int row;
-
-    /* Clear screen and move cursor to top-left */
-    terminal_clear_screen();
-
-    printf("\n");  /* Top blank line */
-    for (row = 0; row < LOGO_HEIGHT; row++) {
-        printf("%s\n", is_final ? LOGO_LINES[row] : display[row]);
-    }
-    printf("\n");
-    printf("CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X\n");
-    printf("Type /help for commands, /quit to exit.\n");
-    printf("----------------------------------------\n");
-    /* One blank line before prompt (prompt added by REPL) */
-
-    fflush(stdout);
+    int height = terminal_get_height();
+    terminal_set_scroll_region(1, height - 3);
+    /* Position cursor right after logo so content flows from there */
+    terminal_move_cursor(10, 1);
 }
 
-/* Play the logo reveal animation */
-static void play_logo_animation(void)
+/* Terminal resize handler */
+static void on_terminal_resize(int width, int height)
 {
-    int frame, row, col;
-    char display[LOGO_HEIGHT][LOGO_WIDTH + 1];
-    double correct_probability;
-    int len;
-
-    /* Hide cursor during animation */
-    printf("\033[?25l");
-
-    /* Animation loop */
-    for (frame = 0; frame <= LOGO_TOTAL_FRAMES; frame++) {
-        /* Calculate probability of showing correct character (0.0 to 1.0) */
-        correct_probability = (double)frame / (double)LOGO_TOTAL_FRAMES;
-
-        /* Build the display buffer */
-        for (row = 0; row < LOGO_HEIGHT; row++) {
-            len = (int)strlen(LOGO_LINES[row]);
-            for (col = 0; col < LOGO_WIDTH; col++) {
-                /* Random chance to show correct character based on current frame */
-                if ((double)simple_random(10000) / 10000.0 < correct_probability) {
-                    /* Show the actual character */
-                    if (col < len) {
-                        display[row][col] = LOGO_LINES[row][col];
-                    } else {
-                        display[row][col] = ' ';
-                    }
-                } else {
-                    /* Show a random scrambled character */
-                    display[row][col] = get_scramble_char();
-                }
-            }
-            display[row][LOGO_WIDTH] = '\0';
-        }
-
-        /* Render full-screen frame (clears screen each time) */
-        render_full_screen_logo(display, 0);
-
-        /* Wait between frames */
-        usleep(LOGO_FRAME_DELAY_MS * 1000);
-    }
-
-    /* Final frame with clean logo */
-    render_full_screen_logo(display, 1);
-
-    /* Show cursor again */
-    printf("\033[?25h");
-    fflush(stdout);
+    (void)width;
+    terminal_set_scroll_region(1, height - 3);
+    draw_prompt_area();
 }
 
 /*
  * Print banner with logo animation
+ *
+ * Uses the ui_logo component which provides an inline viewport
+ * that preserves terminal scrollback history.
  */
 void cli_print_banner(void)
 {
-    int row;
+    ui_logo_t logo;
 
-    /* Skip animation for dumb terminals */
-    if (ui_caps_is_dumb()) {
-        printf("\n");
-        for (row = 0; row < LOGO_HEIGHT; row++) {
-            printf("%s\n", LOGO_LINES[row]);
-        }
-        printf("\n");
-        printf("CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X\n");
-        printf("Type /help for commands, /quit to exit.\n");
-        printf("----------------------------------------\n");
+    /* Skip animation for dumb terminals or non-TTY output (pipes, logging) */
+    if (ui_caps_is_dumb() || !isatty(STDOUT_FILENO)) {
+        ui_logo_render_static();
         return;
     }
 
-    /* Play the animated logo reveal (includes all text) */
-    play_logo_animation();
+    /* Initialize and run animated logo */
+    ui_logo_init(&logo);
+    terminal_hide_cursor();
+    ui_logo_start(&logo);
+
+    while (!ui_logo_is_done(&logo)) {
+        ui_logo_render(&logo);
+        usleep(ui_logo_get_delay(&logo) * 1000);
+        ui_logo_tick(&logo);
+    }
+
+    ui_logo_finish(&logo);
+    terminal_show_cursor();
 }
 
 /*
@@ -269,12 +247,21 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
         session_id = -1;  /* Continue without sessions */
     }
 
-    while (1) {
-        /* Prompt with blank line separator - normal while typing */
-        printf("\n> ");
-        fflush(stdout);
+    /* Set up fixed prompt area with scroll region (skip for dumb terminals) */
+    if (!ui_caps_is_dumb()) {
+        terminal_install_resize_handler(on_terminal_resize);
+        setup_scroll_region();
+        draw_prompt_area();
+    }
 
-        /* Read input */
+    while (1) {
+        /* For dumb terminals, use simple prompt */
+        if (ui_caps_is_dumb()) {
+            printf("\n> ");
+            fflush(stdout);
+        }
+
+        /* Read input - cursor is already positioned after "> " */
         if (!fgets(input, sizeof(input), stdin)) {
             break;
         }
@@ -282,9 +269,15 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
         /* Remove trailing newline */
         input[strcspn(input, "\n")] = '\0';
 
-        /* Redraw user message in dim after send */
+        if (!ui_caps_is_dumb()) {
+            /* Restore cursor to where content should continue */
+            fflush(stdout);
+            terminal_restore_cursor();
+        }
+
+        /* Print user message to conversation history (if not empty) */
         if (strlen(input) > 0) {
-            printf("%s%s> %s%s\n", ANSI_UP, ANSI_DIM, input, ANSI_RESET);
+            printf("%s> %s%s\n", ANSI_DIM, input, ANSI_RESET);
             fflush(stdout);
         }
 
@@ -296,7 +289,11 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
         /* Process command with persistent context - history accumulates! */
         result = cli_process_command(&agent_ctx, input);
         if (result == 1) {
-            /* Exit requested */
+            /* Exit requested - restore terminal */
+            if (!ui_caps_is_dumb()) {
+                terminal_reset_scroll_region();
+                terminal_remove_resize_handler();
+            }
             printf("Goodbye!\n");
             break;
         } else if (result < 0) {
@@ -304,10 +301,19 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
             fprintf(stderr, "Command failed, try again\n");
         }
 
+        /* Redraw prompt area and reposition cursor (skip for dumb terminals) */
+        if (!ui_caps_is_dumb()) {
+            draw_prompt_area();
+        }
+
         /* Note: Assistant response would be saved by the agent system */
     }
 
-    /* Cleanup agent ONCE at end of session */
+    /* Cleanup */
+    if (!ui_caps_is_dumb()) {
+        terminal_reset_scroll_region();
+        terminal_remove_resize_handler();
+    }
     agent_cleanup(&agent_ctx);
 
     return 0;

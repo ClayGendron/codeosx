@@ -228,3 +228,33 @@ void terminal_remove_resize_handler(void) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGWINCH, &sa, NULL);
 }
+
+/*
+ * Set scroll region (1-based, inclusive)
+ */
+void terminal_set_scroll_region(int top, int bottom) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "\033[%d;%dr", top, bottom);
+    write(STDOUT_FILENO, buf, strlen(buf));
+}
+
+/*
+ * Reset scroll region to full screen
+ */
+void terminal_reset_scroll_region(void) {
+    write(STDOUT_FILENO, "\033[r", 3);
+}
+
+/*
+ * Save cursor position (DECSC)
+ */
+void terminal_save_cursor(void) {
+    write(STDOUT_FILENO, "\0337", 2);
+}
+
+/*
+ * Restore cursor position (DECRC)
+ */
+void terminal_restore_cursor(void) {
+    write(STDOUT_FILENO, "\0338", 2);
+}

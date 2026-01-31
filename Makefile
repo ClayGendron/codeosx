@@ -18,7 +18,8 @@ SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
           src/ui/ui_text.c src/ui/widgets/ui_block.c src/ui/widgets/ui_list.c \
           src/ui/widgets/ui_gauge.c src/ui/widgets/ui_spinner.c \
           src/ui/widgets/ui_input.c src/ui/widgets/ui_confirm.c \
-          src/ui/widgets/ui_dropdown.c src/ui/widgets/ui_message.c
+          src/ui/widgets/ui_dropdown.c src/ui/widgets/ui_message.c \
+          src/ui/ui_viewport.c src/ui/ui_logo.c
 OBJECTS = $(SOURCES:.c=.o)
 
 # BearSSL configuration
@@ -256,7 +257,8 @@ UI_SOURCES = $(UI_DIR)/ui_buffer.c $(UI_DIR)/ui_style.c $(UI_DIR)/ui_caps.c \
              $(UI_DIR)/widgets/ui_block.c $(UI_DIR)/widgets/ui_list.c \
              $(UI_DIR)/widgets/ui_gauge.c $(UI_DIR)/widgets/ui_spinner.c \
              $(UI_DIR)/widgets/ui_input.c $(UI_DIR)/widgets/ui_confirm.c \
-             $(UI_DIR)/widgets/ui_dropdown.c $(UI_DIR)/widgets/ui_message.c
+             $(UI_DIR)/widgets/ui_dropdown.c $(UI_DIR)/widgets/ui_message.c \
+             $(UI_DIR)/ui_viewport.c $(UI_DIR)/ui_logo.c
 UI_OBJECTS = $(UI_SOURCES:.c=.o)
 
 # Compile UI library objects
