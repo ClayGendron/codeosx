@@ -254,8 +254,8 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
     }
 
     while (1) {
-        /* Prompt */
-        printf("> ");
+        /* Prompt with blank line separator - normal while typing */
+        printf("\n> ");
         fflush(stdout);
 
         /* Read input */
@@ -265,6 +265,12 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
 
         /* Remove trailing newline */
         input[strcspn(input, "\n")] = '\0';
+
+        /* Redraw user message in dim after send */
+        if (strlen(input) > 0) {
+            printf("%s%s> %s%s\n", ANSI_UP, ANSI_DIM, input, ANSI_RESET);
+            fflush(stdout);
+        }
 
         /* Save user message to session */
         if (session_id >= 0 && strlen(input) > 0) {

@@ -659,9 +659,7 @@ int agent_run(agent_context_t *ctx, const char *user_query) {
 
             /* Print final text */
             if (final_text) {
-                printf("\n");
                 cli_print_markdown(final_text);
-                printf("\n");
                 free(final_text);
             }
 
@@ -676,9 +674,7 @@ int agent_run(agent_context_t *ctx, const char *user_query) {
         /* 4.5. PRINT ANY TEXT CONTENT THAT CAME WITH THE TOOL USES */
         final_text = extract_text_content(response);
         if (final_text && strlen(final_text) > 0) {
-            printf("\n");
             cli_print_markdown(final_text);
-            printf("\n");
             free(final_text);
         }
 
