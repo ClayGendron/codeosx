@@ -8,9 +8,8 @@ build/
 # BearSSL build artifacts
 src/bearssl/build/
 
-# Executables
+# Executables (outside build/)
 codeosx
-test_*
 
 # IDE and editor files
 .vscode/
@@ -45,6 +44,8 @@ tests/*.o
 .env.local
 config.local.json
 .claude/settings.local.json
+secret.txt
+*.secret
 
 # Temporary files
 *.tmp
