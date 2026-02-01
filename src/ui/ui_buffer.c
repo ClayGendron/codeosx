@@ -543,12 +543,17 @@ int ui_buffer_flush_full(ui_buffer_t *buf)
 
     ui_style_init(&current_style);
 
-    /* Hide cursor and clear screen */
+    /* Hide cursor during redraw */
     write(STDOUT_FILENO, "\033[?25l", 6);
-    write(STDOUT_FILENO, "\033[2J", 4);
-    write(STDOUT_FILENO, "\033[H", 3);
 
-    /* Draw all cells */
+    /*
+     * NOTE: We deliberately do NOT clear screen (\033[2J) here.
+     * Clearing causes visible flicker during resize, especially when shrinking.
+     * Since we redraw every cell position, we overwrite everything anyway.
+     * This is the Ratatui approach - just draw the new frame over the old one.
+     */
+
+    /* Draw all cells line by line */
     for (y = 0; y < buf->height; y++) {
         /* Move to start of line */
         snprintf(pos_buf, sizeof(pos_buf), "\033[%d;1H", y + 1);

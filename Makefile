@@ -15,7 +15,8 @@ SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
           src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
           src/tools/search.c src/tools/todos.c src/tools/ask_user.c src/tools/ask_user_ui.c \
           src/ui/ui_buffer.c src/ui/ui_style.c src/ui/ui_caps.c src/ui/ui_layout.c \
-          src/ui/ui_text.c src/ui/widgets/ui_block.c src/ui/widgets/ui_list.c \
+          src/ui/ui_text.c src/ui/ui_terminal.c src/ui/ui_frame.c \
+          src/ui/widgets/ui_block.c src/ui/widgets/ui_list.c \
           src/ui/widgets/ui_gauge.c src/ui/widgets/ui_spinner.c \
           src/ui/widgets/ui_input.c src/ui/widgets/ui_confirm.c \
           src/ui/widgets/ui_dropdown.c src/ui/widgets/ui_message.c \
@@ -254,6 +255,7 @@ test-visual-update-baselines: visual-framework visual-tests
 UI_DIR = src/ui
 UI_SOURCES = $(UI_DIR)/ui_buffer.c $(UI_DIR)/ui_style.c $(UI_DIR)/ui_caps.c \
              $(UI_DIR)/ui_layout.c $(UI_DIR)/ui_text.c \
+             $(UI_DIR)/ui_terminal.c $(UI_DIR)/ui_frame.c \
              $(UI_DIR)/widgets/ui_block.c $(UI_DIR)/widgets/ui_list.c \
              $(UI_DIR)/widgets/ui_gauge.c $(UI_DIR)/widgets/ui_spinner.c \
              $(UI_DIR)/widgets/ui_input.c $(UI_DIR)/widgets/ui_confirm.c \
@@ -306,3 +308,12 @@ test-ui: build/test_ui_buffer build/test_ui_layout build/test_ui_widgets build/t
 	@echo ""
 	@./build/test_ui_interactive
 	@echo ""
+
+# UI Terminal test (interactive resize testing)
+build/test_ui_terminal: tests/test_ui_terminal.c $(UI_OBJECTS) src/terminal.o
+	@echo "Building test_ui_terminal..."
+	@$(CC) $(CFLAGS) -o $@ $^
+
+test-terminal: build/test_ui_terminal
+	@echo "Running terminal resize test (press 'q' to quit)..."
+	@./build/test_ui_terminal

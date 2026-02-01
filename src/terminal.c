@@ -14,9 +14,17 @@
 #include <sys/ioctl.h>
 #include <string.h>
 #include <signal.h>
+#include <errno.h>
+#include <fcntl.h>
 
 /* Resize callback storage */
 static void (*g_resize_callback)(int width, int height) = NULL;
+
+/* Signal-safe resize flag */
+static volatile sig_atomic_t g_resize_pending = 0;
+
+/* Self-pipe for waking select() on resize */
+static int g_resize_pipe[2] = {-1, -1};
 
 /*
  * Enable raw mode (disable line buffering, echo)
@@ -184,35 +192,61 @@ int terminal_get_height(void) {
 }
 
 /*
- * SIGWINCH signal handler
+ * SIGWINCH signal handler (signal-safe)
+ * Sets flag and writes to pipe to wake select() - does NOT call callback directly
  */
 static void sigwinch_handler(int sig) {
-    int width, height;
-
-    (void)sig; /* Unused */
-
-    if (g_resize_callback) {
-        width = terminal_get_width();
-        height = terminal_get_height();
-        g_resize_callback(width, height);
+    int saved_errno = errno;
+    (void)sig;
+    g_resize_pending = 1;
+    /* Write to pipe to wake select() - write() is async-signal-safe */
+    /* Ignore EAGAIN - pipe is non-blocking, may be full */
+    if (g_resize_pipe[1] >= 0) {
+        write(g_resize_pipe[1], "R", 1);
     }
+    errno = saved_errno;
 }
 
 /*
- * Install SIGWINCH handler for terminal resize
+ * SIGCONT handler - process resumed from background
+ * Triggers resize check since SIGWINCH isn't sent to background processes
+ */
+static void sigcont_handler(int sig) {
+    int saved_errno = errno;
+    (void)sig;
+    /* Force size check on resume */
+    g_resize_pending = 1;
+    if (g_resize_pipe[1] >= 0) {
+        write(g_resize_pipe[1], "C", 1);
+    }
+    errno = saved_errno;
+}
+
+/*
+ * Install SIGWINCH and SIGCONT handlers for terminal resize
+ *
+ * The signal handler always sets the flag and writes to the pipe (signal-safe).
+ * The optional callback is invoked later from terminal_handle_resize() (main loop).
+ * Pass NULL for callback if you only need flag+pipe notification.
  */
 void terminal_install_resize_handler(void (*callback)(int width, int height)) {
-    struct sigaction sa;
+    struct sigaction sa_winch;
+    struct sigaction sa_cont;
 
     g_resize_callback = callback;
 
-    if (callback) {
-        memset(&sa, 0, sizeof(sa));
-        sa.sa_handler = sigwinch_handler;
-        sa.sa_flags = SA_RESTART;
-        sigemptyset(&sa.sa_mask);
-        sigaction(SIGWINCH, &sa, NULL);
-    }
+    /* Always install signal handlers for flag+pipe notification */
+    memset(&sa_winch, 0, sizeof(sa_winch));
+    sa_winch.sa_handler = sigwinch_handler;
+    sa_winch.sa_flags = SA_RESTART;
+    sigemptyset(&sa_winch.sa_mask);
+    sigaction(SIGWINCH, &sa_winch, NULL);
+
+    memset(&sa_cont, 0, sizeof(sa_cont));
+    sa_cont.sa_handler = sigcont_handler;
+    sa_cont.sa_flags = SA_RESTART;
+    sigemptyset(&sa_cont.sa_mask);
+    sigaction(SIGCONT, &sa_cont, NULL);
 }
 
 /*
@@ -227,6 +261,95 @@ void terminal_remove_resize_handler(void) {
     sa.sa_handler = SIG_DFL;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGWINCH, &sa, NULL);
+    sigaction(SIGCONT, &sa, NULL);  /* Reset SIGCONT too */
+}
+
+/*
+ * Initialize resize notification pipe
+ * Returns 0 on success, -1 on failure
+ * On failure, caller should fall back to flag-only mode
+ */
+int terminal_init_resize_pipe(void) {
+    int flags;
+
+    if (pipe(g_resize_pipe) < 0) {
+        return -1;
+    }
+
+    /* Set non-blocking on BOTH ends, preserving existing flags */
+    flags = fcntl(g_resize_pipe[0], F_GETFL);
+    if (flags >= 0) {
+        fcntl(g_resize_pipe[0], F_SETFL, flags | O_NONBLOCK);
+    }
+    flags = fcntl(g_resize_pipe[1], F_GETFL);
+    if (flags >= 0) {
+        fcntl(g_resize_pipe[1], F_SETFL, flags | O_NONBLOCK);
+    }
+
+    /* Set close-on-exec so pipe doesn't leak to subprocesses */
+    fcntl(g_resize_pipe[0], F_SETFD, FD_CLOEXEC);
+    fcntl(g_resize_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    return 0;
+}
+
+/*
+ * Get the read fd for select()/poll()
+ * Returns -1 if pipe not initialized
+ */
+int terminal_get_resize_fd(void) {
+    return g_resize_pipe[0];
+}
+
+/*
+ * Clean up resize pipe
+ */
+void terminal_cleanup_resize_pipe(void) {
+    if (g_resize_pipe[0] >= 0) {
+        close(g_resize_pipe[0]);
+        g_resize_pipe[0] = -1;
+    }
+    if (g_resize_pipe[1] >= 0) {
+        close(g_resize_pipe[1]);
+        g_resize_pipe[1] = -1;
+    }
+}
+
+/*
+ * Check if resize is pending (non-blocking)
+ * Returns 1 if resize pending, 0 otherwise
+ */
+int terminal_resize_pending(void) {
+    return g_resize_pending;
+}
+
+/*
+ * Handle pending resize - call from main loop, NOT signal handler
+ * Drains pipe, invokes callback (caller handles UI updates)
+ */
+void terminal_handle_resize(void) {
+    char buf[16];
+    int width, height;
+
+    if (!g_resize_pending) {
+        return;
+    }
+
+    g_resize_pending = 0;
+
+    /* Drain the pipe */
+    if (g_resize_pipe[0] >= 0) {
+        while (read(g_resize_pipe[0], buf, sizeof(buf)) > 0) {
+            /* discard */
+        }
+    }
+
+    /* Now safe to call non-signal-safe functions */
+    if (g_resize_callback) {
+        width = terminal_get_width();
+        height = terminal_get_height();
+        g_resize_callback(width, height);
+    }
 }
 
 /*

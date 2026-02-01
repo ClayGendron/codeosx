@@ -94,6 +94,40 @@ void terminal_install_resize_handler(void (*callback)(int width, int height));
 void terminal_remove_resize_handler(void);
 
 /*
+ * Resize handling - signal-safe API
+ */
+
+/*
+ * Initialize resize notification pipe for responsive resize handling
+ * Returns 0 on success, -1 on failure
+ * On failure, fall back to flag-only mode (resize on next input)
+ */
+int terminal_init_resize_pipe(void);
+
+/*
+ * Get the read fd for select()/poll() multiplexing
+ * Returns -1 if pipe not initialized
+ */
+int terminal_get_resize_fd(void);
+
+/*
+ * Clean up resize pipe - call before exit
+ */
+void terminal_cleanup_resize_pipe(void);
+
+/*
+ * Check if resize is pending (non-blocking)
+ * Returns 1 if resize pending, 0 otherwise
+ */
+int terminal_resize_pending(void);
+
+/*
+ * Handle pending resize - call from main loop, NOT signal handler
+ * Safe to call non-signal-safe functions after this
+ */
+void terminal_handle_resize(void);
+
+/*
  * Set scroll region (1-based, inclusive)
  * Lines outside the region are protected from scrolling
  */

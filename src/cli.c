@@ -20,6 +20,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>   /* fd_set, select() */
+#include <sys/types.h>    /* fd_set on some systems */
+#include <errno.h>        /* errno, EINTR */
 #include <ctype.h>
 #include "syntax.h"
 
@@ -124,11 +127,27 @@ static void setup_scroll_region(void)
     terminal_move_cursor(10, 1);
 }
 
-/* Terminal resize handler */
+/* Terminal resize handler - called from main loop (signal-safe) */
 static void on_terminal_resize(int width, int height)
 {
     (void)width;
+
+    /* Update cached size first */
+    ui_caps_update_size();
+
+    /* Reset scroll region to full screen before making changes */
+    terminal_reset_scroll_region();
+
+    /* Clear the old prompt area (may be at wrong position now) */
+    /* We clear from line (height-2) to end of screen */
+    terminal_move_cursor(height - 2, 1);
+    printf("\033[J");  /* Clear from cursor to end of screen */
+    fflush(stdout);
+
+    /* Set up new scroll region */
     terminal_set_scroll_region(1, height - 3);
+
+    /* Redraw prompt area at new position */
     draw_prompt_area();
 }
 
@@ -218,6 +237,75 @@ int cli_process_command(agent_context_t *agent_ctx, const char *command) {
 }
 
 /*
+ * Read a line with resize event handling
+ * Returns: 1 on success, 0 on EOF, -1 on error
+ */
+static int read_input_with_resize(char *buf, int bufsize) {
+    fd_set readfds;
+    int resize_fd;
+    int max_fd;
+    int pos;
+    char c;
+    int n;
+
+    pos = 0;
+    resize_fd = terminal_get_resize_fd();
+
+    /* Correct max_fd: start with STDIN, then check resize_fd */
+    max_fd = STDIN_FILENO;
+    if (resize_fd > max_fd) {
+        max_fd = resize_fd;
+    }
+
+    while (pos < bufsize - 1) {
+        FD_ZERO(&readfds);
+        FD_SET(STDIN_FILENO, &readfds);
+        if (resize_fd >= 0) {
+            FD_SET(resize_fd, &readfds);
+        }
+
+        if (select(max_fd + 1, &readfds, NULL, NULL, NULL) < 0) {
+            if (errno == EINTR) {
+                /* Fallback: check flag on EINTR (pipe may not exist) */
+                if (terminal_resize_pending()) {
+                    terminal_handle_resize();
+                }
+                continue;
+            }
+            return -1;
+        }
+
+        /* Handle resize event - primary path when pipe exists */
+        if (resize_fd >= 0 && FD_ISSET(resize_fd, &readfds)) {
+            terminal_handle_resize();
+            /* Continue waiting for input */
+            continue;
+        }
+
+        /* Handle stdin input */
+        if (FD_ISSET(STDIN_FILENO, &readfds)) {
+            n = read(STDIN_FILENO, &c, 1);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            if (n == 0) {
+                buf[pos] = '\0';
+                return 0; /* EOF */
+            }
+            if (c == '\n' || c == '\r') {
+                buf[pos] = '\0';
+                return 1;
+            }
+            buf[pos++] = c;
+        }
+    }
+
+    buf[pos] = '\0';
+    return 1;
+}
+
+/*
  * Run the CLI in interactive mode
  */
 int cli_run_interactive(config_t *config, tool_registry_t *registry) {
@@ -226,6 +314,7 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
     char session_name[256];
     int session_id;
     int result;
+    int input_result;
     time_t now;
     struct tm *tm_info;
 
@@ -249,6 +338,12 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
 
     /* Set up fixed prompt area with scroll region (skip for dumb terminals) */
     if (!ui_caps_is_dumb()) {
+        /* Try to init pipe for responsive resize; if it fails, we fall back
+         * to flag-only mode (resize processed on next input, not immediate) */
+        if (terminal_init_resize_pipe() < 0) {
+            fprintf(stderr, "Warning: resize pipe init failed, "
+                    "resize events will be delayed until next input\n");
+        }
         terminal_install_resize_handler(on_terminal_resize);
         setup_scroll_region();
         draw_prompt_area();
@@ -262,12 +357,18 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
         }
 
         /* Read input - cursor is already positioned after "> " */
-        if (!fgets(input, sizeof(input), stdin)) {
-            break;
+        if (ui_caps_is_dumb()) {
+            if (!fgets(input, sizeof(input), stdin)) {
+                break;
+            }
+            /* Remove trailing newline */
+            input[strcspn(input, "\n")] = '\0';
+        } else {
+            input_result = read_input_with_resize(input, sizeof(input));
+            if (input_result <= 0) {
+                break;
+            }
         }
-
-        /* Remove trailing newline */
-        input[strcspn(input, "\n")] = '\0';
 
         if (!ui_caps_is_dumb()) {
             /* Clear the typed text from prompt area */
@@ -300,6 +401,7 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
             if (!ui_caps_is_dumb()) {
                 terminal_reset_scroll_region();
                 terminal_remove_resize_handler();
+                terminal_cleanup_resize_pipe();
             }
             printf("Goodbye!\n");
             break;
@@ -320,6 +422,7 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry) {
     if (!ui_caps_is_dumb()) {
         terminal_reset_scroll_region();
         terminal_remove_resize_handler();
+        terminal_cleanup_resize_pipe();
     }
     agent_cleanup(&agent_ctx);
 

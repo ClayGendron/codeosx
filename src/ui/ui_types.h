@@ -118,6 +118,18 @@ typedef struct {
 } ui_border_set_t;
 
 /* ============================================================================
+ * Viewport Modes (inspired by ratatui)
+ * ============================================================================
+ * Controls how the terminal viewport behaves during rendering and resize
+ */
+
+typedef enum {
+    UI_VIEWPORT_FULLSCREEN,  /* Covers entire terminal, auto-resizes */
+    UI_VIEWPORT_FIXED,       /* Fixed size, does not auto-resize */
+    UI_VIEWPORT_INLINE       /* Inline region, preserves scrollback */
+} ui_viewport_mode_t;
+
+/* ============================================================================
  * Layout Direction
  * ============================================================================
  */

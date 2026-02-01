@@ -37,6 +37,12 @@
 /* Buffer management and rendering */
 #include "ui_buffer.h"
 
+/* Terminal abstraction with autoresize */
+#include "ui_terminal.h"
+
+/* Frame/rendering context */
+#include "ui_frame.h"
+
 /* Layout and text utilities (Phase 2) */
 #include "ui_layout.h"
 #include "ui_text.h"
