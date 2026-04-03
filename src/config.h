@@ -45,7 +45,6 @@ typedef struct {
     int prompt_caching;
     int max_iterations;
     char history_file[MAX_PATH_LEN];
-    char session_db_path[MAX_PATH_LEN];
     char current_agent[MAX_AGENT_LEN];
     int debug;  /* Enable debug output to stderr */
 } config_t;

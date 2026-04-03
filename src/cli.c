@@ -8,7 +8,6 @@
 
 #include "cli.h"
 #include "agent.h"
-#include "session.h"
 #include "http_client.h"
 #include "cJSON.h"
 #include "terminal.h"
@@ -291,29 +290,13 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry)
 {
     agent_context_t agent_ctx;
     cli_prompt_state_t prompt_state;
-    char session_name[256];
-    int session_id;
     int result;
     int input_result;
-    time_t now;
-    struct tm *tm_info;
 
     /* Initialize agent ONCE for this session */
     if (agent_init(&agent_ctx, config, registry) != 0) {
         fprintf(stderr, "Error: Failed to initialize agent\n");
         return -1;
-    }
-
-    /* Create a new session with timestamp */
-    now = time(NULL);
-    tm_info = localtime(&now);
-    snprintf(session_name, sizeof(session_name), "Session %04d-%02d-%02d %02d:%02d",
-             tm_info->tm_year + 1900, tm_info->tm_mon + 1, tm_info->tm_mday,
-             tm_info->tm_hour, tm_info->tm_min);
-
-    session_id = session_create(session_name);
-    if (session_id < 0) {
-        session_id = -1;  /* Continue without sessions */
     }
 
     /* Initialize scroll region and resize handling (skip for dumb terminals) */
@@ -359,11 +342,6 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry)
         if (strlen(prompt_state.current_input) > 0) {
             printf("\n%s> %s%s\n", ANSI_DIM, prompt_state.current_input, ANSI_RESET);
             fflush(stdout);
-        }
-
-        /* Save user message to session */
-        if (session_id >= 0 && strlen(prompt_state.current_input) > 0) {
-            session_save_message(session_id, "user", prompt_state.current_input);
         }
 
         /* Process command with persistent context */

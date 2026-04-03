@@ -11,7 +11,7 @@
 
 ## Overview
 
-CodeOSX is a complete Claude CLI implementation written in GNU C89, designed to run on Mac OS X 10.0 (Cheetah, 2001) through modern macOS. It features a ReAct (Reasoning and Acting) agent architecture, comprehensive tool system, and SQLite-based session persistence.
+CodeOSX is a complete Claude CLI implementation written in GNU C89, designed to run on Mac OS X 10.0 (Cheetah, 2001) through modern macOS.
 
 ## Features
 
@@ -139,22 +139,22 @@ Environment variables:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                        CodeOSX CLI                           │
+│                        CodeOSX CLI                          │
 ├─────────────────────────────────────────────────────────────┤
-│                                                               │
+│                                                             │
 │  main.c ──→ CLI (REPL) ──→ Agent (ReAct Loop)               │
-│                               │                               │
-│                               ├──→ Tool Registry              │
-│                               │     ├─ File Tools             │
-│                               │     ├─ Shell Tool             │
-│                               │     ├─ Search Tools           │
-│                               │     ├─ Todo Tools             │
-│                               │     └─ Ask User Tool          │
-│                               │                               │
-│                               ├──→ HTTP Client (BearSSL TLS) │
-│                               │                               │
-│                               └──→ Session Manager (SQLite)  │
-│                                                               │
+│                               │                             │
+│                               ├──→ Tool Registry            │
+│                               │     ├─ File Tools           │
+│                               │     ├─ Shell Tool           │
+│                               │     ├─ Search Tools         │
+│                               │     ├─ Todo Tools           │
+│                               │     └─ Ask User Tool        │
+│                               │                             │
+│                               ├──→ HTTP Client (BearSSL TLS)│
+│                               │                             │
+│                               └──→ Session Manager (SQLite) │
+│                                                             │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -293,6 +293,6 @@ MIT License
 
 ---
 
-**Status**: Alpha - Core functionality complete, testing in progress
+**Status**: Alpha
 
 **Last Updated**: 2026-01-16

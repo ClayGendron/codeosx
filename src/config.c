@@ -83,9 +83,6 @@ int config_load(config_t *config) {
     strncpy(config->history_file, getenv("HOME") ? getenv("HOME") : "/tmp", MAX_PATH_LEN - 1);
     strncat(config->history_file, "/.codeosx_history", MAX_PATH_LEN - strlen(config->history_file) - 1);
 
-    strncpy(config->session_db_path, getenv("HOME") ? getenv("HOME") : "/tmp", MAX_PATH_LEN - 1);
-    strncat(config->session_db_path, "/.codeosx/sessions.db", MAX_PATH_LEN - strlen(config->session_db_path) - 1);
-
     /* Set default agent */
     strncpy(config->current_agent, "build", MAX_AGENT_LEN - 1);
 

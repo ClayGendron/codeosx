@@ -3,15 +3,15 @@
 # Note: Uses gnu89 instead of c89 for BearSSL's inline keyword support
 
 CC = gcc
-CFLAGS = -std=gnu89 -Wall -Wextra -pedantic -O2 -I./src -I./src/bearssl/inc -I./src/sqlite
-LDFLAGS = -L./build -lbearssl -lsqlite3 -lm
+CFLAGS = -std=gnu89 -Wall -Wextra -pedantic -O2 -I./src -I./src/bearssl/inc
+LDFLAGS = -L./build -lbearssl -lm
 TARGET = codeosx
 VERSION = 0.0.1
 
 # Source files
 SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
           src/http.c src/tls.c src/certs.c src/http_client.c src/cli.c src/syntax.c \
-          src/agent.c src/session.c src/terminal.c src/tool_approval.c src/tool_display.c \
+          src/agent.c src/terminal.c src/tool_approval.c src/tool_display.c \
           src/tools/registry.c src/tools/filesystem.c src/tools/shell.c \
           src/tools/search.c src/tools/todos.c src/tools/ask_user.c src/tools/ask_user_ui.c \
           src/ui/ui_buffer.c src/ui/ui_style.c src/ui/ui_caps.c src/ui/ui_layout.c \
@@ -27,16 +27,10 @@ OBJECTS = $(SOURCES:.c=.o)
 BEARSSL_DIR = src/bearssl
 BEARSSL_LIB = build/libbearssl.a
 
-# SQLite configuration
-SQLITE_DIR = src/sqlite
-SQLITE_SRC = $(SQLITE_DIR)/sqlite3.c
-SQLITE_OBJ = build/sqlite3.o
-SQLITE_LIB = build/libsqlite3.a
-
-.PHONY: all bearssl sqlite clean distclean test version test-markdown test-unit test-memory \
+.PHONY: all bearssl clean distclean test version test-markdown test-unit test-memory \
 	visual-framework visual-tests test-visual test-visual-update-baselines ui-lib test-ui
 
-all: version bearssl sqlite $(TARGET)
+all: version bearssl $(TARGET)
 	@echo ""
 	@echo "Build complete! Binary: build/$(TARGET)"
 	@echo "Version: $(VERSION)"
@@ -63,24 +57,7 @@ $(BEARSSL_LIB):
 		exit 1; \
 	fi
 
-sqlite: $(SQLITE_LIB)
-
-$(SQLITE_LIB): $(SQLITE_OBJ)
-	@echo "Creating SQLite library..."
-	@ar rcs $(SQLITE_LIB) $(SQLITE_OBJ)
-	@echo "SQLite library created: $(SQLITE_LIB)"
-
-$(SQLITE_OBJ): $(SQLITE_SRC)
-	@echo "Compiling SQLite amalgamation..."
-	@if [ -f "$(SQLITE_SRC)" ]; then \
-		$(CC) -std=gnu89 -O2 -c $(SQLITE_SRC) -o $(SQLITE_OBJ); \
-	else \
-		echo "SQLite source not found: $(SQLITE_SRC)"; \
-		echo "Please download SQLite amalgamation from https://www.sqlite.org/download.html"; \
-		exit 1; \
-	fi
-
-$(TARGET): $(OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+$(TARGET): $(OBJECTS) $(BEARSSL_LIB)
 	@echo "Linking $(TARGET)..."
 	@$(CC) $(OBJECTS) $(LDFLAGS) -o build/$(TARGET)
 	@echo "Linked: build/$(TARGET)"
@@ -120,20 +97,20 @@ test-markdown: src/cli.o src/syntax.o
 # Unit test targets
 TEST_OBJECTS = src/config.o src/util.o src/cJSON.o src/http.o src/tls.o \
                src/certs.o src/http_client.o src/cli.o src/syntax.o src/agent.o \
-               src/session.o src/terminal.o src/tool_approval.o src/tool_display.o \
+               src/terminal.o src/tool_approval.o src/tool_display.o \
                src/tools/registry.o src/tools/filesystem.o \
                src/tools/shell.o src/tools/search.o src/tools/todos.o src/tools/ask_user.o \
                src/tools/ask_user_ui.o $(UI_OBJECTS)
 
-build/test_agent_lifecycle: tests/test_agent_lifecycle.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+build/test_agent_lifecycle: tests/test_agent_lifecycle.c $(TEST_OBJECTS) $(BEARSSL_LIB)
 	@echo "Building test_agent_lifecycle..."
 	@$(CC) $(CFLAGS) -o $@ $< $(TEST_OBJECTS) $(LDFLAGS)
 
-build/test_cli_context: tests/test_cli_context.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+build/test_cli_context: tests/test_cli_context.c $(TEST_OBJECTS) $(BEARSSL_LIB)
 	@echo "Building test_cli_context..."
 	@$(CC) $(CFLAGS) -o $@ $< $(TEST_OBJECTS) $(LDFLAGS)
 
-build/test_session_boundaries: tests/test_session_boundaries.c $(TEST_OBJECTS) $(BEARSSL_LIB) $(SQLITE_LIB)
+build/test_session_boundaries: tests/test_session_boundaries.c $(TEST_OBJECTS) $(BEARSSL_LIB)
 	@echo "Building test_session_boundaries..."
 	@$(CC) $(CFLAGS) -o $@ $< $(TEST_OBJECTS) $(LDFLAGS)
 

@@ -46,7 +46,6 @@ typedef struct {
 /*
  * Agent message structure
  * Represents a complete message with role and content blocks
- * (distinct from session.h message_t used for DB persistence)
  */
 typedef struct {
     char *role;                   /* "user" or "assistant" */
