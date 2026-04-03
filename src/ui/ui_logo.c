@@ -26,7 +26,7 @@ static const char SCRAMBLE_CHARS[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;':\",./<>?`~";
 
 /* Version and help text */
-static const char *VERSION_TEXT = "CodeOSX v0.1.0-alpha - Claude CLI for Mac OS X";
+static const char *VERSION_TEXT = "CodeOSX v0.0.1 - Claude CLI for Mac OS X";
 static const char *HELP_TEXT = "Type /help for commands, /quit to exit.";
 
 /*

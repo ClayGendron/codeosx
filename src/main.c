@@ -24,7 +24,7 @@
 #include "tools/ask_user.h"
 #include "tools/ask_user_ui.h"
 
-#define CODEOSX_VERSION "0.1.0-alpha"
+#define CODEOSX_VERSION "0.0.1"
 #define BUILD_DATE __DATE__
 
 /*

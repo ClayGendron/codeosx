@@ -6,7 +6,7 @@ CC = gcc
 CFLAGS = -std=gnu89 -Wall -Wextra -pedantic -O2 -I./src -I./src/bearssl/inc -I./src/sqlite
 LDFLAGS = -L./build -lbearssl -lsqlite3 -lm
 TARGET = codeosx
-VERSION = 0.1.0-alpha
+VERSION = 0.0.1
 
 # Source files
 SOURCES = src/main.c src/config.c src/util.c src/cJSON.c \
@@ -317,3 +317,12 @@ build/test_ui_terminal: tests/test_ui_terminal.c $(UI_OBJECTS) src/terminal.o
 test-terminal: build/test_ui_terminal
 	@echo "Running terminal resize test (press 'q' to quit)..."
 	@./build/test_ui_terminal
+
+# CLI render test (logo preservation investigation)
+build/test_cli_render: tests/test_cli_render.c $(UI_OBJECTS) src/terminal.o
+	@echo "Building test_cli_render..."
+	@$(CC) $(CFLAGS) -o $@ $^
+
+test-cli-render: build/test_cli_render
+	@echo "Running CLI render test..."
+	@./build/test_cli_render

@@ -188,6 +188,13 @@ int ui_buffer_flush(ui_buffer_t *buf);
 int ui_buffer_flush_full(ui_buffer_t *buf);
 
 /*
+ * Flush buffer starting at a specific terminal row (1-based)
+ * Used for inline viewports that don't start at terminal row 1
+ * Returns number of cells drawn
+ */
+int ui_buffer_flush_at(ui_buffer_t *buf, int terminal_row);
+
+/*
  * Sync previous buffer to current (after full redraw)
  */
 void ui_buffer_sync(ui_buffer_t *buf);

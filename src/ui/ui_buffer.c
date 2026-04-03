@@ -608,6 +608,60 @@ void ui_buffer_sync(ui_buffer_t *buf)
     memcpy(buf->previous, buf->cells, total * sizeof(ui_cell_t));
 }
 
+int ui_buffer_flush_at(ui_buffer_t *buf, int terminal_row)
+{
+    int x, y;
+    int count = 0;
+    ui_style_t current_style;
+    ui_style_t cell_style;
+    char ansi_buf[64];
+    char pos_buf[32];
+    const ui_cell_t *cell;
+
+    if (!buf || !buf->cells) return 0;
+    if (terminal_row < 1) terminal_row = 1;
+
+    ui_style_init(&current_style);
+
+    /* Hide cursor during redraw */
+    write(STDOUT_FILENO, "\033[?25l", 6);
+
+    /* Draw buffer at specified terminal row offset */
+    for (y = 0; y < buf->height; y++) {
+        /* Move to start of line at terminal_row + y */
+        snprintf(pos_buf, sizeof(pos_buf), "\033[%d;1H", terminal_row + y);
+        write(STDOUT_FILENO, pos_buf, strlen(pos_buf));
+
+        for (x = 0; x < buf->width; x++) {
+            cell = ui_buffer_get_cell_const(buf, x, y);
+
+            /* Apply style if changed */
+            cell_style = ui_style_from_cell(cell);
+            if (!ui_style_equals(&cell_style, &current_style)) {
+                ui_style_transition(&current_style, &cell_style, ansi_buf, sizeof(ansi_buf));
+                write(STDOUT_FILENO, ansi_buf, strlen(ansi_buf));
+                current_style = cell_style;
+            }
+
+            /* Write character */
+            write(STDOUT_FILENO, &cell->ch, 1);
+            count++;
+        }
+    }
+
+    /* Reset style */
+    ui_style_reset_ansi(ansi_buf, sizeof(ansi_buf));
+    write(STDOUT_FILENO, ansi_buf, strlen(ansi_buf));
+
+    /* Sync buffers */
+    ui_buffer_sync(buf);
+
+    /* Show cursor (caller positions it) */
+    write(STDOUT_FILENO, "\033[?25h", 6);
+
+    return count;
+}
+
 /* ============================================================================
  * Utility Functions
  * ============================================================================
