@@ -32,7 +32,6 @@ static int autoresize(ui_terminal_t *term)
 {
     int width;
     int height;
-    int buf_height;
     int resized;
 
     resized = 0;
@@ -51,6 +50,9 @@ static int autoresize(ui_terminal_t *term)
     if (width != term->last_known_width || height != term->last_known_height) {
         resized = 1;
 
+        /* Resize buffer */
+        ui_buffer_resize(&term->buffer, width, height);
+
         /* Update viewport area based on mode */
         switch (term->viewport) {
             case UI_VIEWPORT_FULLSCREEN:
@@ -58,7 +60,6 @@ static int autoresize(ui_terminal_t *term)
                 term->viewport_area.y = 0;
                 term->viewport_area.width = width;
                 term->viewport_area.height = height;
-                buf_height = height;
                 break;
 
             case UI_VIEWPORT_INLINE:
@@ -67,22 +68,12 @@ static int autoresize(ui_terminal_t *term)
                 term->viewport_area.y = height - term->viewport_area.height;
                 term->viewport_area.width = width;
                 /* height stays the same */
-                /* Buffer is viewport-sized, not full terminal */
-                buf_height = term->viewport_area.height;
                 break;
 
             case UI_VIEWPORT_FIXED:
                 /* Fixed: no change (handled above, but for completeness) */
-                buf_height = height;
-                break;
-
-            default:
-                buf_height = height;
                 break;
         }
-
-        /* Resize buffer (viewport-sized for inline mode) */
-        ui_buffer_resize(&term->buffer, width, buf_height);
 
         /* Update last known size */
         term->last_known_width = width;
@@ -101,7 +92,6 @@ int ui_terminal_init(ui_terminal_t *term, ui_viewport_mode_t viewport)
 {
     int width;
     int height;
-    int buf_height;
 
     if (!term) {
         return -1;
@@ -115,6 +105,11 @@ int ui_terminal_init(ui_terminal_t *term, ui_viewport_mode_t viewport)
     width = ui_caps_width();
     height = ui_caps_height();
 
+    /* Initialize buffer */
+    if (ui_buffer_init(&term->buffer, width, height) != 0) {
+        return -1;
+    }
+
     /* Set viewport area based on mode */
     switch (viewport) {
         case UI_VIEWPORT_FULLSCREEN:
@@ -122,17 +117,14 @@ int ui_terminal_init(ui_terminal_t *term, ui_viewport_mode_t viewport)
             term->viewport_area.y = 0;
             term->viewport_area.width = width;
             term->viewport_area.height = height;
-            buf_height = height;
             break;
 
         case UI_VIEWPORT_INLINE:
-            /* For inline mode, only manage bottom N lines */
+            /* For inline mode, default to bottom 3 lines */
             term->viewport_area.x = 0;
             term->viewport_area.y = height - DEFAULT_INLINE_HEIGHT;
             term->viewport_area.width = width;
             term->viewport_area.height = DEFAULT_INLINE_HEIGHT;
-            /* Buffer is viewport-sized, not full terminal */
-            buf_height = DEFAULT_INLINE_HEIGHT;
             break;
 
         case UI_VIEWPORT_FIXED:
@@ -141,17 +133,7 @@ int ui_terminal_init(ui_terminal_t *term, ui_viewport_mode_t viewport)
             term->viewport_area.y = 0;
             term->viewport_area.width = width;
             term->viewport_area.height = height;
-            buf_height = height;
             break;
-
-        default:
-            buf_height = height;
-            break;
-    }
-
-    /* Initialize buffer (viewport-sized for inline mode) */
-    if (ui_buffer_init(&term->buffer, width, buf_height) != 0) {
-        return -1;
     }
 
     term->last_known_width = width;
@@ -180,9 +162,7 @@ void ui_terminal_cleanup(ui_terminal_t *term)
 int ui_terminal_draw(ui_terminal_t *term, ui_render_fn render, void *context)
 {
     ui_frame_t frame;
-    ui_rect_t render_area;
     int was_resized;
-    int terminal_row;
     char pos_buf[32];
 
     if (!term || !term->initialized || !render) {
@@ -195,20 +175,9 @@ int ui_terminal_draw(ui_terminal_t *term, ui_render_fn render, void *context)
     /* Step 2: Clear buffer for new frame */
     ui_buffer_clear(&term->buffer);
 
-    /* Step 3: Create frame context with buffer-relative area */
+    /* Step 3: Create frame context */
     frame.buffer = &term->buffer;
-
-    /* For inline mode, frame area is buffer-relative (y=0) since buffer is small */
-    if (term->viewport == UI_VIEWPORT_INLINE) {
-        render_area.x = 0;
-        render_area.y = 0;
-        render_area.width = term->viewport_area.width;
-        render_area.height = term->viewport_area.height;
-    } else {
-        render_area = term->viewport_area;
-    }
-
-    frame.area = render_area;
+    frame.area = term->viewport_area;
     frame.cursor_x = -1;
     frame.cursor_y = -1;
 
@@ -216,11 +185,7 @@ int ui_terminal_draw(ui_terminal_t *term, ui_render_fn render, void *context)
     render(&frame, context);
 
     /* Step 5: Flush buffer to terminal */
-    if (term->viewport == UI_VIEWPORT_INLINE) {
-        /* Inline mode: flush at specific terminal row (1-based) */
-        terminal_row = term->viewport_area.y + 1;
-        ui_buffer_flush_at(&term->buffer, terminal_row);
-    } else if (was_resized) {
+    if (was_resized) {
         /* Force full redraw after resize using existing APIs */
         ui_buffer_flush_full(&term->buffer);
         ui_buffer_sync(&term->buffer);
@@ -232,15 +197,8 @@ int ui_terminal_draw(ui_terminal_t *term, ui_render_fn render, void *context)
     /* Step 6: Handle cursor */
     if (frame.cursor_x >= 0 && frame.cursor_y >= 0) {
         /* Position cursor (1-based coordinates for terminal) */
-        /* For inline mode, add viewport offset to cursor position */
-        if (term->viewport == UI_VIEWPORT_INLINE) {
-            snprintf(pos_buf, sizeof(pos_buf), "\033[%d;%dH",
-                     term->viewport_area.y + frame.cursor_y + 1,
-                     frame.cursor_x + 1);
-        } else {
-            snprintf(pos_buf, sizeof(pos_buf), "\033[%d;%dH",
-                     frame.cursor_y + 1, frame.cursor_x + 1);
-        }
+        snprintf(pos_buf, sizeof(pos_buf), "\033[%d;%dH",
+                 frame.cursor_y + 1, frame.cursor_x + 1);
         write(STDOUT_FILENO, pos_buf, strlen(pos_buf));
         /* Show cursor */
         write(STDOUT_FILENO, "\033[?25h", 6);
@@ -307,7 +265,6 @@ int ui_terminal_was_resized(ui_terminal_t *term)
 void ui_terminal_set_inline_height(ui_terminal_t *term, int height)
 {
     int term_height;
-    int term_width;
 
     if (!term || height <= 0) {
         return;
@@ -319,10 +276,6 @@ void ui_terminal_set_inline_height(ui_terminal_t *term, int height)
     }
 
     term_height = ui_caps_height();
-    term_width = ui_caps_width();
     term->viewport_area.height = height;
     term->viewport_area.y = term_height - height;
-
-    /* Resize buffer to match new viewport height */
-    ui_buffer_resize(&term->buffer, term_width, height);
 }

@@ -11,7 +11,7 @@
 #include "http_client.h"
 #include "cJSON.h"
 #include "terminal.h"
-#include "ui/ui.h"
+#include "ui/ui_caps.h"
 #include "ui/ui_logo.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +22,7 @@
 #include <sys/select.h>   /* fd_set, select() */
 #include <sys/types.h>    /* fd_set on some systems */
 #include <errno.h>        /* errno, EINTR */
+#include <signal.h>       /* sig_atomic_t, signal, raise */
 #include <ctype.h>
 #include "syntax.h"
 
@@ -55,15 +56,36 @@ static ui_spinner_t g_spinner;
 static int g_spinner_initialized = 0;
 static int current_action = 0;
 
+/* Track whether TUI mode (alternate screen) is active for signal-safe cleanup */
+static volatile sig_atomic_t g_tui_active = 0;
+
+/*
+ * Signal-safe terminal restore - uses only write() (async-signal-safe)
+ * Called from signal handlers AND atexit. Idempotent.
+ */
+static void tui_emergency_restore(void)
+{
+    if (!g_tui_active) return;
+    g_tui_active = 0;
+
+    write(STDOUT_FILENO, "\033[r", 3);        /* Reset scroll region */
+    write(STDOUT_FILENO, "\033[?25h", 6);     /* Show cursor */
+    write(STDOUT_FILENO, "\033[?1049l", 8);   /* Exit alternate screen */
+    write(STDOUT_FILENO, "\033[0m", 4);       /* Reset attributes */
+}
+
+/*
+ * SIGINT/SIGTERM handler: restore terminal, then re-raise for default behavior
+ */
+static void tui_signal_handler(int sig)
+{
+    tui_emergency_restore();
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 /* Prompt area border - ASCII for Mac OS X 10.0+ compatibility */
 #define PROMPT_BORDER_CHAR  '-'
-
-/* Render state for CLI prompt area */
-typedef struct {
-    char current_input[4096];
-    int input_pos;
-    int input_len;
-} cli_prompt_state_t;
 
 /* Simple random number (using current time) */
 static int simple_random(int max)
@@ -76,50 +98,134 @@ static int simple_random(int max)
     return (seed / 65536) % max;
 }
 
-/*
- * Draw prompt area directly using cursor positioning
- *
- * This draws outside the scroll region at absolute terminal positions.
- * The prompt occupies rows (height-2) through (height):
- *   - Row height-2: Top border (dashed line)
- *   - Row height-1: Prompt line "> input"
- *   - Row height:   Bottom border (dashed line)
- */
-static void draw_prompt_direct(cli_prompt_state_t *state)
+/* Draw the fixed prompt area at the bottom of the screen */
+static void draw_prompt_area(void)
 {
-    int height;
-    int width;
+    int height = terminal_get_height();
+    int width = cli_get_terminal_width();
     int i;
 
-    height = ui_caps_height();
-    width = ui_caps_width();
-
-    terminal_hide_cursor();
-
-    /* Top border at row height-2 (outside scroll region) */
-    terminal_move_cursor(height - 2, 1);
-    printf("\033[2m");  /* dim */
-    for (i = 0; i < width; i++) {
-        putchar(PROMPT_BORDER_CHAR);
-    }
-    printf("\033[0m");
-
-    /* Prompt line at row height-1 */
-    terminal_move_cursor(height - 1, 1);
-    printf("> %s\033[K", state->current_input);  /* Clear to EOL */
-
-    /* Bottom border at row height */
-    terminal_move_cursor(height, 1);
-    printf("\033[2m");  /* dim */
-    for (i = 0; i < width; i++) {
-        putchar(PROMPT_BORDER_CHAR);
-    }
-    printf("\033[0m");
-
-    /* Position cursor for input */
-    terminal_move_cursor(height - 1, 3 + state->input_pos);
-    terminal_show_cursor();
+    /* Flush before any cursor operations to sync stdio with terminal */
     fflush(stdout);
+
+    /* Save cursor position (where content should continue later) */
+    terminal_save_cursor();
+
+    /* Clear all 3 lines of the prompt area first */
+    terminal_move_cursor(height - 2, 1);
+    terminal_clear_line();
+    terminal_move_cursor(height - 1, 1);
+    terminal_clear_line();
+    terminal_move_cursor(height, 1);
+    terminal_clear_line();
+
+    /* Top border */
+    terminal_move_cursor(height - 2, 1);
+    printf("%s", ANSI_DIM);
+    for (i = 0; i < width; i++) {
+        putchar(PROMPT_BORDER_CHAR);
+    }
+    printf("%s", ANSI_RESET);
+    fflush(stdout);
+
+    /* Prompt line */
+    terminal_move_cursor(height - 1, 1);
+    printf("> ");
+    fflush(stdout);
+
+    /* Bottom border */
+    terminal_move_cursor(height, 1);
+    printf("%s", ANSI_DIM);
+    for (i = 0; i < width; i++) {
+        putchar(PROMPT_BORDER_CHAR);
+    }
+    printf("%s", ANSI_RESET);
+    fflush(stdout);
+
+    /* Position cursor after "> " on prompt line */
+    terminal_move_cursor(height - 1, 3);
+}
+
+/* Set up scroll region to exclude bottom 3 lines */
+static void setup_scroll_region(void)
+{
+    int height = terminal_get_height();
+    terminal_set_scroll_region(1, height - 3);
+    /* Position cursor right after logo so content flows from there */
+    terminal_move_cursor(UI_LOGO_TOTAL_LINES + 2, 1);
+}
+
+/* Terminal resize handler - called from main loop (signal-safe) */
+static void on_terminal_resize(int width, int height)
+{
+    (void)width;
+
+    /* Update cached size first */
+    ui_caps_update_size();
+
+    /* Reset scroll region to full screen before making changes */
+    terminal_reset_scroll_region();
+
+    /* Clear the old prompt area (may be at wrong position now) */
+    /* We clear from line (height-2) to end of screen */
+    terminal_move_cursor(height - 2, 1);
+    printf("\033[J");  /* Clear from cursor to end of screen */
+    fflush(stdout);
+
+    /* Set up new scroll region */
+    terminal_set_scroll_region(1, height - 3);
+
+    /* Redraw prompt area at new position */
+    draw_prompt_area();
+}
+
+/*
+ * Enter TUI mode: alt screen, clear, banner, scroll region, prompt
+ * Called once at start of interactive session for smart terminals.
+ */
+static int tui_session_enter(void)
+{
+    /* Install signal handlers + atexit BEFORE modifying terminal */
+    signal(SIGINT, tui_signal_handler);
+    signal(SIGTERM, tui_signal_handler);
+    atexit(tui_emergency_restore);
+
+    /* Enable alternate screen */
+    ui_caps_enable_alternate_screen();
+    g_tui_active = 1;
+
+    /* Clear for clean canvas (fallback if alt screen unsupported) */
+    terminal_clear_screen();
+
+    /* Print banner on clean canvas */
+    cli_print_banner();
+
+    /* Set up resize handling */
+    if (terminal_init_resize_pipe() < 0) {
+        fprintf(stderr, "Warning: resize pipe init failed, "
+                "resize events will be delayed until next input\n");
+    }
+    terminal_install_resize_handler(on_terminal_resize);
+
+    /* Set up scroll region and draw prompt */
+    setup_scroll_region();
+    draw_prompt_area();
+
+    return 0;
+}
+
+/*
+ * Leave TUI mode: reverse of enter, then print goodbye on normal screen.
+ * Called once at end of interactive session.
+ */
+static void tui_session_leave(void)
+{
+    terminal_reset_scroll_region();
+    terminal_show_cursor();
+    terminal_remove_resize_handler();
+    terminal_cleanup_resize_pipe();
+    ui_caps_disable_alternate_screen();
+    g_tui_active = 0;
 }
 
 /*
@@ -208,22 +314,27 @@ int cli_process_command(agent_context_t *agent_ctx, const char *command) {
 }
 
 /*
- * Read a line with resize event handling using direct prompt drawing
+ * Read a line with resize event handling
  * Returns: 1 on success, 0 on EOF, -1 on error
  */
-static int read_input_with_resize(cli_prompt_state_t *state)
-{
+static int read_input_with_resize(char *buf, int bufsize) {
     fd_set readfds;
     int resize_fd;
     int max_fd;
+    int pos;
     char c;
     int n;
-    int new_height;
 
+    pos = 0;
     resize_fd = terminal_get_resize_fd();
-    max_fd = (resize_fd > STDIN_FILENO) ? resize_fd : STDIN_FILENO;
 
-    while (state->input_pos < (int)sizeof(state->current_input) - 1) {
+    /* Correct max_fd: start with STDIN, then check resize_fd */
+    max_fd = STDIN_FILENO;
+    if (resize_fd > max_fd) {
+        max_fd = resize_fd;
+    }
+
+    while (pos < bufsize - 1) {
         FD_ZERO(&readfds);
         FD_SET(STDIN_FILENO, &readfds);
         if (resize_fd >= 0) {
@@ -235,11 +346,6 @@ static int read_input_with_resize(cli_prompt_state_t *state)
                 /* Fallback: check flag on EINTR (pipe may not exist) */
                 if (terminal_resize_pending()) {
                     terminal_handle_resize();
-                    ui_caps_update_size();
-                    new_height = ui_caps_height();
-                    terminal_reset_scroll_region();
-                    terminal_set_scroll_region(1, new_height - 3);
-                    draw_prompt_direct(state);
                 }
                 continue;
             }
@@ -249,11 +355,7 @@ static int read_input_with_resize(cli_prompt_state_t *state)
         /* Handle resize event - primary path when pipe exists */
         if (resize_fd >= 0 && FD_ISSET(resize_fd, &readfds)) {
             terminal_handle_resize();
-            ui_caps_update_size();
-            new_height = ui_caps_height();
-            terminal_reset_scroll_region();
-            terminal_set_scroll_region(1, new_height - 3);
-            draw_prompt_direct(state);
+            /* Continue waiting for input */
             continue;
         }
 
@@ -265,31 +367,27 @@ static int read_input_with_resize(cli_prompt_state_t *state)
                 return -1;
             }
             if (n == 0) {
-                state->current_input[state->input_pos] = '\0';
+                buf[pos] = '\0';
                 return 0; /* EOF */
             }
             if (c == '\n' || c == '\r') {
-                state->current_input[state->input_pos] = '\0';
+                buf[pos] = '\0';
                 return 1;
             }
-            state->current_input[state->input_pos++] = c;
-            state->input_len = state->input_pos;
-            /* Redraw to show new character */
-            draw_prompt_direct(state);
+            buf[pos++] = c;
         }
     }
 
-    state->current_input[state->input_pos] = '\0';
+    buf[pos] = '\0';
     return 1;
 }
 
 /*
  * Run the CLI in interactive mode
  */
-int cli_run_interactive(config_t *config, tool_registry_t *registry)
-{
+int cli_run_interactive(config_t *config, tool_registry_t *registry) {
     agent_context_t agent_ctx;
-    cli_prompt_state_t prompt_state;
+    char input[4096];
     int result;
     int input_result;
 
@@ -299,74 +397,73 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry)
         return -1;
     }
 
-    /* Initialize scroll region and resize handling (skip for dumb terminals) */
+    /* Enter TUI mode (or use simple prompt for dumb terminals) */
     if (!ui_caps_is_dumb()) {
-        int height;
-
-        /* Set up resize handling */
-        if (terminal_init_resize_pipe() < 0) {
-            fprintf(stderr, "Warning: resize pipe init failed, "
-                    "resize events will be delayed until next input\n");
-        }
-        terminal_install_resize_handler(NULL);  /* Just flag+pipe, no callback */
-
-        /* Set up scroll region for content to flow above prompt */
-        height = ui_caps_height();
-        terminal_set_scroll_region(1, height - 3);
-
-        /* Initial draw */
-        memset(&prompt_state, 0, sizeof(prompt_state));
-        draw_prompt_direct(&prompt_state);
+        tui_session_enter();
+    } else {
+        cli_print_banner();
     }
 
-    /* Main loop */
     while (1) {
-        /* Dumb terminal: simple prompt */
+        /* For dumb terminals, use simple prompt */
         if (ui_caps_is_dumb()) {
             printf("\n> ");
             fflush(stdout);
-            if (!fgets(prompt_state.current_input, sizeof(prompt_state.current_input), stdin)) {
+        }
+
+        /* Read input - cursor is already positioned after "> " */
+        if (ui_caps_is_dumb()) {
+            if (!fgets(input, sizeof(input), stdin)) {
                 break;
             }
-            prompt_state.current_input[strcspn(prompt_state.current_input, "\n")] = '\0';
+            /* Remove trailing newline */
+            input[strcspn(input, "\n")] = '\0';
         } else {
-            /* Smart terminal: direct drawing with scroll region */
-            memset(&prompt_state, 0, sizeof(prompt_state));
-            input_result = read_input_with_resize(&prompt_state);
+            input_result = read_input_with_resize(input, sizeof(input));
             if (input_result <= 0) {
                 break;
             }
         }
 
-        /* Echo input to conversation area - scrolls naturally within region */
-        if (strlen(prompt_state.current_input) > 0) {
-            printf("\n%s> %s%s\n", ANSI_DIM, prompt_state.current_input, ANSI_RESET);
+        if (!ui_caps_is_dumb()) {
+            /* Clear the typed text from prompt area */
+            {
+                int height = terminal_get_height();
+                terminal_move_cursor(height - 1, 1);
+                printf("> \033[K");  /* Redraw prompt and clear to end of line */
+                fflush(stdout);
+            }
+
+            /* Restore cursor to where content should continue */
+            terminal_restore_cursor();
+        }
+
+        /* Print user message to conversation history (if not empty) */
+        if (strlen(input) > 0) {
+            printf("\n%s> %s%s\n", ANSI_DIM, input, ANSI_RESET);
             fflush(stdout);
         }
 
-        /* Process command with persistent context */
-        result = cli_process_command(&agent_ctx, prompt_state.current_input);
+        /* Process command with persistent context - history accumulates! */
+        result = cli_process_command(&agent_ctx, input);
         if (result == 1) {
-            /* Exit requested */
-            printf("Goodbye!\n");
             break;
         } else if (result < 0) {
             /* Error occurred - context preserved, allow recovery */
             fprintf(stderr, "Command failed, try again\n");
         }
 
-        /* Redraw prompt for next input */
+        /* Redraw prompt area and reposition cursor (skip for dumb terminals) */
         if (!ui_caps_is_dumb()) {
-            memset(&prompt_state, 0, sizeof(prompt_state));
-            draw_prompt_direct(&prompt_state);
+            draw_prompt_area();
         }
+
+        /* Note: Assistant response would be saved by the agent system */
     }
 
-    /* Cleanup */
+    /* Leave TUI mode */
     if (!ui_caps_is_dumb()) {
-        terminal_reset_scroll_region();
-        terminal_cleanup_resize_pipe();
-        terminal_remove_resize_handler();
+        tui_session_leave();
     }
     agent_cleanup(&agent_ctx);
 

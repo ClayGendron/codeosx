@@ -146,7 +146,6 @@ int main(int argc, char *argv[]) {
                      ASK_USER_SCHEMA, tool_ask_user);
 
     /* Run interactive CLI */
-    cli_print_banner();
     cli_run_interactive(&config, registry);
 
     /* Cleanup */

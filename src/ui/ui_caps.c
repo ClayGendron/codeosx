@@ -141,6 +141,11 @@ static void detect_features(ui_caps_t *caps)
         caps->cursor_shape = 1;
         caps->bracketed_paste = 1;
 
+        /* Pure vt100/vt102 does not support xterm alternate screen extension */
+        if (strcmp(term, "vt100") == 0 || strcmp(term, "vt102") == 0) {
+            caps->alternate_screen = 0;
+        }
+
         /* xterm and compatible terminals support mouse */
         if (strstr(term, "xterm") || strstr(term, "rxvt") ||
             strstr(term, "screen") || strstr(term, "tmux")) {
