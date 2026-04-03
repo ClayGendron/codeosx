@@ -91,13 +91,37 @@ static int sock_write(void *ctx, const unsigned char *buf, size_t len)
 {
     int fd;
     ssize_t wlen;
+    fd_set writefds;
+    struct timeval tv;
+    int ret;
 
     fd = *(int *)ctx;
 
     for (;;) {
+        /* Wait for socket to be writable with 100ms timeout */
+        FD_ZERO(&writefds);
+        FD_SET(fd, &writefds);
+        tv.tv_sec = 0;
+        tv.tv_usec = 100000;  /* 100ms */
+
+        ret = select(fd + 1, NULL, &writefds, NULL, &tv);
+        if (ret < 0) {
+            if (errno == EINTR) {
+                cli_spinner_tick();
+                continue;
+            }
+            return -1;
+        }
+        if (ret == 0) {
+            /* Timeout - tick spinner and retry */
+            cli_spinner_tick();
+            continue;
+        }
+
         wlen = write(fd, buf, len);
         if (wlen <= 0) {
             if (wlen < 0 && errno == EINTR) {
+                cli_spinner_tick();
                 continue;
             }
             return -1;
@@ -124,6 +148,8 @@ tls_conn_t *tls_connect(const char *host, int port)
     struct sockaddr_in server_addr;
     int err;
     unsigned state;
+    int flags;
+    int connect_ret;
 
     /* Allocate connection structure */
     conn = (tls_conn_t *)malloc(sizeof(tls_conn_t));
@@ -139,6 +165,7 @@ tls_conn_t *tls_connect(const char *host, int port)
     conn->host[sizeof(conn->host) - 1] = '\0';
 
     /* Resolve hostname */
+    cli_spinner_tick();
     he = gethostbyname(host);
     if (he == NULL) {
         snprintf(error_msg, sizeof(error_msg), "Failed to resolve host: %s", host);
@@ -154,18 +181,78 @@ tls_conn_t *tls_connect(const char *host, int port)
         return NULL;
     }
 
-    /* Connect to server */
+    /* Set non-blocking for connect with spinner */
+    flags = fcntl(conn->socket_fd, F_GETFL, 0);
+    fcntl(conn->socket_fd, F_SETFL, flags | O_NONBLOCK);
+
+    /* Connect to server (non-blocking) */
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons((unsigned short)port);
     memcpy(&server_addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
 
-    if (connect(conn->socket_fd, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
+    connect_ret = connect(conn->socket_fd, (struct sockaddr *)&server_addr, sizeof(server_addr));
+    if (connect_ret < 0 && errno != EINPROGRESS) {
         snprintf(error_msg, sizeof(error_msg), "Connection failed: %s", strerror(errno));
         close(conn->socket_fd);
         free(conn);
         return NULL;
     }
+
+    /* Wait for connection to complete with spinner ticks */
+    if (connect_ret < 0) {
+        /* EINPROGRESS - poll with select */
+        fd_set writefds;
+        struct timeval tv;
+        int ret;
+        int elapsed;
+        socklen_t errlen;
+
+        for (elapsed = 0; elapsed < 30000; elapsed += 100) {
+            FD_ZERO(&writefds);
+            FD_SET(conn->socket_fd, &writefds);
+            tv.tv_sec = 0;
+            tv.tv_usec = 100000;  /* 100ms */
+
+            ret = select(conn->socket_fd + 1, NULL, &writefds, NULL, &tv);
+            if (ret < 0) {
+                if (errno == EINTR) {
+                    cli_spinner_tick();
+                    continue;
+                }
+                snprintf(error_msg, sizeof(error_msg), "Connect select failed: %s", strerror(errno));
+                close(conn->socket_fd);
+                free(conn);
+                return NULL;
+            }
+            if (ret == 0) {
+                cli_spinner_tick();
+                continue;
+            }
+
+            /* Check for connect error */
+            err = 0;
+            errlen = sizeof(err);
+            getsockopt(conn->socket_fd, SOL_SOCKET, SO_ERROR, &err, &errlen);
+            if (err != 0) {
+                snprintf(error_msg, sizeof(error_msg), "Connection failed: %s", strerror(err));
+                close(conn->socket_fd);
+                free(conn);
+                return NULL;
+            }
+            break;  /* Connected */
+        }
+
+        if (elapsed >= 30000) {
+            snprintf(error_msg, sizeof(error_msg), "Connection timed out (30s)");
+            close(conn->socket_fd);
+            free(conn);
+            return NULL;
+        }
+    }
+
+    /* Restore blocking mode for BearSSL I/O */
+    fcntl(conn->socket_fd, F_SETFL, flags);
 
     /* Initialize X.509 certificate validator */
     br_x509_minimal_init(&conn->xc, &br_sha256_vtable,
