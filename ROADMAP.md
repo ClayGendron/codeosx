@@ -177,9 +177,90 @@ signing.
 
 ## 5. Industry research
 
-_(See §8 for sources. Summarized here so the plan stands on its own.)_
+_(Sources are in §9. This section is a summary so the plan stands on its own.)_
 
-<!-- RESEARCH -->
+### 5.1 What other minimal agents leave out
+
+| Agent | Size and shape | Tools | Deliberately omitted |
+|---|---|---|---|
+| **mini-swe-agent** | ~100 lines of Python | `bash` only, with no tool-calling API. Each command runs in a fresh subprocess. | Everything else. It still scores >74% on SWE-bench Verified and is the reference harness for the "Bash Only" leaderboard. |
+| **Pi** (Zechner) | Small TypeScript core with a system prompt under 1K tokens | read, write, edit, bash (grep/find/ls are opt-in) | MCP, sub-agents, plan mode, permission popups, todos, background bash. All of it is left to extensions. |
+| **nanocode** | ~250 lines in one stdlib-only file | read, write, edit, glob, grep, bash | Everything else |
+| **aider** | Large | No tool calls for edits. The model writes text diffs, and a ~1K-token repo map supplies context. | Tool calling |
+| **Codex CLI / opencode / Claude Code** | Large | Rich | Nothing, but each has a *permission model* worth copying (below). |
+
+**Takeaways for CodeOSX**
+
+- **The industry floor is read, write, edit, and bash, and bash alone is viable.** The
+  Anthropic-defined `text_editor_20250728` covers read, write, and edit in a single tool
+  (`view`/`create`/`str_replace`/`insert`). So **`bash` + editor gives the Pi tool set in two
+  tool definitions, with zero schema bytes in the binary.** That's the recommendation.
+- **The evidence on bash-only versus dedicated tools is mixed.** A 2026 ablation found pass rates
+  "statistically tied," while an 11,700-run study found structured tools improve *consistency*.
+  The pragmatic answer matches Anthropic's guidance: use bash for breadth, plus a dedicated
+  editor because it can be gated, diffed, and checked for staleness.
+- **Permissions:** Codex pairs a sandbox mode (read-only, workspace-write, full) with an approval
+  policy. On macOS it uses **Seatbelt** (`sandbox-exec`, which exists from 10.5). opencode and
+  Claude Code use per-tool allow/ask/deny rules where *deny always wins*. For CodeOSX:
+  - Editor `view` auto-allowed. Writes and `bash` ask, with "a" meaning always for this session.
+  - A `--yolo` flag.
+  - Later, an optional `sandbox-exec` workspace-write profile on 10.5 and newer. It's cheap
+    hardening with no code in the binary beyond an `execv` prefix.
+- **Pi's system prompt is under 1K tokens.** CodeOSX should aim for **under 600** and keep it
+  frozen for the whole session, because that's what keeps the prompt cache and thinking blocks
+  valid.
+
+### 5.2 Messages API facts a hand-rolled client must get right
+
+- **SSE event order:** `message_start` → (`content_block_start`, deltas, `content_block_stop`)×N
+  → `message_delta` (stop_reason, usage) → `message_stop`.
+  - `ping` can arrive anywhere.
+  - **An `error` event (for example `overloaded_error`) can arrive *after* HTTP 200.** The stream
+    parser has to treat it as a retryable failure and roll back the turn.
+  - Unknown event types must be ignored, which is what makes the client forward-compatible.
+- **Tool input** arrives as `input_json_delta.partial_json` fragments. Concatenate them and parse
+  once at `content_block_stop`.
+- **Stop reasons:** `end_turn`, `tool_use`, `max_tokens`, `stop_sequence`, `pause_turn` (resend
+  as is, without adding "continue"), and `refusal` (HTTP 200, with `stop_details`; never run
+  that turn's tools).
+- **Retries:** retry 408/409/429/5xx/529 and connection errors with backoff, and honor
+  `retry-after` (seconds) and `x-should-retry`. A spend-cap 429 has no `retry-after` and never
+  recovers, so show the message and stop.
+- **Turns:** send all `tool_result` blocks of a turn in **one** user message.
+- **Caching:** use the top-level `cache_control: {type: "ephemeral"}`, with at most 4 breakpoints.
+  The minimum prefix is 512 tokens on the newest models, and the order is tools → system →
+  messages. Writes cost 1.25×, reads about 0.1×.
+- **History is append-only.** Current models bind `thinking` blocks to the exact preceding
+  prefix. Editing the system prompt, the tool list, or any earlier message makes them invalid,
+  and that can be a 400. **This rules out client-side truncation of old tool results.** Use
+  server-side compaction (beta) or context editing instead.
+- **Current-model rules:** forced `tool_choice` (`any`/`tool`), assistant prefill, and
+  disabled thinking all return 400 on the newest models. `anthropic-version: 2026-10-21` rejects
+  `temperature`/`top_p`/`top_k`, which CodeOSX doesn't send.
+- **Unknown:** which TLS versions and ciphers api.anthropic.com accepts. No public report was
+  found, and this review's container is behind an intercepting proxy. **Action item (M1):** run
+  `openssl s_client -connect api.anthropic.com:443 -tls1_2` from an open network and record the
+  negotiated suite in DECISIONS.md.
+
+### 5.3 TLS: BearSSL is the right call for v0.1, but build a seam
+
+- BearSSL's last release is **0.6 (2018)**. It supports TLS 1.0–1.2 only, and TLS 1.3 has been
+  "planned" for years. curl dropped its BearSSL backend in 2025 because of the missing TLS 1.3.
+  It is still the smallest correct, constant-time, C89-friendly client, and it handshakes fine
+  today. This was verified here: TLS 1.2 with ECDHE-RSA-CHACHA20-POLY1305 over X25519, through
+  the proxy, using the CA-bundle path.
+- **The risk:** if api.anthropic.com ever drops TLS 1.2, every shipped binary dies.
+  **The hedge:** keep TLS behind a 5-function interface in `net.c` (`connect`, `read`, `write`,
+  `close`, `error`) so the backend can be swapped. These are the candidates:
+  - **Crypto Ancienne (cryanc):** TLS 1.3, and the *only* library found that explicitly supports
+    gcc 2.95 on Mac OS X 10.0/10.1. But it has **no ECDSA**, and Anthropic's GTS Root R4 chain is
+    ECDSA P-384, so it can't verify that chain today. Its certificate checking is also weak.
+  - **wolfSSL `--enable-c89`:** a vendor-claimed ~60 KB TLS 1.3 client with minimal X.509.
+    Proper verification, but a heavier build.
+  - **tlse:** a single file, but TLS 1.3 client support is "experimental".
+  - **Mbed TLS 3:** needs C99, so it's out for old compilers.
+- BearSSL needs `<stdint.h>`, which may be missing on 10.0/10.1. Ship a fallback `compat/stdint.h`
+  that's used only when the compiler lacks one.
 
 ---
 
@@ -276,7 +357,42 @@ no known P0 issues and a README with nothing false in it.
 
 ## 7. Mac build matrix
 
-<!-- MATRIX -->
+No single toolchain spans 2001–2026. The plan is to build each slice with the newest toolchain
+that still targets it, then `lipo` the slices together.
+
+| Slice | Toolchain | Deployment target | Where it builds |
+|---|---|---|---|
+| arm64 | Current Xcode / clang | macOS 11.0 (the arm64 floor) | GitHub Actions `macos-latest` |
+| x86_64 (modern) | Current Xcode / clang | 10.13 (accepted with a warning by Xcode 26; Xcode 27 reportedly moves to 12.0, so pin the Xcode version) | GitHub Actions |
+| x86_64 + i386 (legacy) | Xcode 3.2.6 on Snow Leopard, 10.4u/10.5 SDK | 10.4 (i386) / 10.5 (x86_64) | Snow Leopard VM, manual or a self-hosted runner |
+| ppc (G3/G4/G5) | Xcode 3.2.6 or 2.5 (GCC 4.0) on Leopard/Tiger | 10.4 (or 10.3.9 with GCC 3.3) | Real PPC hardware or QEMU `mac99` |
+| ppc for 10.0–10.3 | Apple cc (gcc 2.95 / 3.1 / 3.3) on the machine itself | Native | "Build from source": `make` must work with the native cc |
+
+Rules that keep this matrix working:
+
+- **One Makefile with no GNU-only features** beyond what Apple's 2001 `make` had. No `$(shell)`
+  tricks, and no generated headers.
+- **`compat.h`** is the only place that does feature detection:
+  - `%zu` → cast to `unsigned long`, with `%lu`.
+  - `socklen_t` typedef (it appeared in 10.2 or 10.3).
+  - `gethostbyname()` always, and `getaddrinfo` only behind `#ifdef`.
+  - `select()` everywhere, never `poll()`. Apple's poll has been broken on ttys and `/dev` nodes
+    for years.
+  - Fallback `stdint.h`.
+  - The MacPorts legacy-support list as a checklist of what's missing before 10.7: `getline`,
+    `strndup`, `strnlen`, `dprintf`, `arc4random_buf`, `clock_gettime`, and `*at()`. Simply
+    never use any of them.
+- **Randomness:** BearSSL seeds from `/dev/urandom`. Whether it exists on 10.0 is unverified, so
+  check it on real hardware. Fall back to an *error*, never to a weak seed.
+- **Old Macs often have a dead PRAM battery,** which means a clock set to 1970/2001 and failed
+  certificate validation. Detect `time() < build date` and print a clear instruction rather than
+  "TLS error 54".
+- **Slow CPUs:** a G3 does ECDHE plus RSA/ECDSA verification in well under a second, but
+  timeouts must be *idle* timeouts (no bytes for N seconds), not total ones.
+  (Crypto Ancienne's README warns that a 25 MHz 68030 took 22 s per TLS 1.2 transaction.)
+- **arm64 binaries must be signed.** Apple ld ad-hoc signs automatically. After `lipo`, re-run
+  `codesign -s - -f`. Users downloading through a browser will hit Gatekeeper quarantine;
+  document the `xattr -d com.apple.quarantine` workaround.
 
 ---
 
@@ -294,3 +410,34 @@ no known P0 issues and a README with nothing false in it.
    server side), or plan for a TLS 1.3-capable library as a hedge?
 5. **History rewrite.** Should the history be rewritten to drop the SQLite blob before
    publicizing (a smaller clone, but it breaks existing clones and forks)?
+
+---
+
+## 9. Sources
+
+- mini-swe-agent: https://github.com/SWE-agent/mini-swe-agent · https://www.swebench.com/bash-only.html
+- Pi: https://lucumr.pocoo.org/2026/1/31/pi/
+- nanocode: https://deepwiki.com/1rgs/nanocode
+- aider edit formats and repo map: https://aider.chat/docs/more/edit-formats.html · https://aider.chat/docs/repomap.html
+- Codex sandboxing: https://developers.openai.com/codex/concepts/sandboxing
+- opencode permissions: https://opencode.ai/docs/permissions
+- Claude Code permission modes: https://code.claude.com/docs/en/permission-modes
+- Tool-surface studies: https://arxiv.org/abs/2405.15793 · https://arxiv.org/abs/2607.10569 ·
+  https://www.microsoft.com/en-us/research/publication/the-devil-is-in-the-interface-evaluating-how-tool-architecture-shapes-coding-agent-behavior/
+- Anthropic API docs:
+  - Streaming: https://platform.claude.com/docs/en/build-with-claude/streaming
+  - Errors: https://platform.claude.com/docs/en/api/errors
+  - Prompt caching: https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+  - Stop reasons: https://platform.claude.com/docs/en/api/handling-stop-reasons
+  - Compaction: https://platform.claude.com/docs/en/build-with-claude/compaction
+  - Context editing: https://platform.claude.com/docs/en/build-with-claude/context-editing
+- Xcode deployment floors: https://developer.apple.com/xcode/system-requirements · https://mjtsai.com/blog/2026/09/01/ending-the-golden-era-for-backward-compatible-apps/
+- Legacy Mac build tooling: https://github.com/macports/macports-legacy-support · https://github.com/mistydemeo/tigerbrew · https://github.com/tpoechtrager/osxcross
+- macOS poll() bugs: https://daniel.haxx.se/blog/2016/10/11/
+- BearSSL status: https://bearssl.org/changelog.html · https://daniel.haxx.se/blog/2025/06/11/
+- BearSSL custom client profile: https://cgit.freebsd.org/src/plain/contrib/bearssl/samples/custom_profile.c
+- TLS alternatives: https://github.com/classilla/cryanc · https://github.com/eduardsui/tlse · https://www.wolfssl.com/?p=48314
+
+Some research pages (bearssl.org, mariozechner.at, osxcross) were blocked from the research
+environment. Those claims come from mirrors or search snippets and are marked as uncertain
+where it matters.
