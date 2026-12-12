@@ -6,7 +6,8 @@
 
 #include "agent.h"
 #include "api.h"
-#include "cli.h"
+#include "markdown.h"
+#include "spinner.h"
 #include "tool_display.h"
 #include "util.h"
 
@@ -304,9 +305,9 @@ static void ui_block_start(void *ctx, int index, const char *type)
     (void)index;
     if (strcmp(type, "tool_use") == 0) {
         /* Tool input can take a while to stream (e.g. a whole file). */
-        cli_spinner_start("Preparing tool call");
+        spinner_start("Preparing tool call");
     } else if (strcmp(type, "compaction") == 0) {
-        cli_spinner_start("Compacting context");
+        spinner_start("Compacting context");
     }
 }
 
@@ -314,11 +315,11 @@ static void ui_text(void *ctx, int index, const char *text, size_t len)
 {
     (void)ctx;
     (void)index;
-    if (!cli_md_stream_active()) {
-        cli_spinner_stop();
-        cli_md_stream_begin();
+    if (!md_stream_active()) {
+        spinner_stop();
+        md_stream_begin();
     }
-    cli_md_stream_feed(text, len);
+    md_stream_feed(text, len);
 }
 
 static void ui_block_stop(void *ctx, int index, const char *type)
@@ -326,7 +327,7 @@ static void ui_block_stop(void *ctx, int index, const char *type)
     (void)ctx;
     (void)index;
     (void)type;
-    cli_md_stream_end();
+    md_stream_end();
 }
 
 static int call_api(agent_t *ag, cJSON **response)
@@ -379,8 +380,8 @@ static int call_api(agent_t *ag, cJSON **response)
         rc = api_messages(pieces, np, ag->beta[0] ? ag->beta : NULL, &cb, response, &flags,
                           ag->error, sizeof(ag->error));
         free(pieces);
-        if (cli_md_stream_active()) {
-            cli_md_stream_end();            /* cut off mid-text */
+        if (md_stream_active()) {
+            md_stream_end();            /* cut off mid-text */
         }
         ag->streamed = (flags & API_F_SHOWN) != 0;
         ag->bad_tool_input = (flags & API_F_BAD_INPUT) != 0;
@@ -503,10 +504,10 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
 
         t0 = util_now_ms();
         if (tool == NULL || !(tool->flags & TOOL_INTERACTIVE)) {
-            cli_spinner_start("Running");
+            spinner_start("Running");
         }
         registry_execute(ag->registry, name, input, ag->config, &res);
-        cli_spinner_stop();
+        spinner_stop();
         *ran = 1;
         tool_display_after(&res, (util_now_ms() - t0) / 1000.0);
         if (ag->config->debug) {
@@ -537,7 +538,7 @@ static void print_text_blocks(const cJSON *content)
         const char *t = tool_arg_str(b, "type");
         const char *text = tool_arg_str(b, "text");
         if (t != NULL && strcmp(t, "text") == 0 && text != NULL && *text != '\0') {
-            cli_print_markdown(text);
+            md_print(text);
         }
     }
 }
@@ -646,9 +647,9 @@ int agent_run(agent_t *ag, const char *user_text)
         char stop_reason[32];
         int stop;
 
-        cli_spinner_start(NULL);
+        spinner_start(NULL);
         rc = call_api(ag, &resp);
-        cli_spinner_stop();
+        spinner_stop();
         if (rc != AGENT_OK) {
             goto fail;
         }

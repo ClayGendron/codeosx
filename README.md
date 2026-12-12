@@ -146,7 +146,9 @@ A downloaded binary on modern macOS may be quarantined by Gatekeeper:
 
 ```
 main.c          flags, setup
-cli.c           prompt and slash commands, spinner, Markdown output
+repl.c          prompt, slash commands, one-shot mode (-p)
+spinner.c       spinner while waiting
+markdown.c      Markdown output, whole or streamed as it arrives
 syntax.c        syntax highlighting for fenced code blocks
 ui/             logo animation (ui_logo.c, ui_viewport.c), dumb-terminal check (ui_caps.c)
 terminal.c      raw mode and arrow keys (for ask_user)

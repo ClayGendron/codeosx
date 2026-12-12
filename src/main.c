@@ -12,7 +12,8 @@
 #include "apikey.h"
 #include "util.h"
 #include "api.h"
-#include "cli.h"
+#include "repl.h"
+#include "spinner.h"
 #include "tools/registry.h"
 #include "tools/files.h"
 #include "tools/shell.h"
@@ -97,14 +98,14 @@ int main(int argc, char *argv[])
     if (api_init(&config) != 0) {
         return 1;
     }
-    shell_set_tick(cli_spinner_tick);
+    shell_set_tick(spinner_tick);
     files_set_sync_mode(config.fsync_mode);
     register_tools(&registry);
 
     if (prompt != NULL) {
-        rc = cli_run_once(&config, &registry, prompt);
+        rc = repl_run_once(&config, &registry, prompt);
     } else {
-        rc = cli_run_interactive(&config, &registry);
+        rc = repl_run_interactive(&config, &registry);
     }
 
     api_cleanup();

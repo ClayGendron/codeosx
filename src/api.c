@@ -7,7 +7,7 @@
 #include "api.h"
 #include "http.h"
 #include "net.h"
-#include "cli.h"
+#include "spinner.h"
 #include "util.h"
 #include "cJSON.h"
 #include "msgstream.h"
@@ -26,7 +26,7 @@ int api_init(const config_t *config)
     char err[256];
 
     g_cfg = config;
-    net_set_tick(cli_spinner_tick);
+    net_set_tick(spinner_tick);
     /* Trust anchors (and a possibly large CA bundle) only matter for TLS. */
     if (config->use_https && net_init(config->ca_file, err, sizeof(err)) != 0) {
         fprintf(stderr, "Error: %s\n", err);
@@ -126,13 +126,13 @@ static int retry_wait(int attempt, long retry_after, const char *err)
 {
     long wait_ms = backoff_ms(attempt, retry_after);
 
-    cli_spinner_stop();
+    spinner_stop();
     fprintf(stderr, "  %s\n  Retrying in %lds (attempt %d of %d)...\n",
             err, (wait_ms + 999) / 1000, attempt + 2, g_cfg->max_retries + 1);
     if (util_sleep_ms(wait_ms) != 0) {
         return API_INTERRUPTED;
     }
-    cli_spinner_start(NULL);
+    spinner_start(NULL);
     return 0;
 }
 
