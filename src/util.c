@@ -106,11 +106,57 @@ void strbuf_init(strbuf_t *sb)
     sb->oom = 0;
 }
 
+/* Grow so that need bytes fit; doubling unless exact is set. */
+static int strbuf_grow(strbuf_t *sb, size_t need, int exact)
+{
+    size_t cap;
+    char *p;
+
+    cap = sb->cap ? sb->cap : 256;
+    if (exact && need > cap) {
+        cap = need;
+    }
+    while (cap < need) {
+        if (cap > ((size_t)-1) / 2) {
+            cap = need;
+            break;
+        }
+        cap *= 2;
+    }
+    p = (char *)realloc(sb->data, cap);
+    if (p == NULL) {
+        sb->oom = 1;
+        return -1;
+    }
+    if (sb->data == NULL) {
+        p[0] = '\0';
+    }
+    sb->data = p;
+    sb->cap = cap;
+    return 0;
+}
+
+int strbuf_reserve(strbuf_t *sb, size_t extra)
+{
+    size_t need;
+
+    if (sb->oom) {
+        return -1;
+    }
+    need = sb->len + extra + 1;
+    if (need < sb->len) {
+        sb->oom = 1;
+        return -1;
+    }
+    if (need > sb->cap) {
+        return strbuf_grow(sb, need, 1);
+    }
+    return 0;
+}
+
 int strbuf_append(strbuf_t *sb, const char *data, size_t len)
 {
     size_t need;
-    size_t cap;
-    char *p;
 
     if (sb->oom) {
         return -1;
@@ -120,54 +166,13 @@ int strbuf_append(strbuf_t *sb, const char *data, size_t len)
         sb->oom = 1;
         return -1;
     }
-    if (need > sb->cap) {
-        cap = sb->cap ? sb->cap : 256;
-        while (cap < need) {
-            if (cap > ((size_t)-1) / 2) {
-                cap = need;
-                break;
-            }
-            cap *= 2;
-        }
-        p = (char *)realloc(sb->data, cap);
-        if (p == NULL) {
-            sb->oom = 1;
-            return -1;
-        }
-        sb->data = p;
-        sb->cap = cap;
+    if (need > sb->cap && strbuf_grow(sb, need, 0) != 0) {
+        return -1;
     }
     if (len > 0) {
         memcpy(sb->data + sb->len, data, len);
     }
     sb->len += len;
-    sb->data[sb->len] = '\0';
-    return 0;
-}
-
-int strbuf_reserve(strbuf_t *sb, size_t len)
-{
-    size_t need;
-    char *p;
-
-    if (sb->oom) {
-        return -1;
-    }
-    need = sb->len + len + 1;
-    if (need < sb->len) {
-        sb->oom = 1;
-        return -1;
-    }
-    if (need <= sb->cap) {
-        return 0;
-    }
-    p = (char *)realloc(sb->data, need);
-    if (p == NULL) {
-        sb->oom = 1;
-        return -1;
-    }
-    sb->data = p;
-    sb->cap = need;
     sb->data[sb->len] = '\0';
     return 0;
 }

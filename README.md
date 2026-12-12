@@ -89,6 +89,7 @@ All configuration is through environment variables.
 | `CODEOSX_MAX_RETRIES` | 4 | Retries for overload, rate limit and network errors |
 | `CODEOSX_TIMEOUT` | 600 | Seconds of server silence before giving up |
 | `CODEOSX_BASH_TIMEOUT` | 120 | Default seconds per command (the model can ask for up to 600) |
+| `CODEOSX_FSYNC` | 1 | `1`: fsync each written file; `0`: skip (faster); `full`: also flush the drive cache |
 | `CODEOSX_FALLBACKS` | 1 | Server-side model fallback when the model is overloaded; `0` disables |
 | `CODEOSX_CA_FILE` | | Extra PEM trust anchors (falls back to `SSL_CERT_FILE`); needed behind a TLS-intercepting proxy |
 | `NO_COLOR` | | Any value turns off colour |

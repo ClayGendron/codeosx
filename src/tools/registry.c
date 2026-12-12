@@ -196,6 +196,29 @@ void tool_utf8_sanitize(char *s, size_t len)
     i = 0;
     while (i < len) {
         c = p[i];
+        /*
+         * Fast path: skip whole words of printable-ish ASCII (no byte with the
+         * high bit set and no NUL). Only tried at aligned positions, so
+         * mostly non-ASCII text pays almost nothing for it; memcpy keeps it
+         * aliasing-safe and compiles to a single load.
+         */
+        if (c != 0 && c < 0x80 && len - i >= sizeof(unsigned long) * 2 &&
+            ((unsigned long)(p + i) & (sizeof(unsigned long) - 1)) == 0) {
+            unsigned long w;
+            const unsigned long ones = (unsigned long)-1 / 0xFF;
+            const unsigned long highs = ones * 0x80;
+            while (len - i >= sizeof(unsigned long)) {
+                memcpy(&w, p + i, sizeof(w));
+                if (((w | (w - ones)) & highs) != 0) {
+                    break;
+                }
+                i += sizeof(unsigned long);
+            }
+            if (i >= len) {
+                break;
+            }
+            c = p[i];
+        }
         if (c < 0x80) {
             if (c == 0) {
                 p[i] = '?';

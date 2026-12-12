@@ -13,6 +13,7 @@
  *   CODEOSX_API_HOST         default api.anthropic.com
  *   CODEOSX_API_PORT         default 443 (80 when CODEOSX_USE_HTTPS=0)
  *   CODEOSX_USE_HTTPS        default 1; 0 is for local testing only
+ *   CODEOSX_FSYNC            default 1 (fsync before rename); 0 none; full = F_FULLFSYNC
  *   CODEOSX_FALLBACKS        default 1: let the API fall back to another model
  *                            when the requested one is overloaded; 0 disables
  *
@@ -122,6 +123,12 @@ int config_load(config_t *config)
                                      DEFAULT_BASH_TIMEOUT_S, 1, 86400);
 
     config->fallbacks = env_int("CODEOSX_FALLBACKS", 1, 0, 1);
+    {
+        const char *f = getenv("CODEOSX_FSYNC");
+        config->fsync_mode = 1;
+        if (f != NULL && strcmp(f, "0") == 0) config->fsync_mode = 0;
+        else if (f != NULL && strcmp(f, "full") == 0) config->fsync_mode = 2;
+    }
 
     ca = getenv("CODEOSX_CA_FILE");
     if (ca == NULL || *ca == '\0') {

@@ -95,6 +95,7 @@ int main(int argc, char *argv[])
     }
     syntax_init();
     shell_set_tick(cli_spinner_tick);
+    files_set_sync_mode(config.fsync_mode);
     register_tools(&registry);
 
     if (prompt != NULL) {

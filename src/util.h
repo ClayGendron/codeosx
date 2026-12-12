@@ -51,8 +51,8 @@ typedef struct {
 
 void strbuf_init(strbuf_t *sb);
 int strbuf_append(strbuf_t *sb, const char *data, size_t len);
-/* Make room for len more bytes (one allocation for a known size). */
-int strbuf_reserve(strbuf_t *sb, size_t len);
+/* Make room for at least extra more bytes (plus the NUL) in one allocation. */
+int strbuf_reserve(strbuf_t *sb, size_t extra);
 int strbuf_appends(strbuf_t *sb, const char *s);
 /* printf-style append, limited to 1024 bytes per call */
 int strbuf_appendf(strbuf_t *sb, const char *fmt, ...);

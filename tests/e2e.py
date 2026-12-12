@@ -294,6 +294,22 @@ def write_then_edit():
 
 
 @test
+def read_file_cap_never_cuts_a_line():
+    gen = "awk 'BEGIN{for(i=1;i<=400;i++){s=sprintf(\"%04d\",i); while(length(s)<1000)s=s \"x\"; print s}}' > big.txt"
+    r = Run([msg([tool("bash", {"command": gen})], "tool_use"),
+             msg([tool("read_file", {"filePath": "big.txt"})], "tool_use"),
+             msg([text("ok")])])
+    out = r.results(2)[0]["content"]
+    lines = [l for l in out.split("\n") if "\t" in l]
+    check(len(lines) > 100, "many lines returned", r)
+    check(all(len(l.split("\t", 1)[1]) == 1000 for l in lines), "every line complete", r)
+    last = int(lines[-1].split("\t")[0])
+    check(("offset=%d" % (last + 1)) in out or ("offset %d" % (last + 1)) in out,
+          "continuation points at the next line:\n" + out[-300:], r)
+    r.cleanup()
+
+
+@test
 def edit_requires_read_first():
     d = tempfile.mkdtemp()
     r = Run([msg([tool("edit_file", {"filePath": "x", "oldString": "a", "newString": "b"})],

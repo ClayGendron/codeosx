@@ -78,28 +78,31 @@ static void capture_free(capture_t *c) {
     free(c->tail);
 }
 
-static void capture_add(capture_t *c, const char *data, size_t n) {
-    size_t take;
-    while (n > 0) {
-        if (c->head_len < (size_t)CAPTURE_HALF) {
-            take = (size_t)CAPTURE_HALF - c->head_len;
-            if (take > n) take = n;
-            memcpy(c->head + c->head_len, data, take);
-            c->head_len += take;
-        } else {
-            size_t pos = (size_t)(c->tail_total % (unsigned long)CAPTURE_HALF);
-            take = (size_t)CAPTURE_HALF - pos;
-            if (take > n) take = n;
-            memcpy(c->tail + pos, data, take);
-            c->tail_total += take;
-        }
-        data += take;
-        n -= take;
+/*
+ * Where the next read() can land directly (no bounce buffer): the free part
+ * of the head, else the ring from its write position to its end.
+ */
+static char *capture_space(capture_t *c, size_t *room) {
+    size_t pos;
+    if (c->head_len < (size_t)CAPTURE_HALF) {
+        *room = (size_t)CAPTURE_HALF - c->head_len;
+        return c->head + c->head_len;
     }
+    pos = (size_t)(c->tail_total % (unsigned long)CAPTURE_HALF);
+    *room = (size_t)CAPTURE_HALF - pos;
+    return c->tail + pos;
+}
+
+static void capture_commit(capture_t *c, size_t n) {
+    if (c->head_len < (size_t)CAPTURE_HALF) c->head_len += n;
+    else c->tail_total += n;
 }
 
 static void capture_emit(capture_t *c, strbuf_t *sb) {
     size_t start;
+    /* one allocation: head + tail + marker + trailer line */
+    strbuf_reserve(sb, c->head_len + (c->tail_total < (unsigned long)CAPTURE_HALF
+                   ? (size_t)c->tail_total : (size_t)CAPTURE_HALF) + 160);
     strbuf_append(sb, c->head, c->head_len);
     if (c->tail_total == 0) return;
     if (c->tail_total <= (unsigned long)CAPTURE_HALF) {
@@ -117,19 +120,56 @@ static void capture_emit(capture_t *c, strbuf_t *sb) {
 /* Child process                                                       */
 /* ------------------------------------------------------------------ */
 
-static char env_pager[] = "PAGER=cat";
-static char env_git_pager[] = "GIT_PAGER=cat";
-static char env_git_prompt[] = "GIT_TERMINAL_PROMPT=0";
+/*
+ * Everything the child needs is prepared in the parent, so the child only
+ * makes async-signal-safe system calls. That is required for vfork() (the
+ * child borrows the parent's memory until execve) and cheaper for fork().
+ */
+static const char *const g_env_add[] = {
+    "PAGER=cat", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0", NULL
+};
 
-static void run_child(int out_fd, const char *command) {
+static const char *shell_path(void) {
+    static const char *cached = NULL;
+    if (cached == NULL) {
+        cached = (access("/bin/bash", X_OK) == 0) ? "/bin/bash" : "/bin/sh";
+    }
+    return cached;
+}
+
+/* environ minus any PAGER/GIT_PAGER/GIT_TERMINAL_PROMPT, plus ours. */
+static char **build_envp(void) {
+    extern char **environ;
+    char **envp;
+    size_t n = 0, k = 0, j;
+
+    while (environ != NULL && environ[n] != NULL) n++;
+    envp = (char **)malloc(sizeof(char *) * (n + 4));
+    if (envp == NULL) return NULL;
+    for (j = 0; j < n; j++) {
+        const char *e = environ[j];
+        if (strncmp(e, "PAGER=", 6) == 0 || strncmp(e, "GIT_PAGER=", 10) == 0 ||
+            strncmp(e, "GIT_TERMINAL_PROMPT=", 20) == 0) continue;
+        envp[k++] = environ[j];
+    }
+    for (j = 0; g_env_add[j] != NULL; j++) envp[k++] = (char *)g_env_add[j];
+    envp[k] = NULL;
+    return envp;
+}
+
+static void run_child(int out_fd, const char *shell, char *const argv[],
+                      char *const envp[], const sigset_t *mask) {
+    static const int sigs[] = { SIGINT, SIGPIPE, SIGTTOU, SIGTTIN, SIGCHLD, 0 };
+    struct sigaction sa;
     int fd;
-    const char *shell;
+    int i;
 
     setpgid(0, 0);
-    signal(SIGINT, SIG_DFL);
-    signal(SIGPIPE, SIG_DFL);
-    signal(SIGTTOU, SIG_DFL);
-    signal(SIGTTIN, SIG_DFL);
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    for (i = 0; sigs[i] != 0; i++) sigaction(sigs[i], &sa, NULL);
+    sigprocmask(SIG_SETMASK, mask, NULL);   /* the parent's mask before we blocked */
 
     fd = open("/dev/null", O_RDONLY);
     if (fd >= 0 && fd != 0) {
@@ -140,17 +180,52 @@ static void run_child(int out_fd, const char *command) {
     dup2(out_fd, 2);
     for (fd = 3; fd < 256; fd++) close(fd);   /* sockets, pipe ends */
 
-    putenv(env_pager);
-    putenv(env_git_pager);
-    putenv(env_git_prompt);
-
-    shell = (access("/bin/bash", X_OK) == 0) ? "/bin/bash" : "/bin/sh";
-    execl(shell, shell, "-c", command, (char *)NULL);
+    execve(shell, argv, envp);
     {
         static const char msg[] = "codeosx: could not exec shell\n";
-        util_write_all(2, msg, sizeof(msg) - 1);
+        if (write(2, msg, sizeof(msg) - 1) < 0) {
+            /* nothing to do */
+        }
     }
     _exit(127);
+}
+
+/*
+ * SIGCHLD -> self-pipe, so the select() loop wakes the moment the shell
+ * exits instead of at the end of its 100 ms slice (matters when a
+ * background job keeps the output pipe open: the drain timer starts on time).
+ */
+static int g_chld_pipe[2] = { -1, -1 };
+
+static void on_sigchld(int sig) {
+    int saved = errno;
+    char c = 0;
+    COMPAT_UNUSED(sig);
+    if (write(g_chld_pipe[1], &c, 1) < 0) {
+        /* pipe full: a wakeup is already pending */
+    }
+    errno = saved;
+}
+
+static int chld_pipe_ready(void) {
+    int i;
+    if (g_chld_pipe[0] >= 0) return 0;
+    if (pipe(g_chld_pipe) != 0) {
+        g_chld_pipe[0] = g_chld_pipe[1] = -1;
+        return -1;
+    }
+    for (i = 0; i < 2; i++) {
+        fcntl(g_chld_pipe[i], F_SETFL, fcntl(g_chld_pipe[i], F_GETFL) | O_NONBLOCK);
+        fcntl(g_chld_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+    return 0;
+}
+
+static void chld_pipe_drain(void) {
+    char junk[64];
+    while (g_chld_pipe[0] >= 0 && read(g_chld_pipe[0], junk, sizeof(junk)) > 0) {
+        /* empty it */
+    }
 }
 
 /* Signal the whole group; SIGCONT wakes members stopped by SIGTTIN/SIGTTOU. */
@@ -198,7 +273,14 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     int reaped;
     int how;
     int open_pipe;
-    char buf[8192];
+    const char *shell;
+    char *argv[4];
+    char **envp;
+    sigset_t all;
+    sigset_t old_mask;
+    struct sigaction old_chld;
+    int have_chld;
+    int check_wait;
     strbuf_t sb;
     char summary[160];
     size_t i;
@@ -223,19 +305,56 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
         return;
     }
 
+    shell = shell_path();
+    argv[0] = (char *)shell;
+    argv[1] = (char *)"-c";
+    argv[2] = (char *)command;
+    argv[3] = NULL;
+    envp = build_envp();
+    if (envp == NULL) {
+        close(fds[0]);
+        close(fds[1]);
+        capture_free(&cap);
+        tool_error(out, "Out of memory");
+        return;
+    }
+    have_chld = chld_pipe_ready() == 0;
+    if (have_chld) {
+        struct sigaction sa;
+        chld_pipe_drain();
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_sigchld;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_NOCLDSTOP;
+        sigaction(SIGCHLD, &sa, &old_chld);
+    }
+
     fflush(stdout);
     fflush(stderr);
+    /*
+     * Block signals across the fork so no handler of ours can run in the
+     * child (with vfork it would write to our memory); the child restores
+     * old_mask after resetting dispositions.
+     */
+    sigfillset(&all);
+    sigprocmask(SIG_SETMASK, &all, &old_mask);
+#ifdef SHELL_USE_FORK
     pid = fork();
+#else
+    pid = vfork();
+#endif
+    if (pid == 0) {
+        run_child(fds[1], shell, argv, envp, &old_mask);
+    }
+    sigprocmask(SIG_SETMASK, &old_mask, NULL);
+    free(envp);
     if (pid < 0) {
         close(fds[0]);
         close(fds[1]);
         capture_free(&cap);
+        if (have_chld) sigaction(SIGCHLD, &old_chld, NULL);
         tool_error(out, "Could not fork");
         return;
-    }
-    if (pid == 0) {
-        close(fds[0]);
-        run_child(fds[1], command);
     }
 
     setpgid(pid, pid);          /* also set in the child; whichever runs first */
@@ -248,11 +367,13 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     status = 0;
     how = END_EXITED;
     open_pipe = 1;
+    check_wait = 1;
 
     while (open_pipe) {
         fd_set rd;
         struct timeval tv;
         int r;
+        int maxfd;
 
         if (util_interrupted()) {
             how = END_INTERRUPTED;
@@ -262,9 +383,13 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
             how = END_TIMEOUT;
             break;
         }
-        if (!reaped && waitpid(pid, &status, WNOHANG) == pid) {
-            reaped = 1;
-            exit_seen = util_now_ms();
+        /* With the SIGCHLD pipe, only poll when it fired or select idled. */
+        if (!reaped && (check_wait || !have_chld)) {
+            check_wait = 0;
+            if (waitpid(pid, &status, WNOHANG) == pid) {
+                reaped = 1;
+                exit_seen = util_now_ms();
+            }
         }
         if (reaped && util_now_ms() - exit_seen > (double)EXIT_DRAIN_MS) {
             break;              /* a background job still holds the pipe */
@@ -272,19 +397,35 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
 
         FD_ZERO(&rd);
         FD_SET(fds[0], &rd);
+        maxfd = fds[0];
+        if (have_chld && !reaped) {
+            FD_SET(g_chld_pipe[0], &rd);
+            if (g_chld_pipe[0] > maxfd) maxfd = g_chld_pipe[0];
+        }
         tv.tv_sec = 0;
         tv.tv_usec = reaped ? 50000 : 100000;
-        r = select(fds[0] + 1, &rd, NULL, NULL, &tv);
+        r = select(maxfd + 1, &rd, NULL, NULL, &tv);
         if (g_tick) g_tick();
         if (r < 0) {
+            check_wait = 1;
             if (errno == EINTR) continue;
             break;
         }
-        if (r == 0) continue;
+        if (r == 0) {
+            check_wait = 1;
+            continue;
+        }
+        if (have_chld && FD_ISSET(g_chld_pipe[0], &rd)) {
+            chld_pipe_drain();  /* waitpid at the top of the loop */
+            check_wait = 1;
+        }
+        if (!FD_ISSET(fds[0], &rd)) continue;
         for (;;) {
-            ssize_t n = read(fds[0], buf, sizeof(buf));
+            size_t room;
+            char *dst = capture_space(&cap, &room);
+            ssize_t n = read(fds[0], dst, room);
             if (n > 0) {
-                capture_add(&cap, buf, (size_t)n);
+                capture_commit(&cap, (size_t)n);
                 continue;
             }
             if (n == 0) open_pipe = 0;
@@ -293,6 +434,7 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
         }
     }
     close(fds[0]);
+    if (have_chld) sigaction(SIGCHLD, &old_chld, NULL);
 
     if (how != END_EXITED) {
         signal_group(pid, SIGTERM);
