@@ -34,7 +34,7 @@
 #define EXIT_DRAIN_MS     250L
 #define KILL_GRACE_MS     1000L
 
-const char *BASH_DESC =
+static const char BASH_DESC[] =
     "Run a shell command and return its combined stdout and stderr plus the exit code. "
     "Each call starts a fresh shell in the current directory: cd and variables do not "
     "persist, so chain with && when needed. stdin is /dev/null, so interactive commands "
@@ -42,7 +42,7 @@ const char *BASH_DESC =
     "output keeps the beginning and end. Redirect output of background jobs to a file. "
     "This may be an old Mac OS X with BSD tools: avoid GNU-only flags.";
 
-const char *BASH_SCHEMA =
+static const char BASH_SCHEMA[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"command\":{\"type\":\"string\",\"description\":\"The command to run\"},"
     "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"}"
@@ -264,7 +264,7 @@ static int wait_exit(pid_t pid, int *status, long ms) {
 #define END_TIMEOUT     1
 #define END_INTERRUPTED 2
 
-void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
+static void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     const char *command;
     long timeout_s;
     int fds[2];
@@ -489,3 +489,7 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
         out->is_error = was_error;
     }
 }
+
+const tool_t TOOL_BASH = {
+    "bash", BASH_DESC, BASH_SCHEMA, 0, tool_bash
+};

@@ -147,14 +147,14 @@ static void report(agent_t *ag, int rc)
     }
 }
 
-int repl_run_interactive(config_t *config, tool_registry_t *registry)
+int repl_run_interactive(config_t *config)
 {
     agent_t ag;
     strbuf_t line;
     int r;
     int ctrl_c = 0;
 
-    if (agent_init(&ag, config, registry) != 0) {
+    if (agent_init(&ag, config) != 0) {
         fprintf(stderr, "Error: out of memory\n");
         return 1;
     }
@@ -211,7 +211,7 @@ int repl_run_interactive(config_t *config, tool_registry_t *registry)
     return 0;
 }
 
-int repl_run_once(config_t *config, tool_registry_t *registry, const char *prompt)
+int repl_run_once(config_t *config, const char *prompt)
 {
     agent_t ag;
     int rc;
@@ -219,7 +219,7 @@ int repl_run_once(config_t *config, tool_registry_t *registry, const char *promp
     if (apikey_resolve(config, 1) != 0) {
         return 1;
     }
-    if (agent_init(&ag, config, registry) != 0) {
+    if (agent_init(&ag, config) != 0) {
         fprintf(stderr, "Error: out of memory\n");
         return 1;
     }

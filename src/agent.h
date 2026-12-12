@@ -44,7 +44,6 @@ typedef struct {
 
 typedef struct {
     config_t *config;
-    tool_registry_t *registry;
     approval_t approval;
     transcript_t transcript;
     char *req_prefix;       /* {"model":..,"system":..,"tools":[..],"messages":[ */
@@ -59,7 +58,7 @@ typedef struct {
     char error[512];
 } agent_t;
 
-int agent_init(agent_t *ag, config_t *config, tool_registry_t *registry);
+int agent_init(agent_t *ag, config_t *config);
 
 /* Send one user message and work until the model is done. */
 int agent_run(agent_t *ag, const char *user_text);

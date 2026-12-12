@@ -9,16 +9,9 @@
 
 #include "registry.h"
 
-extern const char *READ_FILE_DESC;
-extern const char *READ_FILE_SCHEMA;
-extern const char *WRITE_FILE_DESC;
-extern const char *WRITE_FILE_SCHEMA;
-extern const char *EDIT_FILE_DESC;
-extern const char *EDIT_FILE_SCHEMA;
-
-void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *out);
-void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *out);
-void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *out);
+extern const tool_t TOOL_READ_FILE;
+extern const tool_t TOOL_WRITE_FILE;
+extern const tool_t TOOL_EDIT_FILE;
 
 /* Forget all read/write bookkeeping (new conversation). */
 void files_reset_state(void);

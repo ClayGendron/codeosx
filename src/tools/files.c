@@ -36,35 +36,35 @@
 /* Descriptions and schemas                                            */
 /* ------------------------------------------------------------------ */
 
-const char *READ_FILE_DESC =
+static const char READ_FILE_DESC[] =
     "Read a text file, returned with line numbers (cat -n style). "
     "For a directory, lists its entries (directories end with '/'). "
     "Reads up to 2000 lines starting at 'offset' (1-based). "
     "Read a file before editing or overwriting it.";
 
-const char *READ_FILE_SCHEMA =
+static const char READ_FILE_SCHEMA[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"filePath\":{\"type\":\"string\",\"description\":\"Path to the file or directory\"},"
     "\"offset\":{\"type\":\"integer\",\"description\":\"First line to read (1-based, default 1)\"},"
     "\"limit\":{\"type\":\"integer\",\"description\":\"Maximum lines to read (default 2000)\"}"
     "},\"required\":[\"filePath\"]}";
 
-const char *WRITE_FILE_DESC =
+static const char WRITE_FILE_DESC[] =
     "Create a file or replace its entire contents. The parent directory must exist. "
     "An existing file must be read first. Prefer edit_file for changes to existing files.";
 
-const char *WRITE_FILE_SCHEMA =
+static const char WRITE_FILE_SCHEMA[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"filePath\":{\"type\":\"string\",\"description\":\"Path to the file\"},"
     "\"content\":{\"type\":\"string\",\"description\":\"Complete new file contents\"}"
     "},\"required\":[\"filePath\",\"content\"]}";
 
-const char *EDIT_FILE_DESC =
+static const char EDIT_FILE_DESC[] =
     "Replace exact text in a file. oldString must match the file exactly, including "
     "whitespace, and must be unique unless replaceAll is true. Include enough "
     "surrounding lines to make it unique. The file must be read first.";
 
-const char *EDIT_FILE_SCHEMA =
+static const char EDIT_FILE_SCHEMA[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"filePath\":{\"type\":\"string\",\"description\":\"Path to the file\"},"
     "\"oldString\":{\"type\":\"string\",\"description\":\"Exact text to replace\"},"
@@ -494,7 +494,7 @@ static void append_lineno(strbuf_t *sb, long line)
 
 #define READ_CHUNK 65536
 
-void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *out)
+static void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *out)
 {
     const char *arg;
     char *path;
@@ -705,7 +705,7 @@ void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *o
 /* write_file                                                          */
 /* ------------------------------------------------------------------ */
 
-void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *out)
+static void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *out)
 {
     const char *arg;
     const char *content;
@@ -778,7 +778,7 @@ static const char *find_bytes(const char *hay, size_t hlen,
     return NULL;
 }
 
-void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *out)
+static void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *out)
 {
     const char *arg;
     const char *old_s;
@@ -908,3 +908,13 @@ void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *o
     tool_ok(out, util_strdup(msg), summary);
     free(path);
 }
+
+const tool_t TOOL_READ_FILE = {
+    "read_file", READ_FILE_DESC, READ_FILE_SCHEMA, TOOL_READ_ONLY, tool_read_file
+};
+const tool_t TOOL_WRITE_FILE = {
+    "write_file", WRITE_FILE_DESC, WRITE_FILE_SCHEMA, 0, tool_write_file
+};
+const tool_t TOOL_EDIT_FILE = {
+    "edit_file", EDIT_FILE_DESC, EDIT_FILE_SCHEMA, 0, tool_edit_file
+};

@@ -6,50 +6,35 @@
 
 #include "registry.h"
 #include "../util.h"
+#include "files.h"
+#include "shell.h"
+#include "ask_user.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-void registry_init(tool_registry_t *reg)
-{
-    memset(reg, 0, sizeof(*reg));
-}
+static const tool_t *const TOOLS[] = {
+    &TOOL_READ_FILE, &TOOL_WRITE_FILE, &TOOL_EDIT_FILE, &TOOL_BASH, &TOOL_ASK_USER
+};
+#define NTOOLS ((int)(sizeof(TOOLS) / sizeof(TOOLS[0])))
 
-int registry_register(tool_registry_t *reg, const char *name,
-                      const char *description, const char *schema,
-                      int flags, tool_handler_fn handler)
-{
-    tool_t *t;
-
-    if (reg->count >= (int)(sizeof(reg->tools) / sizeof(reg->tools[0]))) {
-        return -1;
-    }
-    t = &reg->tools[reg->count++];
-    t->name = name;
-    t->description = description;
-    t->schema = schema;
-    t->flags = flags;
-    t->handler = handler;
-    return 0;
-}
-
-const tool_t *registry_find(const tool_registry_t *reg, const char *name)
+const tool_t *registry_find(const char *name)
 {
     int i;
 
     if (name == NULL) {
         return NULL;
     }
-    for (i = 0; i < reg->count; i++) {
-        if (strcmp(reg->tools[i].name, name) == 0) {
-            return &reg->tools[i];
+    for (i = 0; i < NTOOLS; i++) {
+        if (strcmp(TOOLS[i]->name, name) == 0) {
+            return TOOLS[i];
         }
     }
     return NULL;
 }
 
-cJSON *registry_tools_json(const tool_registry_t *reg)
+cJSON *registry_tools_json(void)
 {
     cJSON *arr;
     cJSON *obj;
@@ -60,33 +45,32 @@ cJSON *registry_tools_json(const tool_registry_t *reg)
     if (arr == NULL) {
         return NULL;
     }
-    for (i = 0; i < reg->count; i++) {
-        schema = cJSON_Parse(reg->tools[i].schema);
+    for (i = 0; i < NTOOLS; i++) {
+        schema = cJSON_Parse(TOOLS[i]->schema);
         if (schema == NULL) {
             /* A broken built-in schema is a programming error; fail loudly. */
             fprintf(stderr, "internal error: bad schema for tool %s\n",
-                    reg->tools[i].name);
+                    TOOLS[i]->name);
             cJSON_Delete(arr);
             return NULL;
         }
         obj = cJSON_CreateObject();
-        cJSON_AddStringToObject(obj, "name", reg->tools[i].name);
-        cJSON_AddStringToObject(obj, "description", reg->tools[i].description);
+        cJSON_AddStringToObject(obj, "name", TOOLS[i]->name);
+        cJSON_AddStringToObject(obj, "description", TOOLS[i]->description);
         cJSON_AddItemToObject(obj, "input_schema", schema);
         cJSON_AddItemToArray(arr, obj);
     }
     return arr;
 }
 
-void registry_execute(const tool_registry_t *reg, const char *name,
-                      const cJSON *input, const config_t *config,
+void registry_execute(const char *name, const cJSON *input, const config_t *config,
                       tool_result_t *out)
 {
     const tool_t *t;
     char msg[160];
 
     tool_result_init(out);
-    t = registry_find(reg, name);
+    t = registry_find(name);
     if (t == NULL) {
         snprintf(msg, sizeof(msg), "Unknown tool: %.100s", name ? name : "(null)");
         tool_error(out, msg);

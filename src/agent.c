@@ -268,7 +268,7 @@ static int build_frame(agent_t *ag)
     static const char STREAM[] = ",\"stream\":true";
     char compact[160];
 
-    tools = registry_tools_json(ag->registry);
+    tools = registry_tools_json();
     o = cJSON_CreateObject();
     if (tools == NULL || o == NULL) {
         cJSON_Delete(tools);
@@ -496,7 +496,7 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
         }
 
         tool_display_before(name, input);
-        tool = registry_find(ag->registry, name);
+        tool = registry_find(name);
         if (tool != NULL &&
             approval_check(&ag->approval, tool, input, &why) != APPROVE_YES) {
             *stop = 1;
@@ -508,7 +508,7 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
         if (tool == NULL || !(tool->flags & TOOL_INTERACTIVE)) {
             spinner_start("Running");
         }
-        registry_execute(ag->registry, name, input, ag->config, &res);
+        registry_execute(name, input, ag->config, &res);
         spinner_stop();
         *ran = 1;
         tool_display_after(&res, (util_now_ms() - t0) / 1000.0);
@@ -566,11 +566,10 @@ static void print_text_blocks(const cJSON *content)
 /* Public                                                              */
 /* ------------------------------------------------------------------ */
 
-int agent_init(agent_t *ag, config_t *config, tool_registry_t *registry)
+int agent_init(agent_t *ag, config_t *config)
 {
     memset(ag, 0, sizeof(*ag));
     ag->config = config;
-    ag->registry = registry;
     approval_init(&ag->approval, config->auto_approve);
     ag->system_prompt = build_system_prompt();
     if (ag->system_prompt == NULL || build_frame(ag) != 0) {

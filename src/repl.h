@@ -8,12 +8,11 @@
 #define REPL_H
 
 #include "config.h"
-#include "tools/registry.h"
 
 /* Interactive session. Returns the process exit code. */
-int repl_run_interactive(config_t *config, tool_registry_t *registry);
+int repl_run_interactive(config_t *config);
 
 /* One prompt, then exit (-p). Returns the process exit code. */
-int repl_run_once(config_t *config, tool_registry_t *registry, const char *prompt);
+int repl_run_once(config_t *config, const char *prompt);
 
 #endif /* REPL_H */
