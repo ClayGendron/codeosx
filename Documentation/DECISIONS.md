@@ -20,6 +20,39 @@
 
 ---
 
+## 2026-12-12: Scope and direction for 0.1
+
+**Decision**: Five tools (`read_file`, `write_file`, `edit_file`, `bash`, `ask_user`); keep the
+logo animation and syntax highlighting; claim Mac OS X 10.0 via build-from-source, with official
+binaries for modern Macs only (universal arm64 + x86_64); stay on BearSSL TLS 1.2; drop SQLite
+without rewriting git history; no session persistence.
+**Rationale**: Smallest tool surface that still covers reading, writing, editing, searching (via
+bash) and asking. Persistence and extra tools cost size and complexity without changing what
+the agent can do.
+**Trade-offs**: No resume after exit. Search relies on the BSD/GNU tools present on the machine.
+**Status**: Active
+
+## 2026-12-12: Reliability architecture
+
+**Decision**: Append-only verbatim transcript (cJSON), transactional turns, allowlist approval,
+atomic writes with read-before-write staleness checks, one select()-based wait primitive with
+idle deadlines and Ctrl-C everywhere, strict HTTP parsing, offline mock-API tests.
+**Rationale**: Every P0 bug found in review (dropped thinking blocks, corrupted history on
+errors, alarm() killing the process, partial TLS reads corrupting chunked bodies, glob shell
+injection, truncated approval prompts) traced back to the absence of one of these.
+**Status**: Active
+
+## 2026-12-12: Measure before optimising
+
+**Decision**: Performance work starts with measurement spikes (bytes moved, allocations,
+syscalls, latency, RSS, startup) per subsystem; only measured wins are applied.
+**Status**: Active
+
+---
+
+_Entries below are historical. Decisions about SQLite, session persistence, the 11-tool set and
+the UI widget framework are superseded by the entries above._
+
 ## 2026-01-15: Project Initialization
 
 **Decision**: Use phased implementation approach with 5 main phases over 12-14 weeks

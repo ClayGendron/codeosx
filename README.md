@@ -1,298 +1,151 @@
-# CodeOSX - Claude CLI for every Mac on OS X
+# CodeOSX
 
 ```
    ______          __     ____  ______  __
   / ____/___  ____/ /__  / __ \/ ___/ |/ /
- / /   / __ \/ __  / _ \/ / / /\__ \|   / 
-/ /___/ /_/ / /_/ /  __/ /_/ /___/ /   |  
-\____/\____/\__,_/\___/\____//____/_/|_|  
-                                          
+ / /   / __ \/ __  / _ \/ / / /\__ \|   /
+/ /___/ /_/ / /_/ /  __/ /_/ /___/ /   |
+\____/\____/\__,_/\___/\____//____/_/|_|
 ```
 
-## Overview
+A minimal agentic coding CLI for Claude, written in C89 so it builds on every Mac from
+Mac OS X 10.0 (2001) to today. One self-contained binary, about 210 KB, with no runtime
+dependencies: TLS is built in (BearSSL) and so are the trust anchors.
 
-CodeOSX is a complete Claude CLI implementation written in GNU C89, designed to run on Mac OS X 10.0 (Cheetah, 2001) through modern macOS.
+You type a request. Claude reads files, runs commands and edits code in the current directory,
+asking before anything changes.
 
-## Features
+## Quick start
 
-- **GNU C89 Implementation** - Compiles with GCC 2.95+ for maximum compatibility
-- **ReAct Agent System** - Autonomous reasoning and tool execution loop
-- **10 Built-in Tools** - File ops, shell commands, search, todos, interactive user questions
-- **Rich Terminal UI** - Interactive question prompts with arrow navigation and checkboxes
-- **Session Persistence** - SQLite-based conversation history
-- **TLS 1.2 Support** - Powered by BearSSL for secure API communication
-- **Debug Mode** - Optional detailed logging to stderr for troubleshooting
-- **Zero Dependencies** - Single self-contained binary (1.2MB)
-- **Cross-Platform** - PowerPC, Intel i386, x86_64, ARM64 (Apple Silicon)
-
-## Quick Start
-
-### Building CodeOSX
-
-```bash
-# Prerequisites
-# - GCC or Clang
-# - Make
-# - Download BearSSL 0.6 and SQLite 3.46.1 (see below)
-
-# 1. Download dependencies
-cd src
-wget https://bearssl.org/bearssl-0.6.tar.gz
-tar xzf bearssl-0.6.tar.gz
-mv bearssl-0.6 bearssl
-
-wget https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
-unzip sqlite-amalgamation-3460100.zip
-mkdir -p sqlite
-mv sqlite-amalgamation-3460100/sqlite3.* sqlite/
-cd ..
-
-# 2. Build
-make clean && make
-
-# 3. Run
-export ANTHROPIC_API_KEY="sk-ant-your-key-here"
-./build/codeosx
+```sh
+make
+export ANTHROPIC_API_KEY=sk-ant-...
+./build/codeosx                     # interactive
+./build/codeosx -p "explain main.c" # one prompt, then exit
 ```
 
-### Running
+`make` needs only a C compiler and make. Everything else, BearSSL included, is in the tree.
 
-```bash
-# Set your API key
-export ANTHROPIC_API_KEY="sk-ant-..."
+## Tools
 
-# Run CodeOSX
-./build/codeosx
+| Tool | What it does | Asks first? |
+|---|---|---|
+| `read_file` | Read a file with line numbers, or list a directory | no |
+| `write_file` | Create or replace a file (atomic write) | yes |
+| `edit_file` | Replace an exact, unique string in a file | yes |
+| `bash` | Run a shell command (timeout, output capped, Ctrl-C kills it) | yes |
+| `ask_user` | Ask you multiple-choice questions (arrow-key UI) | no |
 
-# Show version
-./build/codeosx --version
+Approval prompts show the complete command, the new file content, or the old and new text of an
+edit. Answer `y`, `n`, or `a` (always allow this tool for the rest of the session). `--yes` or
+`/auto on` skips the prompts. When there is no terminal to ask (for example `-p` in a script),
+tools that change things are refused unless `--yes` is given.
 
-# Show help
-./build/codeosx --help
+Safety rules the tools enforce:
+- A file must be read before it is edited or overwritten, and an edit is refused if the file
+  changed on disk since it was read.
+- Writes go to a temporary file that is renamed into place, so a crash never leaves a half-written
+  file.
+- `bash` runs with stdin from `/dev/null`, in its own process group, and is killed (with its
+  children) on timeout or Ctrl-C. Output keeps the first and last 40 KB.
 
-# Run with debug output
-./build/codeosx --debug 2> debug.txt
+## Usage
+
+```
+codeosx [options]
+  -p, --print PROMPT  Run one prompt and exit (exit code 0 on success)
+  -y, --yes           Run tools without asking
+      --debug         Request sizes and token usage on stderr
+  -v, --version
+  -h, --help
 ```
 
-## Command-Line Options
+In the interactive prompt:
 
-| Option | Description |
-|--------|-------------|
-| `--version` | Show version information |
-| `--help` | Show help message |
-| `--debug` | Enable debug output to stderr |
+| Command | |
+|---|---|
+| `/help` | Commands |
+| `/clear` | Start a new conversation |
+| `/auto on`, `/auto off` | Toggle approval prompts |
+| `/usage` | Tokens used in this session |
+| `/quit` | Exit (or Ctrl-D) |
 
-## Interactive Commands
+End a line with `\` to continue a message on the next line. Ctrl-C interrupts the model or a
+running command; at the prompt, press it twice to exit.
 
-| Command | Description |
-|---------|-------------|
-| `/help` | Show available commands |
-| `/quit` | Exit the program |
-| `/exit` | Exit the program |
-| Any text | Send message to Claude agent |
-
-## Available Tools
-
-The agent has access to 10 tools:
-
-### File Operations
-- `read_file` - Read contents of a file
-- `write_file` - Write contents to a file
-- `edit_file` - Edit file by replacing text
-- `list_directory` - List files in a directory
-
-### Shell Execution
-- `bash` - Execute bash commands with timeout
-
-### Search
-- `grep` - Search for patterns in files (regex)
-- `find_files` - Find files matching a pattern (glob)
-
-### Task Management
-- `todos_read` - Read todo list from ~/.codeosx/todos.json
-- `todos_write` - Write todo list
-
-### User Interaction
-- `ask_user` - Interactive question prompts with:
-  - Single-select and multi-select questions
-  - Arrow key navigation (↑↓) and checkbox toggling
-  - Custom text input option
-  - Confirmation page before submission
-  - Clean inline UI that doesn't take over the screen
+Conversations are kept in memory only. Nothing about a session is written to disk, and it is
+gone when the program exits.
 
 ## Configuration
 
-Environment variables:
+All configuration is through environment variables.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `ANTHROPIC_API_KEY` | Your API key | Required |
-| `CODEOSX_API_HOST` | API hostname | api.anthropic.com |
-| `CODEOSX_API_PORT` | API port | 443 |
-| `CODEOSX_USE_HTTPS` | Use HTTPS | 1 (true) |
-| `CODEOSX_MODEL` | Claude model | claude-sonnet-4-5-20250929 |
-| `CODEOSX_MAX_TOKENS` | Max response tokens | 4096 |
-| `CODEOSX_MAX_ITERATIONS` | Agent max iterations | 25 |
-| `CODEOSX_SESSION_DB_PATH` | Session database path | ~/.codeosx/sessions.db |
+| Variable | Default | |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | (required) | |
+| `CODEOSX_MODEL` | `claude-opus-5-5` | |
+| `CODEOSX_MAX_TOKENS` | 16000 | Output tokens per response |
+| `CODEOSX_MAX_ITERATIONS` | 50 | Tool rounds per message before stopping |
+| `CODEOSX_MAX_RETRIES` | 4 | Retries for overload, rate limit and network errors |
+| `CODEOSX_TIMEOUT` | 600 | Seconds of server silence before giving up |
+| `CODEOSX_BASH_TIMEOUT` | 120 | Default seconds per command (the model can ask for up to 600) |
+| `CODEOSX_FALLBACKS` | 1 | Server-side model fallback when the model is overloaded; `0` disables |
+| `CODEOSX_CA_FILE` | | Extra PEM trust anchors (falls back to `SSL_CERT_FILE`); needed behind a TLS-intercepting proxy |
+| `NO_COLOR` | | Any value turns off colour |
 
-## Architecture
+**Server-side fallback is on by default.** For supported models, the API may answer with another
+model when the requested one is overloaded; CodeOSX prints `[answered by …]` when that happens.
+Set `CODEOSX_FALLBACKS=0` to always get the requested model, or an error.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        CodeOSX CLI                          │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  main.c ──→ CLI (REPL) ──→ Agent (ReAct Loop)               │
-│                               │                             │
-│                               ├──→ Tool Registry            │
-│                               │     ├─ File Tools           │
-│                               │     ├─ Shell Tool           │
-│                               │     ├─ Search Tools         │
-│                               │     ├─ Todo Tools           │
-│                               │     └─ Ask User Tool        │
-│                               │                             │
-│                               ├──→ HTTP Client (BearSSL TLS)│
-│                               │                             │
-│                               └──→ Session Manager (SQLite) │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+## Building
+
+```sh
+make              # optimised for size, stripped: build/codeosx
+make test         # offline tests: mock API, no key or network needed (Python 3)
+make DEBUG=1      # -O0 -g
+make SANITIZE=1   # AddressSanitizer + UBSan
+make release      # macOS universal binary: arm64 (11.0+) and x86_64 (10.13+)
+make OLD=1        # old toolchains (GCC 2.95/3.x, Mac OS X 10.0-10.3)
+make dist         # source tarball
 ```
 
-## Project Structure
+### Which Mac?
+
+| Mac | How |
+|---|---|
+| Apple Silicon and Intel, macOS 10.13 or later | `make release` (universal binary), or `make` |
+| Older Intel and PowerPC Macs | Build from source on the machine: `make`, or `make OLD=1` for GCC 2.95/3.x |
+
+The source avoids every API newer than Mac OS X 10.0 (see `src/compat.h`). On a machine with a
+dead clock battery the date is wrong and certificate checks fail; CodeOSX detects this and tells
+you to set the clock.
+
+A downloaded binary on modern macOS may be quarantined by Gatekeeper:
+`xattr -d com.apple.quarantine codeosx`.
+
+## How it works
 
 ```
-codeosx/
-├── src/
-│   ├── main.c              # Entry point
-│   ├── cli.c/h             # REPL interface
-│   ├── agent.c/h           # ReAct agent loop
-│   ├── config.c/h          # Configuration
-│   ├── http_client.c/h     # TLS HTTP client (BearSSL)
-│   ├── session.c/h         # Session persistence (SQLite)
-│   ├── terminal.c/h        # Terminal control (raw mode, arrow keys)
-│   ├── util.c/h            # Utilities
-│   ├── cJSON.c/h           # JSON parser (bundled)
-│   ├── bearssl/            # BearSSL 0.6 (TLS library)
-│   ├── sqlite/             # SQLite 3.46.1 (database)
-│   └── tools/
-│       ├── registry.c/h    # Tool registry
-│       ├── schemas.h       # Tool JSON schemas
-│       ├── filesystem.c/h  # File operations
-│       ├── shell.c/h       # Bash execution
-│       ├── search.c/h      # Grep and find
-│       ├── todos.c/h       # Todo management
-│       ├── ask_user.c/h    # User interaction (tool handler)
-│       └── ask_user_ui.c/h # Rich terminal UI (questions, navigation)
-├── build/                  # Build output
-├── tests/                  # Test programs
-├── Documentation/          # Design docs
-└── Makefile               # Build system
+main.c          flags, setup
+cli.c           prompt, spinner, Markdown + syntax highlighting (syntax.c), logo (ui/)
+agent.c         conversation loop: request -> text / tool calls -> results -> repeat
+api.c           Messages API: headers, retries with backoff, error messages
+http.c          HTTP/1.1 POST: chunked and Content-Length bodies, strict parsing
+net.c           sockets with idle timeouts and Ctrl-C, BearSSL TLS 1.2
+certs.c         embedded trust anchors (certs_data.h, from scripts/gen_certs.py)
+tools/          read/write/edit (files.c), bash (shell.c), ask_user
+tool_approval.c approval prompts; tool_display.c tool call lines
 ```
 
-## Technical Details
+The conversation is stored exactly as the API returned it (including thinking blocks) and sent
+back unchanged. Requests use prompt caching. A turn that fails before any tool ran is rolled back,
+so retrying is always safe. Stop reasons `max_tokens`, `pause_turn` and `refusal` are handled.
+Tool output is cleaned to valid UTF-8 before it is sent.
 
-- **Language**: C89/ANSI C (GNU C89 for BearSSL inline keyword support)
-- **Compiler**: GCC 2.95+ or Clang
-- **TLS Library**: BearSSL 0.6 (504KB)
-- **Database**: SQLite 3.46.1 amalgamation (1.4MB)
-- **JSON Parser**: cJSON (79KB, bundled)
-- **Binary Size**: ~1.2MB (statically linked)
-- **Lines of Code**: ~2,600 (excluding dependencies)
+## Status
 
-## Platform Support
-
-### Tested
-- macOS 14+ (Apple Silicon ARM64)
-- macOS 14+ (Intel x86_64)
-
-### Planned Testing
-- Mac OS X 10.7 Lion (Intel x86_64, GCC 4.2)
-- Mac OS X 10.4 Tiger (PowerPC G4/G5, GCC 4.0)
-- Mac OS X 10.3 Panther (PowerPC G3/G4, GCC 3.3)
-- Mac OS X 10.0 Cheetah (PowerPC G3, GCC 2.95)
-
-## Implementation Progress
-
-- ✅ Phase 0: Foundation & Dependencies (100%)
-- ✅ Phase 1: Core Infrastructure (100%)
-- ✅ Phase 2: Tool System (100%)
-- ✅ Phase 3: Agent System (100%)
-- ✅ Phase 4: Session Management (100%)
-- 🚧 Phase 5: Polish & Testing (In Progress)
-
-See [PROGRESS.md](Documentation/PROGRESS.md) for detailed status.
-
-## Development
-
-```bash
-# Clean build
-make clean && make
-
-# Run tests
-make test
-
-# Remove all generated files
-make distclean
-```
-
-### Debugging
-
-When troubleshooting issues, use the `--debug` flag to capture detailed output:
-
-```bash
-# Capture debug output to file
-./build/codeosx --debug 2> debug.txt
-
-# Debug output includes:
-# - Tool execution ([Tool] Using...)
-# - Tool results ([Result]...)
-# - UI rendering details (when using ask_user)
-# - Cursor positioning and line counts
-```
-
-Debug messages go to stderr while the UI appears on stdout, ensuring they don't interfere with the user interface.
-
-## Documentation
-
-- [ARCHITECTURE.md](Documentation/CODEOSX_ARCHITECTURE.md) - System design
-- [IMPLEMENTATION_PLAN.md](Documentation/CODEOSX_IMPLEMENTATION_PLAN.md) - Development roadmap
-- [DECISIONS.md](Documentation/DECISIONS.md) - Design decisions
-- [PROGRESS.md](Documentation/PROGRESS.md) - Implementation progress
-- [CONTRIBUTING.md](CONTRIBUTING.md) - Development workflow guide
-- [CHANGELOG.md](CHANGELOG.md) - Version history
-
-## Requirements
-
-### Build Time
-- C compiler (GCC 2.95+ or Clang)
-- Make
-- BearSSL 0.6 source
-- SQLite 3.46.1 amalgamation source
-
-### Runtime
-- Mac OS X 10.0+ (or modern macOS)
-- Anthropic API key
-- Internet connection
-
-## Known Limitations
-
-- Empty trust anchors array (TLS certificate verification not fully implemented)
-- Session persistence saves user messages only (agent responses TBD)
-- Binary size is 1.2MB due to static SQLite linking (trade-off for portability)
+Alpha (0.1.0-dev). See [ROADMAP.md](ROADMAP.md) for what is done and what is next.
 
 ## License
 
-MIT License
-
-## Credits
-
-- Built with [BearSSL](https://bearssl.org/) by Thomas Pornin
-- Database powered by [SQLite](https://sqlite.org/)
-- JSON parsing by [cJSON](https://github.com/DaveGamble/cJSON)
-- Powered by [Anthropic Claude](https://www.anthropic.com/)
-
----
-
-**Status**: Alpha
-
-**Last Updated**: 2026-01-16
+MIT. Includes [BearSSL](https://bearssl.org/) (MIT) and [cJSON](https://github.com/DaveGamble/cJSON) (MIT).

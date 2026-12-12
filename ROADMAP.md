@@ -1,7 +1,28 @@
 # CodeOSX Roadmap: the most minimal agentic CLI for every Mac
 
-_Written 2026-11-25 from a full review of `main` at `e7259c9`. Sizes below were measured on
-x86_64 Linux with GCC 13; Mach-O numbers will differ slightly, but the proportions hold._
+## Progress (2026-12-12)
+
+| Milestone | State |
+|---|---|
+| M0 Truth and hygiene | **Done.** Dead code, SQLite, `src.old/`, unused UI widgets and stale docs deleted (history kept, per decision 5). BearSSL trimmed to `src/` + `inc/`. README rewritten. CI added. |
+| M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, allowlist approval with full previews, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, CA bundle support, clock check. |
+| M2 Testable offline | **Mostly done.** `tests/e2e.py`: scripted mock API (chunk splits, truncation, 529 retry, max_tokens, pause_turn, refusal, idle timeout) plus pty tests for approval; 27 tests, also run under ASan/UBSan. Fuzz targets still to do. |
+| M3 Get small | **In progress.** 5 tools, minimal BearSSL profile, `-Os` + section GC: 210 KB stripped (from 305 KB). Performance/size spikes running (see "Performance phase"). |
+| M4 Modern API client | Retries, caching, fallback, `-p` done. SSE streaming being prototyped. No `--resume`: sessions are deliberately not persisted. |
+| M5 / M6 | Not started. |
+
+### Performance phase
+
+After M1 the goal is every knob that lowers latency, memory and size. Each area gets a
+measurement spike first (bytes moved, allocations, syscalls, time to first byte, RSS, startup),
+then only the changes the numbers justify: request JSON path, network/TLS (keep-alive, session
+resumption, buffer sizes), binary/startup/memory, tool execution, and SSE streaming.
+
+---
+
+_The rest of this document was written 2026-11-25 from a full review of `main` at `e7259c9`.
+Sizes below were measured on x86_64 Linux with GCC 13; Mach-O numbers will differ slightly,
+but the proportions hold._
 
 ---
 
@@ -308,12 +329,11 @@ Each milestone is shippable on its own and ends with green CI.
 - Turn the current `test-unit` into an opt-in `make test-live` that runs only when a key is set.
 
 ### M3: Get small (≈2–3 days)
-- **Tool set:** `bash` + `str_replace_based_edit_tool` (both Anthropic-defined), with `ask_user`
-  as an optional third tool. Drop `grep`, `find_files`, `glob`, `list_directory`, `read_file`,
-  `write_file`, and `todos_*` (the editor covers view and create).
+- **Tool set (decided):** `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`. Drop
+  `grep`, `find_files`, `glob`, `list_directory` and `todos_*` (bash covers search).
 - Plain-text tool results. Compact (`PrintUnformatted`) request JSON, built once.
-- Delete the unused `src/ui/` widgets and the logo animation. Put syntax highlighting behind
-  `make FEATURES=highlight` (off by default).
+- Delete the unused `src/ui/` widgets. Keep the logo animation and syntax highlighting
+  (decided).
 - Use the BearSSL minimal profile and compile only the BearSSL files it needs (no `make` inside
   BearSSL, no `T0Comp.exe` or tools).
 - Flags: `-Os`, `-ffunction-sections -fdata-sections` plus `-Wl,-dead_strip` (Apple ld) or
@@ -333,8 +353,8 @@ Each milestone is shippable on its own and ends with green CI.
 - **Defaults:** `anthropic-version: 2026-10-21`. The default model is `claude-opus-5-5`, set with
   `CODEOSX_MODEL` (`claude-sonnet-5-5` and `claude-haiku-5-5` are cheaper alternatives).
   Streaming uses `max_tokens` 64000. Show token usage and estimated cost on `/cost`.
-- `-p "prompt"` one-shot mode (non-interactive, exit code reflects success) and `--resume`
-  from JSONL.
+- `-p "prompt"` one-shot mode (non-interactive, exit code reflects success). No `--resume`:
+  the conversation lives in memory and is gone when the program exits (decided).
 
 ### M5: Every Mac (≈1 week, mostly toolchains and hardware)
 - `compat.h` and a `make CC=… ARCH=…` matrix; see §7.
@@ -370,8 +390,9 @@ that still targets it, then `lipo` the slices together.
 
 Rules that keep this matrix working:
 
-- **One Makefile with no GNU-only features** beyond what Apple's 2001 `make` had. No `$(shell)`
-  tricks, and no generated headers.
+- **One Makefile using only GNU make 3.79 features** (Apple's developer tools shipped GNU
+  make from 10.0 on): `ifdef`/`ifeq`, `$(shell)`, `$(wildcard)`. No generated headers at build
+  time (the trust-anchor header is generated once and committed).
 - **`compat.h`** is the only place that does feature detection:
   - `%zu` → cast to `unsigned long`, with `%lu`.
   - `socklen_t` typedef (it appeared in 10.2 or 10.3).
@@ -396,20 +417,19 @@ Rules that keep this matrix working:
 
 ---
 
-## 8. Decisions for the maintainer
+## 8. Decisions (answered 2026-12-12)
 
-1. **Tool set.** Should it be strictly `bash` + editor (recommended), or keep `ask_user` (the
-   arrow-key UI is genuinely nice) and/or `grep`/`glob` as approval-free read-only tools?
-2. **TUI.** Should it be line-oriented streaming only (recommended for size and old terminals),
-   or keep the logo animation, syntax highlighting, and alternate screen as compile-time
-   features?
-3. **Oldest supported OS for official binaries.** Should official binaries target 10.4 Tiger and
-   up, with 10.0–10.3 as "build from source on the machine" (recommended), or claim 10.0
-   officially?
-4. **TLS.** Should it stay on BearSSL TLS 1.2 (smallest, proven, needs only TLS 1.2 on the
-   server side), or plan for a TLS 1.3-capable library as a hedge?
-5. **History rewrite.** Should the history be rewritten to drop the SQLite blob before
-   publicizing (a smaller clone, but it breaks existing clones and forks)?
+1. **Tool set:** `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`.
+2. **TUI:** keep the logo animation and syntax highlighting. They stay, and are skipped
+   automatically when output is not a terminal.
+3. **Oldest OS:** claim Mac OS X 10.0. The code is written so it compiles on the machine itself
+   (`make OLD=1` with the native cc); official release binaries target modern Macs only
+   (universal arm64 macOS 11+ and x86_64 10.13+, `make release`).
+4. **TLS:** stay on BearSSL (TLS 1.2).
+5. **SQLite:** dropped from the tree; git history is **not** rewritten.
+6. **Sessions:** no persistence. Nothing is written to disk about the conversation.
+7. **Performance:** after the hardening work, measure everything (spikes) and take every knob
+   that improves latency, memory and size.
 
 ---
 
