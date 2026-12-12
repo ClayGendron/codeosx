@@ -60,6 +60,12 @@ int net_write_all(net_conn_t *c, const void *data, size_t len);
 int net_write(net_conn_t *c, const void *data, size_t len);
 int net_flush(net_conn_t *c);
 
+/* 1 if an idle connection looks able to carry another request. */
+int net_reusable(net_conn_t *c);
+
+/* 1 if this connection's TLS handshake resumed a cached session. */
+int net_resumed(net_conn_t *c);
+
 /* Read up to len bytes. Returns > 0 bytes, 0 at clean EOF, or a NET_* code. */
 int net_read(net_conn_t *c, void *buf, size_t len);
 

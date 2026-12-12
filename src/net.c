@@ -22,6 +22,7 @@
 #include <sys/time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 
 #ifndef BUILD_EPOCH
 #define BUILD_EPOCH 1764000000L     /* 2025-11-24; Makefile passes the real value */
@@ -37,8 +38,26 @@ struct net_conn {
     br_ssl_client_context sc;
     br_x509_minimal_context xc;
     br_sslio_context ioc;
+    int resumed;                     /* last handshake resumed a session */
+#ifdef NET_TLS_MONO
+    /* Half-duplex: 16.3 KB instead of 32.4 KB. HTTP/1.1 is request then
+     * response, so nothing is lost except reading an early error response
+     * while the request body is still being sent. */
+    unsigned char iobuf[BR_SSL_BUFSIZE_MONO];
+#else
     unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
+#endif
 };
+
+/*
+ * One cached TLS session (we talk to one API host). Reconnecting with it
+ * skips the ECDHE + certificate work and one network round trip, when
+ * the server supports session-ID resumption.
+ */
+static br_ssl_session_parameters g_sess;
+static char g_sess_host[256];
+static int g_sess_port = 0;
+static int g_sess_valid = 0;
 
 static void (*g_tick)(void) = NULL;
 
@@ -54,6 +73,8 @@ int net_init(const char *ca_file, char *err, size_t err_size)
 
 void net_cleanup(void)
 {
+    memset(&g_sess, 0, sizeof(g_sess));
+    g_sess_valid = 0;
     certs_cleanup();
 }
 
@@ -105,9 +126,8 @@ static int raw_read(net_conn_t *c, unsigned char *buf, size_t len)
     int w;
 
     for (;;) {
-        w = wait_fd(c->fd, 0, c->idle_ms);
-        if (w != 0) {
-            c->io_code = w;
+        if (util_interrupted()) {
+            c->io_code = NET_INTERRUPTED;
             return -1;
         }
         n = read(c->fd, buf, len);
@@ -118,7 +138,15 @@ static int raw_read(net_conn_t *c, unsigned char *buf, size_t len)
             c->io_code = 0;          /* EOF */
             return 0;
         }
-        if (errno == EINTR || errno == EAGAIN) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            w = wait_fd(c->fd, 0, c->idle_ms);
+            if (w != 0) {
+                c->io_code = w;
+                return -1;
+            }
+            continue;
+        }
+        if (errno == EINTR) {
             continue;
         }
         c->io_code = NET_ERR;
@@ -133,16 +161,23 @@ static int raw_write(net_conn_t *c, const unsigned char *buf, size_t len)
     int w;
 
     for (;;) {
-        w = wait_fd(c->fd, 1, c->idle_ms);
-        if (w != 0) {
-            c->io_code = w;
+        if (util_interrupted()) {
+            c->io_code = NET_INTERRUPTED;
             return -1;
         }
         n = write(c->fd, buf, len);
         if (n > 0) {
             return (int)n;
         }
-        if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            w = wait_fd(c->fd, 1, c->idle_ms);
+            if (w != 0) {
+                c->io_code = w;
+                return -1;
+            }
+            continue;
+        }
+        if (n < 0 && errno == EINTR) {
             continue;
         }
         c->io_code = NET_ERR;
@@ -252,6 +287,19 @@ static const uint16_t SUITES[] = {
     BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
 };
 
+/*
+ * Without AES hardware (PowerPC, Core 2) ChaCha20-Poly1305 is about 5x
+ * cheaper than constant-time AES-GCM, so offer it first.
+ */
+static const uint16_t SUITES_CHACHA_FIRST[] = {
+    BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+};
+
 static void tls_profile_init(net_conn_t *c)
 {
     const br_x509_trust_anchor *tas;
@@ -262,7 +310,12 @@ static void tls_profile_init(net_conn_t *c)
 
     br_ssl_client_zero(&c->sc);
     br_ssl_engine_set_versions(&c->sc.eng, BR_TLS12, BR_TLS12);
-    br_ssl_engine_set_suites(&c->sc.eng, SUITES, sizeof(SUITES) / sizeof(SUITES[0]));
+    if (br_aes_x86ni_ctr_get_vtable() == NULL && br_aes_pwr8_ctr_get_vtable() == NULL) {
+        br_ssl_engine_set_suites(&c->sc.eng, SUITES_CHACHA_FIRST,
+            sizeof(SUITES_CHACHA_FIRST) / sizeof(SUITES_CHACHA_FIRST[0]));
+    } else {
+        br_ssl_engine_set_suites(&c->sc.eng, SUITES, sizeof(SUITES) / sizeof(SUITES[0]));
+    }
 
     /* Certificate validation */
     br_x509_minimal_init(&c->xc, &br_sha256_vtable, tas, ntas);
@@ -300,6 +353,7 @@ static int connect_one(net_conn_t *c, const struct sockaddr_in *addr,
     int flags;
     int r;
     int soerr;
+    int one;
     socklen_t len;
 
     c->fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -307,6 +361,14 @@ static int connect_one(net_conn_t *c, const struct sockaddr_in *addr,
         snprintf(c->err, sizeof(c->err), "socket: %s", strerror(errno));
         return NET_ERR;
     }
+    /*
+     * BearSSL already hands us whole TLS records, so Nagle only delays
+     * things: the 2nd handshake flight (3 small records) and the request
+     * body wait for an ACK of the previous segment, which a delayed-ACK
+     * server holds ~40 ms (measured: +41-44 ms per stall, 2 per request).
+     */
+    one = 1;
+    setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, (void *)&one, sizeof(one));
     flags = fcntl(c->fd, F_GETFL, 0);
     fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
 
@@ -349,6 +411,7 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
     long cto;
     int i;
     int r;
+    int resume;
     unsigned state;
 
     *code = NET_ERR;
@@ -393,8 +456,17 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
 
     if (c->use_tls) {
         tls_profile_init(c);
+#ifdef NET_TLS_MONO
+        br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 0);
+#else
         br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 1);
-        if (!br_ssl_client_reset(&c->sc, opts->host, 0)) {
+#endif
+        resume = g_sess_valid && g_sess_port == opts->port
+              && strcmp(g_sess_host, opts->host) == 0;
+        if (resume) {
+            br_ssl_engine_set_session_parameters(&c->sc.eng, &g_sess);
+        }
+        if (!br_ssl_client_reset(&c->sc, opts->host, resume)) {
             describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
             snprintf(err, err_size, "%s", c->err);
             net_close(c);
@@ -406,11 +478,23 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
         br_sslio_flush(&c->ioc);
         state = br_ssl_engine_current_state(&c->sc.eng);
         if (state == BR_SSL_CLOSED) {
+            g_sess_valid = 0;
             describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
             snprintf(err, err_size, "%s", c->err);
             *code = c->io_code ? c->io_code : NET_ERR;
             net_close(c);
             return NULL;
+        }
+        {
+            br_ssl_session_parameters sp;
+
+            br_ssl_engine_get_session_parameters(&c->sc.eng, &sp);
+            c->resumed = resume && sp.session_id_len == g_sess.session_id_len
+                && memcmp(sp.session_id, g_sess.session_id, sp.session_id_len) == 0;
+            g_sess = sp;
+            g_sess_valid = sp.session_id_len > 0;
+            util_strncpy_safe(g_sess_host, opts->host, sizeof(g_sess_host));
+            g_sess_port = opts->port;
         }
     }
     *code = 0;
@@ -423,28 +507,10 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
 
 int net_write_all(net_conn_t *c, const void *data, size_t len)
 {
-    const unsigned char *p;
-    int n;
+    int rc;
 
-    c->io_code = 0;
-    if (c->use_tls) {
-        if (br_sslio_write_all(&c->ioc, data, len) < 0
-            || br_sslio_flush(&c->ioc) < 0) {
-            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
-            return c->io_code ? c->io_code : NET_ERR;
-        }
-        return 0;
-    }
-    p = (const unsigned char *)data;
-    while (len > 0) {
-        n = raw_write(c, p, len);
-        if (n < 0) {
-            return c->io_code ? c->io_code : NET_ERR;
-        }
-        p += n;
-        len -= (size_t)n;
-    }
-    return 0;
+    rc = net_write(c, data, len);
+    return rc != 0 ? rc : net_flush(c);
 }
 
 static int raw_write_all(net_conn_t *c, const unsigned char *p, size_t len)
@@ -539,6 +605,33 @@ int net_read(net_conn_t *c, void *buf, size_t len)
         return n;
     }
     return c->io_code ? c->io_code : NET_ERR;
+}
+
+int net_resumed(net_conn_t *c)
+{
+    return c != NULL && c->resumed;
+}
+
+int net_reusable(net_conn_t *c)
+{
+    fd_set set;
+    struct timeval tv;
+
+    if (c == NULL || c->fd < 0) {
+        return 0;
+    }
+    if (c->use_tls) {
+        unsigned st = br_ssl_engine_current_state(&c->sc.eng);
+        if ((st & BR_SSL_CLOSED) || !(st & BR_SSL_SENDAPP) || (st & BR_SSL_RECVAPP)) {
+            return 0;
+        }
+    }
+    /* On an idle connection the server only ever sends close_notify/FIN. */
+    FD_ZERO(&set);
+    FD_SET(c->fd, &set);
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+    return select(c->fd + 1, &set, NULL, NULL, &tv) == 0;
 }
 
 void net_close(net_conn_t *c)

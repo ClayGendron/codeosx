@@ -30,8 +30,10 @@ BINARY = os.path.join(ROOT, "build", "codeosx")
 # --------------------------------------------------------------------------
 
 class Mock:
-    def __init__(self, script):
+    def __init__(self, script, keepalive=False):
         self.script = list(script)
+        self.keepalive = keepalive
+        self.connections = 0
         self.requests = []          # (headers dict, parsed JSON body)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -47,21 +49,27 @@ class Mock:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
+            self.connections += 1
+            f = None
             try:
-                self.handle(conn)
+                f = conn.makefile("rb")
+                while self.handle(conn, f) and self.keepalive:
+                    pass
             except Exception as e:  # keep serving; the test will fail on output
                 sys.stderr.write("mock error: %r\n" % (e,))
             finally:
                 try:
+                    if f is not None:
+                        f.close()   # the fd stays open while a makefile exists
                     conn.close()
                 except OSError:
                     pass
 
-    def handle(self, conn):
-        f = conn.makefile("rb")
+    def handle(self, conn, f):
+        """Serve one request. Returns True if the connection may be reused."""
         line = f.readline()
         if not line:
-            return
+            return False
         headers = {}
         while True:
             h = f.readline()
@@ -82,6 +90,9 @@ class Mock:
             payload = json.dumps(step.get("json", {})).encode("utf-8")
         extra = step.get("headers", {})
         head = "HTTP/1.1 %d X\r\nContent-Type: application/json\r\n" % status
+        reuse = self.keepalive and not step.get("close")
+        if not reuse:
+            head += "Connection: close\r\n"
         for k, v in extra.items():
             head += "%s: %s\r\n" % (k, v)
         chunk = step.get("chunk")
@@ -100,6 +111,7 @@ class Mock:
         # Send in small pieces to exercise partial reads
         for i in range(0, len(out), 7):
             conn.sendall(out[i:i + 7])
+        return reuse and not step.get("truncate") and not step.get("close_silently")
 
     def close(self):
         self.sock.close()
@@ -128,8 +140,8 @@ THINK = {"type": "thinking", "thinking": "hmm", "signature": "sig-abc"}
 
 class Run:
     def __init__(self, script, prompt="hi", args=("--yes",), env=None,
-                 stdin=None, timeout=30):
-        self.mock = Mock(script)
+                 stdin=None, timeout=30, keepalive=False):
+        self.mock = Mock(script, keepalive)
         self.dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
         e = dict(os.environ)
         e.update({
@@ -152,6 +164,7 @@ class Run:
         self.out = p.stdout.decode("utf-8", "replace")
         self.err = p.stderr.decode("utf-8", "replace")
         self.requests = self.mock.requests
+        self.connections = self.mock.connections
         self.mock.close()
         for marker in ("AddressSanitizer", "LeakSanitizer", "runtime error:"):
             if marker in self.err:
@@ -446,6 +459,28 @@ def iteration_limit():
     loop = [msg([tool("bash", {"command": "true"}, "t%d" % i)], "tool_use") for i in range(5)]
     r = Run(loop, env={"CODEOSX_MAX_ITERATIONS": "3"})
     check(len(r.requests) == 3 and r.code != 0, "stops at limit", r)
+    r.cleanup()
+
+
+@test
+def keepalive_reuses_connection():
+    r = Run([msg([tool("bash", {"command": "true"}, "t1")], "tool_use"),
+             msg([tool("bash", {"command": "true"}, "t2")], "tool_use"),
+             msg([text("done")])], keepalive=True)
+    check(r.code == 0 and len(r.requests) == 3, "three requests", r)
+    check(r.connections == 1, "one connection (got %d)" % r.connections, r)
+    r.cleanup()
+
+
+@test
+def keepalive_server_drop_is_transparent():
+    # The server closes after the first response without saying so; the
+    # client must notice on reuse and reconnect without a user-visible retry.
+    first = msg([tool("bash", {"command": "true"})], "tool_use")
+    first["close_silently"] = True
+    r = Run([first, msg([text("done")])], keepalive=True)
+    check(r.code == 0 and "done" in r.out, "recovered", r)
+    check("Retrying" not in r.err, "no visible retry", r)
     r.cleanup()
 
 

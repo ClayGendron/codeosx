@@ -1,5 +1,5 @@
 /*
- * http.h - Minimal HTTP/1.1 client (one POST per connection)
+ * http.h - Minimal HTTP/1.1 client (persistent connection, one request at a time)
  *
  * Handles Content-Length, chunked, and read-until-close bodies, skips 1xx
  * responses, and reports truncated bodies as errors.
@@ -42,5 +42,8 @@ int http_post(const net_opts_t *opts, const char *path,
               http_response_t *resp, char *err, size_t err_size);
 
 void http_response_free(http_response_t *resp);
+
+/* Close the cached keep-alive connection, if any. */
+void http_disconnect(void);
 
 #endif /* HTTP_H */

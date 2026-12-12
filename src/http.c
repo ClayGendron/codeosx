@@ -1,5 +1,5 @@
 /*
- * http.c - Minimal HTTP/1.1 client (one POST per connection)
+ * http.c - Minimal HTTP/1.1 client with one persistent connection
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -15,12 +15,27 @@
 
 #define LINE_MAX_LEN 8192
 
+/*
+ * Keep-alive: reuse the connection for the next request when it has been
+ * idle for at most this long. Longer gaps reconnect (with TLS session
+ * resumption when the server allows it): a NAT or proxy that silently
+ * dropped the connection would otherwise cost a full idle timeout.
+ */
+#define KEEPALIVE_MAX_IDLE_MS 30000.0
+
+static net_conn_t *g_conn = NULL;
+static char g_conn_host[256];
+static int g_conn_port = 0;
+static int g_conn_tls = 0;
+static double g_conn_idle_since = 0.0;
+
 typedef struct {
     net_conn_t *c;
     unsigned char buf[4096];
     size_t pos;
     size_t len;
     int eof;
+    int got_any;                /* any response byte received */
     int code;                   /* NET_* code of the last failure */
 } reader_t;
 
@@ -46,6 +61,7 @@ static int fill(reader_t *r)
     }
     r->pos = 0;
     r->len = (size_t)n;
+    r->got_any = 1;
     return 1;
 }
 
@@ -253,6 +269,42 @@ static int read_to_eof(reader_t *r, strbuf_t *out, size_t max_body)
     }
 }
 
+void http_disconnect(void)
+{
+    net_close(g_conn);
+    g_conn = NULL;
+}
+
+/* The cached connection, if it can carry this request; else NULL. */
+static net_conn_t *take_cached(const net_opts_t *opts)
+{
+    net_conn_t *c;
+
+    c = g_conn;
+    g_conn = NULL;
+    if (c == NULL) {
+        return NULL;
+    }
+    if (g_conn_port != opts->port || g_conn_tls != opts->use_tls
+        || strcmp(g_conn_host, opts->host) != 0
+        || util_now_ms() - g_conn_idle_since > KEEPALIVE_MAX_IDLE_MS
+        || !net_reusable(c)) {
+        net_close(c);
+        return NULL;
+    }
+    return c;
+}
+
+static void put_cached(const net_opts_t *opts, net_conn_t *c)
+{
+    http_disconnect();
+    g_conn = c;
+    util_strncpy_safe(g_conn_host, opts->host, sizeof(g_conn_host));
+    g_conn_port = opts->port;
+    g_conn_tls = opts->use_tls;
+    g_conn_idle_since = util_now_ms();
+}
+
 int http_post(const net_opts_t *opts, const char *path,
               const char *extra_headers,
               const http_piece_t *body, int nbody, size_t max_body,
@@ -266,6 +318,9 @@ int http_post(const net_opts_t *opts, const char *path,
     const char *v;
     long content_length;
     int chunked;
+    int keep;
+    int reused;
+    int attempt;
     int code;
     int rc;
     int i;
@@ -276,11 +331,6 @@ int http_post(const net_opts_t *opts, const char *path,
     resp->should_retry = -1;
     err[0] = '\0';
 
-    c = net_connect(opts, &code, err, err_size);
-    if (c == NULL) {
-        return code;
-    }
-
     body_len = 0;
     for (i = 0; i < nbody; i++) {
         body_len += (unsigned long)body[i].len;
@@ -289,50 +339,77 @@ int http_post(const net_opts_t *opts, const char *path,
     strbuf_appendf(&req, "POST %s HTTP/1.1\r\n", path);
     strbuf_appendf(&req, "Host: %s\r\n", opts->host);
     strbuf_appendf(&req, "Content-Length: %lu\r\n", body_len);
-    strbuf_appends(&req, "Connection: close\r\n");
     if (extra_headers != NULL) {
         strbuf_appends(&req, extra_headers);
     }
     strbuf_appends(&req, "\r\n");
-    if (req.oom) {
-        snprintf(err, err_size, "out of memory");
-        strbuf_free(&req);
-        net_close(c);
-        return NET_ERR;
-    }
-
-    /* Buffered writes, one flush: headers and body share packets/records. */
-    rc = net_write(c, req.data, req.len);
-    strbuf_free(&req);
-    for (i = 0; rc == 0 && i < nbody; i++) {
-        rc = net_write(c, body[i].data, body[i].len);
-    }
-    if (rc == 0) {
-        rc = net_flush(c);
-    }
-    if (rc != 0) {
-        snprintf(err, err_size, "sending request: %s", net_error(c));
-        net_close(c);
-        return rc;
-    }
-
     r = (reader_t *)calloc(1, sizeof(*r));
     line = (char *)malloc(LINE_MAX_LEN);
-    if (r == NULL || line == NULL) {
+    if (req.oom || r == NULL || line == NULL) {
+        snprintf(err, err_size, "out of memory");
+        strbuf_free(&req);
         free(r);
         free(line);
-        net_close(c);
-        snprintf(err, err_size, "out of memory");
         return NET_ERR;
     }
-    r->c = c;
     strbuf_init(&out);
+
+    /*
+     * A reused connection may have been closed by the server while idle.
+     * If it fails before any response byte arrives, retry once on a fresh
+     * connection (no backoff: this is not a server error).
+     */
+    for (attempt = 0; ; attempt++) {
+        c = take_cached(opts);
+        reused = c != NULL;
+        if (c == NULL) {
+            c = net_connect(opts, &code, err, err_size);
+            if (c == NULL) {
+                strbuf_free(&req);
+                free(r);
+                free(line);
+                return code;
+            }
+        }
+
+        /* Headers and body in one flush: no tiny header-only record. */
+        rc = net_write(c, req.data, req.len);
+        for (i = 0; rc == 0 && i < nbody; i++) {
+            rc = net_write(c, body[i].data, body[i].len);
+        }
+        if (rc == 0) {
+            rc = net_flush(c);
+        }
+        if (rc != 0) {
+            if (reused && rc != NET_INTERRUPTED && attempt == 0) {
+                net_close(c);
+                continue;
+            }
+            snprintf(err, err_size, "sending request: %s", net_error(c));
+            net_close(c);
+            strbuf_free(&req);
+            free(r);
+            free(line);
+            return rc;
+        }
+
+        memset(r, 0, sizeof(*r));
+        r->c = c;
+        rc = read_line(r, line, LINE_MAX_LEN);
+        if (rc < 0 && reused && !r->got_any && r->code != NET_INTERRUPTED
+            && attempt == 0) {
+            net_close(c);
+            continue;
+        }
+        break;
+    }
+    strbuf_free(&req);
     content_length = -1;
     chunked = 0;
+    keep = 1;
 
     /* Status line + headers (skipping any 1xx interim responses). */
     for (;;) {
-        rc = read_line(r, line, LINE_MAX_LEN);
         if (rc < 0) {
             goto fail_read;
         }
@@ -340,6 +417,9 @@ int http_post(const net_opts_t *opts, const char *path,
             snprintf(err, err_size, "malformed HTTP status line");
             rc = NET_ERR;
             goto fail;
+        }
+        if (line[7] == '0') {
+            keep = 0;                   /* HTTP/1.0: no implicit keep-alive */
         }
         resp->status = atoi(line + 9);
         if (resp->status < 100 || resp->status > 599) {
@@ -364,6 +444,10 @@ int http_post(const net_opts_t *opts, const char *path,
                 }
             } else if (header_is(line, "Transfer-Encoding", &v)) {
                 chunked = strncasecmp(v, "chunked", 7) == 0;
+            } else if (header_is(line, "Connection", &v)) {
+                if (strncasecmp(v, "close", 5) == 0) {
+                    keep = 0;
+                }
             } else if (header_is(line, "Retry-After", &v)) {
                 resp->retry_after = parse_decimal(v);
             } else if (header_is(line, "x-should-retry", &v)) {
@@ -377,6 +461,7 @@ int http_post(const net_opts_t *opts, const char *path,
         }
         content_length = -1;            /* 1xx: no body, read the next response */
         chunked = 0;
+        rc = read_line(r, line, LINE_MAX_LEN);
     }
 
     if (chunked) {
@@ -390,6 +475,7 @@ int http_post(const net_opts_t *opts, const char *path,
         strbuf_reserve(&out, (size_t)content_length);
         rc = read_exact(r, &out, (size_t)content_length);
     } else {
+        keep = 0;                       /* body ends at EOF */
         rc = read_to_eof(r, &out, max_body);
     }
     if (rc < 0) {
@@ -403,9 +489,14 @@ int http_post(const net_opts_t *opts, const char *path,
 
     resp->body_len = out.len;
     resp->body = strbuf_detach(&out);
+    /* Bytes past the response would be a protocol error: do not reuse. */
+    if (keep && r->pos == r->len) {
+        put_cached(opts, c);
+    } else {
+        net_close(c);
+    }
     free(line);
     free(r);
-    net_close(c);
     return 0;
 
 fail_read:

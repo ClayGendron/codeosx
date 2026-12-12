@@ -25,7 +25,8 @@ int api_init(const config_t *config)
 
     g_cfg = config;
     net_set_tick(cli_spinner_tick);
-    if (net_init(config->ca_file, err, sizeof(err)) != 0) {
+    /* Trust anchors (and a possibly large CA bundle) only matter for TLS. */
+    if (config->use_https && net_init(config->ca_file, err, sizeof(err)) != 0) {
         fprintf(stderr, "Error: %s\n", err);
         return -1;
     }
@@ -34,6 +35,7 @@ int api_init(const config_t *config)
 
 void api_cleanup(void)
 {
+    http_disconnect();
     net_cleanup();
 }
 
