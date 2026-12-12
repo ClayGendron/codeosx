@@ -19,12 +19,26 @@ asking before anything changes.
 
 ```sh
 make
-export ANTHROPIC_API_KEY=sk-ant-...
-./build/codeosx                     # interactive
+./build/codeosx                     # interactive; asks for your API key the first time
 ./build/codeosx -p "explain main.c" # one prompt, then exit
 ```
 
 `make` needs only a C compiler and make. Everything else, BearSSL included, is in the tree.
+
+### API key
+
+CodeOSX uses `ANTHROPIC_API_KEY` when it is set, and then saves nothing. Otherwise it uses the
+key it saved earlier, and if there is none it asks once at startup (input hidden) and saves it:
+
+- **macOS 10.6 and later** (and `make release`): in the login Keychain, encrypted by the system,
+  under the service name `codeosx`. After you install a new build, macOS may ask once whether
+  codeosx may read it.
+- **Older Macs and other systems**: in `~/.codeosx/api_key`, readable only by you (mode 0600,
+  like an SSH key). It is not encrypted: without a system keychain there is nowhere safer to keep
+  the decryption key than next to the file. A key file others can read is ignored.
+
+`CODEOSX_KEY_FILE=/path` stores the key in that file instead, on any system.
+`codeosx --logout` removes the saved key.
 
 ## Tools
 
@@ -82,7 +96,7 @@ All configuration is through environment variables.
 
 | Variable | Default | |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | (required) | |
+| `ANTHROPIC_API_KEY` | (saved key) | Used first, and never saved; see [API key](#api-key) |
 | `CODEOSX_MODEL` | `claude-opus-5-5` | |
 | `CODEOSX_MAX_TOKENS` | 16000 | Output tokens per response |
 | `CODEOSX_MAX_ITERATIONS` | 50 | Tool rounds per message before stopping |

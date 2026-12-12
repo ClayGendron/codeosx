@@ -155,6 +155,7 @@ class Run:
         })
         if env:
             e.update(env)
+        e = {k: v for k, v in e.items() if v is not None}     # None: unset
         t0 = time.time()
         p = subprocess.run([BINARY, "-p", prompt] + list(args), cwd=self.dir,
                            env=e, input=stdin, stdout=subprocess.PIPE,
@@ -567,8 +568,9 @@ def keepalive_server_drop_is_transparent():
 # Interactive (pseudo-terminal) tests
 # --------------------------------------------------------------------------
 
-def run_pty(script, answers, prompt="hi", args=()):
-    """Run under a pty; send each answer when the approval prompt appears."""
+def run_pty(script, answers, prompt="hi", args=(), env_extra=None, key=None):
+    """Run under a pty; send each answer when the approval prompt appears,
+    and key when the API key prompt appears."""
     import pty
     import select
     mock = Mock(script)
@@ -576,6 +578,8 @@ def run_pty(script, answers, prompt="hi", args=()):
     env = dict(os.environ, ANTHROPIC_API_KEY="sk-test-0123456789",
                CODEOSX_USE_HTTPS="0", CODEOSX_API_HOST="127.0.0.1",
                CODEOSX_API_PORT=str(mock.port), TERM="xterm", NO_COLOR="1")
+    env.update(env_extra or {})
+    env = {k: v for k, v in env.items() if v is not None}
     master, slave = pty.openpty()
     p = subprocess.Popen([BINARY, "-p", prompt] + list(args), cwd=d, env=env,
                          stdin=slave, stdout=slave, stderr=slave, close_fds=True)
@@ -594,6 +598,9 @@ def run_pty(script, answers, prompt="hi", args=()):
             if not data:
                 break
             out += data
+            if key is not None and b"Enter to quit): " in out:
+                os.write(master, key.encode() + b"\n")
+                key = None
             # Answer each new "Allow? ..." prompt once.
             if answers and out.count(b"Allow?") > answered \
                     and out.rstrip().endswith(b"session"):
@@ -628,6 +635,116 @@ def pty_approval_no_does_not_run_and_escapes_control_chars():
     shutil.rmtree(d, ignore_errors=True)
 
 
+# --------------------------------------------------------------------------
+# API key: environment, saved key, asking once
+# --------------------------------------------------------------------------
+
+def key_file(d, content, mode=0o600):
+    p = os.path.join(d, "api_key")
+    with open(p, "w") as f:
+        f.write(content)
+    os.chmod(p, mode)
+    return p
+
+
+@test
+def no_key_anywhere_without_terminal_fails_clearly():
+    d = tempfile.mkdtemp(prefix="codeosx-key-")
+    r = Run([msg([text("ok")])], env={"ANTHROPIC_API_KEY": None,
+                                       "CODEOSX_KEY_FILE": os.path.join(d, "api_key")})
+    check(r.code == 1 and not r.requests, "no request sent", r)
+    check("no API key" in r.err, "explains what to do", r)
+    shutil.rmtree(d)
+    r.cleanup()
+
+
+@test
+def saved_key_file_is_used_when_env_unset():
+    d = tempfile.mkdtemp(prefix="codeosx-key-")
+    p = key_file(d, "sk-saved-0123456789\n")
+    r = Run([msg([text("ok")])], env={"ANTHROPIC_API_KEY": None, "CODEOSX_KEY_FILE": p})
+    check(r.code == 0, "exit 0", r)
+    check(r.requests[0][0].get("x-api-key") == "sk-saved-0123456789", "saved key sent", r)
+    shutil.rmtree(d)
+    r.cleanup()
+
+
+@test
+def key_file_readable_by_others_is_ignored():
+    d = tempfile.mkdtemp(prefix="codeosx-key-")
+    p = key_file(d, "sk-saved-0123456789\n", 0o644)
+    r = Run([msg([text("ok")])], env={"ANTHROPIC_API_KEY": None, "CODEOSX_KEY_FILE": p})
+    check(r.code == 1 and not r.requests, "not used", r)
+    check("chmod 600" in r.err, "says why", r)
+    shutil.rmtree(d)
+    r.cleanup()
+
+
+@test
+def env_key_wins_and_nothing_is_saved():
+    d = tempfile.mkdtemp(prefix="codeosx-key-")
+    p = os.path.join(d, "api_key")
+    r = Run([msg([text("ok")])], env={"CODEOSX_KEY_FILE": p})
+    check(r.requests[0][0].get("x-api-key") == "sk-test-0123456789", "env key sent", r)
+    check(not os.path.exists(p), "env key not stored", r)
+    p2 = key_file(d, "sk-saved-0123456789\n")
+    r2 = Run([msg([text("ok")])], env={"CODEOSX_KEY_FILE": p2})
+    check(r2.requests[0][0].get("x-api-key") == "sk-test-0123456789", "env beats saved", r2)
+    shutil.rmtree(d)
+    r.cleanup()
+    r2.cleanup()
+
+
+@test
+def pty_asks_for_key_once_saves_it_and_hides_it():
+    d = tempfile.mkdtemp(prefix="codeosx-key-")
+    p = os.path.join(d, "api_key")
+    secret = "sk-typed-0123456789abcdef"
+    code, out, wd, reqs = run_pty([msg([text("ok")])], [],
+                                  env_extra={"ANTHROPIC_API_KEY": None,
+                                             "CODEOSX_KEY_FILE": p},
+                                  key="  " + secret + " ")
+    check(code == 0, "exit 0: " + out)
+    check(reqs and reqs[0][0].get("x-api-key") == secret, "typed key used (trimmed)")
+    check(secret not in out, "key never echoed")
+    check(os.path.exists(p) and (os.stat(p).st_mode & 0o777) == 0o600, "saved 0600")
+    with open(p) as f:
+        check(f.read().strip() == secret, "saved content")
+    # Second start: no prompt, saved key used.
+    code, out, wd2, reqs = run_pty([msg([text("ok")])], [],
+                                   env_extra={"ANTHROPIC_API_KEY": None,
+                                              "CODEOSX_KEY_FILE": p})
+    check("API key (input hidden" not in out, "not asked again")
+    check(reqs and reqs[0][0].get("x-api-key") == secret, "saved key used")
+    # --logout removes it.
+    e = dict(os.environ, CODEOSX_KEY_FILE=p)
+    lo = subprocess.run([BINARY, "--logout"], env=e, stdout=subprocess.PIPE)
+    check(lo.returncode == 0 and not os.path.exists(p), "--logout removes the key")
+    shutil.rmtree(d)
+    shutil.rmtree(wd, ignore_errors=True)
+    shutil.rmtree(wd2, ignore_errors=True)
+
+
+@test
+def pty_keychain_round_trip_on_macos():
+    """Real macOS Keychain; runs only with CODEOSX_TEST_KEYCHAIN=1 (CI)."""
+    if os.environ.get("CODEOSX_TEST_KEYCHAIN") != "1":
+        return
+    secret = "sk-keychain-test-0123456789"
+    env = {"ANTHROPIC_API_KEY": None, "CODEOSX_KEY_FILE": None}
+    subprocess.run([BINARY, "--logout"], stdout=subprocess.PIPE)
+    code, out, wd, reqs = run_pty([msg([text("ok")])], [], env_extra=env, key=secret)
+    check("macOS Keychain" in out, "Keychain is the store: " + out)
+    check(reqs and reqs[0][0].get("x-api-key") == secret, "typed key used: " + out)
+    code, out, wd2, reqs = run_pty([msg([text("ok")])], [], env_extra=env)
+    check("API key (input hidden" not in out, "not asked again: " + out)
+    check(reqs and reqs[0][0].get("x-api-key") == secret, "key read back from Keychain")
+    lo = subprocess.run([BINARY, "--logout"], stdout=subprocess.PIPE)
+    check(b"Removed" in lo.stdout, "--logout removes it")
+    shutil.rmtree(wd, ignore_errors=True)
+    shutil.rmtree(wd2, ignore_errors=True)
+
+
 def main():
     global BINARY
     args = sys.argv[1:]
@@ -657,3 +774,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

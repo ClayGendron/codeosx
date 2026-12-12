@@ -87,11 +87,18 @@ ifdef TLS_SMALL
 TLS_DEFS := -DCODEOSX_TLS_EC=1
 endif
 
+# The saved API key goes in the Keychain on 10.6+ builds (src/apikey.c).
+ifeq ($(UNAME_S),Darwin)
+ifndef OLD
+SYSLIBS := -framework Security -framework CoreFoundation
+endif
+endif
+
 CPPFLAGS_ALL := -Isrc -Isrc/bearssl/inc -DBUILD_EPOCH=$(EPOCH)L $(TLS_DEFS) $(CPPFLAGS)
 CFLAGS_ALL   := -std=gnu89 $(OPT) $(GC_C) $(CFLAGS)
-LDFLAGS_ALL  := $(GC_LD) $(SANLD) $(LDFLAGS)
+LDFLAGS_ALL  := $(GC_LD) $(SANLD) $(LDFLAGS) $(SYSLIBS)
 
-SOURCES := src/main.c src/config.c src/util.c src/cJSON.c \
+SOURCES := src/main.c src/config.c src/apikey.c src/util.c src/cJSON.c \
            src/net.c src/http.c src/certs.c src/api.c src/sse.c src/msgstream.c \
            src/agent.c src/cli.c src/syntax.c src/terminal.c \
            src/tool_approval.c src/tool_display.c \

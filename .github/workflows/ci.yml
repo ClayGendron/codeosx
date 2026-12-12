@@ -30,8 +30,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build (warnings are errors)
         run: make -j4 CFLAGS=-Werror
-      - name: Offline tests
-        run: make test
+      - name: Offline tests (including the real Keychain)
+        run: CODEOSX_TEST_KEYCHAIN=1 make test
       - name: Universal release binary
         run: |
           make release

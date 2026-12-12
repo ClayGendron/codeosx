@@ -6,6 +6,7 @@
 
 #include "cli.h"
 #include "agent.h"
+#include "apikey.h"
 #include "tool_display.h"
 #include "util.h"
 #include "syntax.h"
@@ -202,6 +203,11 @@ static void report(agent_t *ag, int rc)
     } else if (rc != AGENT_OK) {
         fprintf(stderr, "\n%sError:%s %s\n", display_c(C_RED), display_c(C_RESET),
                 agent_error(ag));
+        if (strstr(agent_error(ag), "API error 401") != NULL
+            && ag->config->api_key_source >= KEY_FROM_SAVED) {
+            fprintf(stderr, "The saved API key was rejected. Run codeosx --logout, then "
+                            "start codeosx again to enter a new one.\n");
+        }
     }
 }
 
@@ -218,6 +224,10 @@ int cli_run_interactive(config_t *config, tool_registry_t *registry)
     }
     cli_print_banner();
     util_clear_interrupt();
+    if (apikey_resolve(config, 1) != 0) {
+        agent_cleanup(&ag);
+        return 1;
+    }
     print_status_line(config);
 
     for (;;) {
@@ -270,6 +280,9 @@ int cli_run_once(config_t *config, tool_registry_t *registry, const char *prompt
     agent_t ag;
     int rc;
 
+    if (apikey_resolve(config, 1) != 0) {
+        return 1;
+    }
     if (agent_init(&ag, config, registry) != 0) {
         fprintf(stderr, "Error: out of memory\n");
         return 1;

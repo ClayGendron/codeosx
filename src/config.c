@@ -2,7 +2,8 @@
  * config.c - Configuration for CodeOSX (environment variables + flags)
  *
  * Environment variables:
- *   ANTHROPIC_API_KEY        required
+ *   ANTHROPIC_API_KEY        used first; otherwise a saved key, or ask (apikey.c)
+ *   CODEOSX_KEY_FILE         save the key in this file instead of the default store
  *   CODEOSX_MODEL            default claude-opus-5-5
  *   CODEOSX_MAX_TOKENS       default 16000
  *   CODEOSX_MAX_ITERATIONS   default 50 (tool-use rounds per message)
@@ -93,18 +94,17 @@ int config_load(config_t *config)
 
     memset(config, 0, sizeof(*config));
 
+    /* Without it, apikey_resolve() looks for a saved key or asks for one. */
     api_key = getenv("ANTHROPIC_API_KEY");
-    if (api_key == NULL || *api_key == '\0') {
-        fprintf(stderr, "Error: ANTHROPIC_API_KEY is not set.\n"
-                        "  export ANTHROPIC_API_KEY=sk-ant-...\n");
-        return -1;
+    if (api_key != NULL && *api_key != '\0') {
+        if (!config_validate_api_key(api_key)) {
+            fprintf(stderr, "Error: ANTHROPIC_API_KEY looks malformed "
+                            "(it must be one word with no spaces or control characters).\n");
+            return -1;
+        }
+        util_strncpy_safe(config->api_key, api_key, sizeof(config->api_key));
+        config->api_key_source = KEY_FROM_ENV;
     }
-    if (!config_validate_api_key(api_key)) {
-        fprintf(stderr, "Error: ANTHROPIC_API_KEY looks malformed "
-                        "(it must be one word with no spaces or control characters).\n");
-        return -1;
-    }
-    util_strncpy_safe(config->api_key, api_key, sizeof(config->api_key));
 
     config->use_https = env_int("CODEOSX_USE_HTTPS", 1, 0, 1);
     if (env_str("CODEOSX_API_HOST", "api.anthropic.com", config->api_host,

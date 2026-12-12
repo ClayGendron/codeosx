@@ -58,6 +58,17 @@ and `vfork` slower at 256 MB; Linux `fork` +65-80 µs at any heap size. Our heap
 shares our memory, so a mistake there corrupts the parent. 35 µs does not pay for that.
 **Status**: Active
 
+## 2026-12-12: Save the API key in the Keychain, or a 0600 file
+
+**Decision**: Key order is `ANTHROPIC_API_KEY` (never stored), then the saved key, then ask
+once and save. macOS 10.6+ builds use the Keychain (SecItem API); others use
+`~/.codeosx/api_key` with mode 0600, refused if others can read it.
+**Rationale**: The Keychain encrypts with the user's login secret; that is real encryption.
+Without a system keystore, encrypting the file with a key stored on the same disk only
+obfuscates it, so the file relies on permissions, as SSH keys and most CLIs do. 10.2-10.5 have
+an older Keychain API, but supporting it would mean a third code path.
+**Status**: Active
+
 ## 2026-12-12: Compact long sessions at 500K input tokens, counted by the API
 
 **Decision**: Use the API's threshold compaction (`compact_20260112`, trigger `input_tokens`

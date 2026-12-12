@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "apikey.h"
 #include "util.h"
 #include "api.h"
 #include "cli.h"
@@ -25,15 +26,16 @@ static void print_usage(const char *prog)
            "\n"
            "  -p, --print PROMPT  Run one prompt and exit\n"
            "  -y, --yes           Run tools without asking for approval\n"
+           "      --logout        Remove the saved API key and exit\n"
            "      --debug         Debug output to stderr\n"
            "  -v, --version       Show the version\n"
            "  -h, --help          Show this help\n"
            "\n"
            "Environment:\n"
-           "  ANTHROPIC_API_KEY (required), CODEOSX_MODEL, CODEOSX_MAX_TOKENS,\n"
-           "  CODEOSX_MAX_ITERATIONS, CODEOSX_TIMEOUT, CODEOSX_BASH_TIMEOUT,\n"
-           "  CODEOSX_CA_FILE, CODEOSX_STREAM, CODEOSX_FSYNC,\n"
-           "  CODEOSX_FALLBACKS (0 disables server-side fallback)\n",
+           "  ANTHROPIC_API_KEY (else a saved key, else you are asked once),\n"
+           "  CODEOSX_MODEL, CODEOSX_MAX_TOKENS, CODEOSX_MAX_ITERATIONS,\n"
+           "  CODEOSX_TIMEOUT, CODEOSX_BASH_TIMEOUT, CODEOSX_CA_FILE, CODEOSX_STREAM,\n"
+           "  CODEOSX_FSYNC, CODEOSX_FALLBACKS, CODEOSX_COMPACT_AT, CODEOSX_KEY_FILE\n",
            prog);
 }
 
@@ -72,6 +74,8 @@ int main(int argc, char *argv[])
             return 0;
         } else if (strcmp(a, "--yes") == 0 || strcmp(a, "-y") == 0) {
             yes = 1;
+        } else if (strcmp(a, "--logout") == 0) {
+            return apikey_forget() == 0 ? 0 : 1;
         } else if (strcmp(a, "--debug") == 0) {
             debug = 1;
         } else if ((strcmp(a, "-p") == 0 || strcmp(a, "--print") == 0) && i + 1 < argc) {

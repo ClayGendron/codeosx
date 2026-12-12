@@ -22,8 +22,14 @@
 #define DEFAULT_BASH_TIMEOUT_S  120
 #define DEFAULT_COMPACT_AT      500000  /* input tokens, counted by the API */
 
+#define KEY_FROM_NONE    0      /* not found yet: see apikey_resolve() */
+#define KEY_FROM_ENV     1      /* ANTHROPIC_API_KEY */
+#define KEY_FROM_SAVED   2      /* saved earlier (Keychain or key file) */
+#define KEY_FROM_PROMPT  3      /* typed or pasted at startup, then saved */
+
 typedef struct {
     char api_key[MAX_API_KEY_LEN];
+    int api_key_source;     /* KEY_FROM_*: where api_key came from */
     char api_host[MAX_HOST_LEN];
     int api_port;
     int use_https;

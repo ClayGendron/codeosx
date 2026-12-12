@@ -23,6 +23,9 @@ Nothing has been released yet. This is the state of the tree.
 - System prompt with OS, working directory and date; prompt caching; server-side model fallback
   (`CODEOSX_FALLBACKS=0` disables).
 - `-p` one-shot mode, `--yes`, `/clear`, `/auto`, `/usage`; Ctrl-C interrupts a turn.
+- API key: `ANTHROPIC_API_KEY` first (never saved), then a saved key, else asked once at
+  startup (hidden input) and saved in the macOS Keychain (10.6+) or a 0600 key file
+  (`CODEOSX_KEY_FILE`); `--logout` removes it. A rejected saved key says how to replace it.
 - Long sessions compact: the API summarises older turns once a request's input reaches 500K
   tokens (server-side compaction, `CODEOSX_COMPACT_AT`). Later requests start at the summary
   and the older messages are freed.
