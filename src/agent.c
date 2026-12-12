@@ -1,745 +1,836 @@
 /*
- * agent.c - Agent coordinator for CodeOSX
+ * agent.c - The agent loop: send the transcript, run the tools, repeat
  *
- * Implements ReAct (Reason + Act) loop for autonomous task completion
- *
- * Compatible with: Mac OS X 10.0+ (GNU C89)
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #include "agent.h"
-#include "cli.h"
-#include "cJSON.h"
-#include "http_client.h"
-#include "util.h"
-#include "tools/registry.h"
+#include "api.h"
+#include "markdown.h"
+#include "spinner.h"
+#include "term.h"
 #include "tool_display.h"
+#include "util.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/utsname.h>
 
-#define DEFAULT_MAX_ITERATIONS 10
-#define DEFAULT_TIMEOUT 300
+/* Models that accept server-side fallback after a refusal (beta). */
+static const char *FALLBACK_MODELS[] = {
+    "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1",
+    "claude-mythos-5-1", "claude-opus-5", "claude-sonnet-5-5", NULL
+};
+#define FALLBACK_BETA "server-side-fallback-2026-07-01"
 
-/*
- * Free content block
- */
-static void free_content_block(content_block_t *block) {
-    if (!block) {
-        return;
-    }
+/* Models that accept server-side compaction at a token threshold (beta). */
+static const char *COMPACT_MODELS[] = {
+    "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1",
+    "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5",
+    "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+    "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", NULL
+};
+#define COMPACT_BETA "compact-2026-01-12"
 
-    if (block->text) {
-        free(block->text);
-    }
-    if (block->tool_use_id) {
-        free(block->tool_use_id);
-    }
-    if (block->tool_name) {
-        free(block->tool_name);
-    }
-    if (block->tool_input_json) {
-        free(block->tool_input_json);
-    }
-    if (block->tool_result_content) {
-        free(block->tool_result_content);
-    }
-}
+/* Models that reject output_config.effort (prefixes; every newer model takes it). */
+static const char *NO_EFFORT_MODELS[] = {
+    "claude-3", "claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1",
+    "claude-opus-4-0", "claude-sonnet-4-0", "claude-opus-4-2", "claude-sonnet-4-2", NULL
+};
 
-/*
- * Free message
- */
-static void free_message(agent_message_t *msg) {
-    int i;
+/* ------------------------------------------------------------------ */
+/* System prompt                                                       */
+/* ------------------------------------------------------------------ */
 
-    if (!msg) {
-        return;
-    }
-
-    if (msg->role) {
-        free(msg->role);
-    }
-
-    if (msg->content) {
-        for (i = 0; i < msg->content_count; i++) {
-            free_content_block(&msg->content[i]);
-        }
-        free(msg->content);
+/* "Mac OS X 10.4" from a Darwin release like "8.11.1". */
+static void macos_name(const char *release, char *out, size_t size)
+{
+    int major = atoi(release);
+    if (major >= 25) {
+        snprintf(out, size, "macOS %d", major + 1);        /* 25 -> 26 */
+    } else if (major >= 20) {
+        snprintf(out, size, "macOS %d", major - 9);        /* 20 -> 11 */
+    } else if (major >= 6) {
+        snprintf(out, size, "Mac OS X 10.%d", major - 4);  /* 6 -> 10.2 */
+    } else if (major >= 1) {
+        snprintf(out, size, "Mac OS X 10.0/10.1");
+    } else {
+        out[0] = '\0';
     }
 }
 
-/*
- * Add message to history (internal)
- */
-static int add_agent_message_to_history(agent_context_t *ctx, agent_message_t *msg) {
-    int new_capacity;
-    agent_message_t *new_messages;
+static char *build_system_prompt(void)
+{
+    struct utsname u;
+    char cwd[1024];
+    char os[512];
+    char mac[64];
+    char date[32];
+    time_t now;
+    struct tm *tm;
+    strbuf_t sb;
 
-    if (!ctx || !msg) {
-        return -1;
-    }
-
-    /* Ensure capacity */
-    if (ctx->num_messages >= ctx->messages_capacity) {
-        new_capacity = ctx->messages_capacity == 0 ? 8 : ctx->messages_capacity * 2;
-        new_messages = (agent_message_t*)realloc(ctx->messages, new_capacity * sizeof(agent_message_t));
-        if (!new_messages) {
-            return -1;
+    os[0] = '\0';
+    mac[0] = '\0';
+    if (uname(&u) == 0) {
+        if (strcmp(u.sysname, "Darwin") == 0) {
+            macos_name(u.release, mac, sizeof(mac));
         }
-        ctx->messages = new_messages;
-        ctx->messages_capacity = new_capacity;
+        snprintf(os, sizeof(os), "%s%s%s %s (%s)", mac, mac[0] ? ", " : "",
+                 u.sysname, u.release, u.machine);
     }
+    if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        util_strncpy_safe(cwd, "(unknown)", sizeof(cwd));
+    }
+    now = time(NULL);
+    tm = localtime(&now);
+    date[0] = '\0';
+    if (tm != NULL) strftime(date, sizeof(date), "%Y-%m-%d", tm);
 
-    /* Add message */
-    ctx->messages[ctx->num_messages] = *msg;
-    ctx->num_messages++;
+    strbuf_init(&sb);
+    strbuf_appends(&sb,
+        "You are CodeOSX, a coding agent in a terminal on the user's computer. "
+        "You help with software tasks by reading and editing files and running "
+        "shell commands.\n\n"
+        "Environment:\n");
+    strbuf_appendf(&sb, "- OS: %s\n", os[0] ? os : "unknown");
+    strbuf_appends(&sb, "- Working directory: ");
+    strbuf_appends(&sb, cwd);
+    strbuf_appendf(&sb, "\n- Date: %s\n\n", date);
+    strbuf_appends(&sb,
+        "Guidelines:\n"
+        "- Read a file before you edit or overwrite it. Use edit_file for changes "
+        "and write_file for new files.\n"
+        "- Use bash to search (grep -rn, find), build and test. The machine may be "
+        "an old Mac OS X with BSD tools and old compilers: prefer portable flags "
+        "and check what is installed before relying on it.\n"
+        "- Work in the working directory unless the user says otherwise. Do not run "
+        "destructive commands (rm -rf, git reset --hard, overwriting data) unless "
+        "the user asked for them.\n"
+        "- Use ask_user only for decisions that are genuinely the user's; "
+        "otherwise make a sensible choice and say what you chose.\n"
+        "- Keep answers short; the terminal renders basic Markdown. When you are "
+        "done, say what you changed and how you checked it.\n");
+    return strbuf_detach(&sb);
+}
 
+/* ------------------------------------------------------------------ */
+/* Transcript                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The transcript is an append-only list of serialised messages: each one
+ * is printed once, when it is appended, and every request is written as
+ * prefix + messages + suffix pieces. It is never re-serialised.
+ */
+static int transcript_append(transcript_t *t, const cJSON *msg, int is_user)
+{
+    char *json;
+
+    if (t->n == t->cap) {
+        int cap = t->cap ? t->cap * 2 : 32;
+        transcript_msg_t *p = (transcript_msg_t *)realloc(t->msgs,
+                                                          sizeof(transcript_msg_t) * cap);
+        if (p == NULL) return -1;
+        t->msgs = p;
+        t->cap = cap;
+    }
+    json = cJSON_PrintUnformatted(msg);
+    if (json == NULL) return -1;
+    t->msgs[t->n].json = json;
+    t->msgs[t->n].len = strlen(json);
+    t->msgs[t->n].is_user = is_user;
+    t->n++;
     return 0;
 }
 
-/*
- * Add text message to history
- */
-static int add_text_message(agent_context_t *ctx, const char *role, const char *text) {
-    agent_message_t msg;
-    content_block_t *block;
-
-    if (!ctx || !role || !text) {
-        return -1;
+/* Append msg, then delete it (whether or not the append worked). */
+static int transcript_append_and_free(agent_t *ag, cJSON *msg, int is_user)
+{
+    int rc = transcript_append(&ag->transcript, msg, is_user);
+    cJSON_Delete(msg);
+    if (rc != 0) {
+        util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
     }
+    return rc;
+}
 
-    /* Create text content block */
-    block = (content_block_t*)calloc(1, sizeof(content_block_t));
-    if (!block) {
-        return -1;
+static int transcript_last_is_user(const transcript_t *t)
+{
+    return t->n > 0 && t->msgs[t->n - 1].is_user;
+}
+
+static void transcript_truncate(transcript_t *t, int keep)
+{
+    while (t->n > keep) {
+        t->n--;
+        free(t->msgs[t->n].json);
+        t->msgs[t->n].json = NULL;
     }
-
-    block->type = CONTENT_TYPE_TEXT;
-    block->text = strdup(text);
-
-    /* Create message with single text block */
-    msg.role = strdup(role);
-    msg.content = block;
-    msg.content_count = 1;
-
-    return add_agent_message_to_history(ctx, &msg);
+    if (t->compact_from >= t->n) {
+        t->compact_from = 0;    /* rolled back; any older block is ahead of it */
+    }
 }
 
 /*
- * Add assistant response from API response to history
+ * The API ignores everything before a compaction block, so free it. Done
+ * between turns only, where no rollback can reach back past it.
  */
-static int add_assistant_response(agent_context_t *ctx, cJSON *response) {
-    agent_message_t msg;
-    cJSON *content_array;
-    cJSON *content_item;
-    cJSON *type;
-    content_block_t *blocks;
-    int block_count;
+static void transcript_drop_compacted(transcript_t *t)
+{
     int i;
+    int n = t->compact_from;
 
-    if (!ctx || !response) {
+    if (n <= 0) return;
+    for (i = 0; i < n; i++) free(t->msgs[i].json);
+    memmove(t->msgs, t->msgs + n, sizeof(transcript_msg_t) * (t->n - n));
+    t->n -= n;
+    t->compact_from = 0;
+}
+
+/* 1 if block b has this "type". */
+static int is_type(const cJSON *b, const char *type)
+{
+    const char *t = json_str(b, "type");
+    return t != NULL && strcmp(t, type) == 0;
+}
+
+/* 1 if content holds a compaction block with a summary. */
+static int has_compaction(const cJSON *content)
+{
+    const cJSON *b;
+    cJSON_ArrayForEach(b, content) {
+        if (is_type(b, "compaction") && cJSON_IsString(cJSON_GetObjectItem(b, "content"))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* {"role":"user","content":[]}; *content is set to the array. */
+static cJSON *user_message(cJSON **content)
+{
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddStringToObject(msg, "role", "user");
+    *content = cJSON_AddArrayToObject(msg, "content");
+    return msg;
+}
+
+/* The id of a tool_use block, or NULL if b is not one. */
+static const char *tool_use_id(const cJSON *b)
+{
+    return is_type(b, "tool_use") ? json_str(b, "id") : NULL;
+}
+
+static cJSON *text_block(const char *text)
+{
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "type", "text");
+    cJSON_AddStringToObject(b, "text", text);
+    return b;
+}
+
+static cJSON *tool_result_block(const char *id, const char *text, int is_error)
+{
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "type", "tool_result");
+    cJSON_AddStringToObject(b, "tool_use_id", id);
+    cJSON_AddStringToObject(b, "content", text);
+    if (is_error) cJSON_AddBoolToObject(b, "is_error", 1);
+    return b;
+}
+
+static int model_in(const char *model, const char *const *list)
+{
+    int i;
+    for (i = 0; list[i] != NULL; i++) {
+        if (strcmp(model, list[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int model_prefixed(const char *model, const char *const *list)
+{
+    int i;
+    for (i = 0; list[i] != NULL; i++) {
+        if (strncmp(model, list[i], strlen(list[i])) == 0) return 1;
+    }
+    return 0;
+}
+
+static void add_beta(agent_t *ag, const char *name)
+{
+    if (ag->beta[0] != '\0') strcat(ag->beta, ",");
+    strcat(ag->beta, name);
+}
+
+/* ------------------------------------------------------------------ */
+/* One API call                                                        */
+/* ------------------------------------------------------------------ */
+
+/* Print the fixed parts of every request once. */
+static int build_frame(agent_t *ag)
+{
+    cJSON *o;
+    cJSON *tools;
+    char *p;
+    size_t n;
+    static const char MSGS[] = ",\"messages\":[";
+    static const char SUFFIX[] = "],\"cache_control\":{\"type\":\"ephemeral\"}";
+    static const char FALLBACK[] = ",\"fallbacks\":\"default\"";
+    static const char STREAM[] = ",\"stream\":true";
+    char compact[160];
+
+    tools = registry_tools_json();
+    o = cJSON_CreateObject();
+    if (tools == NULL || o == NULL) {
+        cJSON_Delete(tools);
+        cJSON_Delete(o);
         return -1;
     }
-
-    /* Extract content array from response */
-    content_array = cJSON_GetObjectItem(response, "content");
-    if (!content_array || !cJSON_IsArray(content_array)) {
+    /* Streamed tool input arrives as it is written; each tool checks its own
+     * arguments and a cut-off input is never run (see agent_run). */
+    if (ag->config->stream) {
+        cJSON *t;
+        cJSON_ArrayForEach(t, tools) cJSON_AddTrueToObject(t, "eager_input_streaming");
+    }
+    cJSON_AddStringToObject(o, "model", ag->config->model);
+    cJSON_AddNumberToObject(o, "max_tokens", ag->config->max_tokens);
+    if (ag->config->effort[0] != '\0'
+        && !model_prefixed(ag->config->model, NO_EFFORT_MODELS)) {
+        cJSON *oc = cJSON_AddObjectToObject(o, "output_config");
+        if (oc != NULL) cJSON_AddStringToObject(oc, "effort", ag->config->effort);
+    }
+    cJSON_AddStringToObject(o, "system", ag->system_prompt);
+    cJSON_AddItemToObject(o, "tools", tools);
+    p = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (p == NULL) return -1;
+    n = strlen(p);                              /* ends with '}' */
+    ag->req_prefix = (char *)malloc(n - 1 + sizeof(MSGS));
+    if (ag->req_prefix == NULL) {
+        free(p);
         return -1;
     }
+    memcpy(ag->req_prefix, p, n - 1);
+    free(p);
+    memcpy(ag->req_prefix + n - 1, MSGS, sizeof(MSGS));
+    ag->req_prefix_len = n - 1 + sizeof(MSGS) - 1;
 
-    /* Count and allocate blocks */
-    block_count = cJSON_GetArraySize(content_array);
-    if (block_count == 0) {
-        return -1;
+    compact[0] = '\0';
+    if (ag->config->compact_at > 0 && model_in(ag->config->model, COMPACT_MODELS)) {
+        sprintf(compact, ",\"context_management\":{\"edits\":[{\"type\":"
+                "\"compact_20260112\",\"trigger\":{\"type\":\"input_tokens\","
+                "\"value\":%ld}}]}", ag->config->compact_at);
+    }
+    ag->beta[0] = '\0';
+    ag->req_suffix = (char *)malloc(sizeof(SUFFIX) + sizeof(FALLBACK) + sizeof(STREAM)
+                                    + strlen(compact) + 1);
+    if (ag->req_suffix == NULL) return -1;
+    strcpy(ag->req_suffix, SUFFIX);
+    if (ag->config->stream) {
+        strcat(ag->req_suffix, STREAM);
+    }
+    if (ag->config->fallbacks && model_in(ag->config->model, FALLBACK_MODELS)) {
+        strcat(ag->req_suffix, FALLBACK);
+        add_beta(ag, FALLBACK_BETA);
+    }
+    if (compact[0] != '\0') {
+        strcat(ag->req_suffix, compact);
+        add_beta(ag, COMPACT_BETA);
+    }
+    strcat(ag->req_suffix, "}");
+    ag->req_suffix_len = strlen(ag->req_suffix);
+    return 0;
+}
+
+/* Streaming display: text deltas go to the Markdown stream as they come. */
+static void on_stream_block_start(void *ctx, int index, const char *type)
+{
+    (void)ctx;
+    (void)index;
+    if (strcmp(type, "tool_use") == 0) {
+        /* Tool input can take a while to stream (e.g. a whole file). */
+        spinner_start("Preparing tool call");
+    } else if (strcmp(type, "compaction") == 0) {
+        spinner_start("Compacting context");
+    }
+}
+
+static void on_stream_text(void *ctx, int index, const char *text, size_t len)
+{
+    (void)ctx;
+    (void)index;
+    if (!md_stream_active()) {
+        spinner_stop();
+        md_stream_begin();
+    }
+    md_stream_feed(text, len);
+}
+
+static void on_stream_block_stop(void *ctx, int index, const char *type)
+{
+    (void)ctx;
+    (void)index;
+    (void)type;
+    md_stream_end();
+}
+
+/*
+ * Send the transcript. On success *response is the message and *flags
+ * holds API_F_* for this call (text already shown, unparseable tool input).
+ */
+static int call_api(agent_t *ag, cJSON **response, int *flags)
+{
+    const transcript_t *t = &ag->transcript;
+    http_piece_t *pieces;
+    int np;
+    int i;
+    unsigned long total;
+    int rc;
+
+    *response = NULL;
+    *flags = 0;
+    /* prefix, messages from the last compaction on, separated by ",", suffix */
+    pieces = (http_piece_t *)malloc(sizeof(http_piece_t) * (2 * t->n + 2));
+    if (pieces == NULL) {
+        util_strncpy_safe(ag->error, "Out of memory building the request",
+                          sizeof(ag->error));
+        return AGENT_ERR;
+    }
+    np = 0;
+    pieces[np].data = ag->req_prefix;
+    pieces[np++].len = ag->req_prefix_len;
+    for (i = t->compact_from; i < t->n; i++) {
+        if (i > t->compact_from) {
+            pieces[np].data = ",";
+            pieces[np++].len = 1;
+        }
+        pieces[np].data = t->msgs[i].json;
+        pieces[np++].len = t->msgs[i].len;
+    }
+    pieces[np].data = ag->req_suffix;
+    pieces[np++].len = ag->req_suffix_len;
+
+    if (ag->config->debug) {
+        total = 0;
+        for (i = 0; i < np; i++) total += (unsigned long)pieces[i].len;
+        fprintf(stderr, "[debug] request: %lu bytes, %d messages\n", total,
+                t->n - t->compact_from);
     }
 
-    blocks = (content_block_t*)calloc(block_count, sizeof(content_block_t));
-    if (!blocks) {
-        return -1;
-    }
+    {
+        ms_callbacks_t cb;
 
-    /* Parse each content item */
-    i = 0;
-    cJSON_ArrayForEach(content_item, content_array) {
-        type = cJSON_GetObjectItem(content_item, "type");
-        if (!type || !cJSON_IsString(type)) {
+        memset(&cb, 0, sizeof(cb));
+        cb.on_block_start = on_stream_block_start;
+        cb.on_text = on_stream_text;
+        cb.on_block_stop = on_stream_block_stop;
+        rc = api_messages(pieces, np, ag->beta[0] ? ag->beta : NULL, &cb, response, flags,
+                          ag->error, sizeof(ag->error));
+        free(pieces);
+        if (md_stream_active()) {
+            md_stream_end();            /* cut off mid-text */
+        }
+    }
+    if (rc == API_INTERRUPTED) return AGENT_INTERRUPTED;
+    if (rc != API_OK) return AGENT_ERR;
+    if (*response == NULL || !cJSON_IsArray(cJSON_GetObjectItem(*response, "content"))) {
+        cJSON_Delete(*response);
+        *response = NULL;
+        util_strncpy_safe(ag->error, "The API returned a response that could not be parsed",
+                          sizeof(ag->error));
+        return AGENT_ERR;
+    }
+    return AGENT_OK;
+}
+
+static void note_usage(agent_t *ag, const cJSON *resp)
+{
+    const cJSON *u = cJSON_GetObjectItem(resp, "usage");
+    const char *model = json_str(resp, "model");
+    const cJSON *it;
+    long in = json_long(u, "input_tokens", 0);
+    long out = json_long(u, "output_tokens", 0);
+    long cr = json_long(u, "cache_read_input_tokens", 0);
+    long cw = json_long(u, "cache_creation_input_tokens", 0);
+
+    /*
+     * With compaction, usage.iterations lists the summarising pass too; the
+     * top-level counts leave it out. Bill-accurate totals sum the iterations.
+     */
+    it = cJSON_IsObject(u) ? cJSON_GetObjectItem(u, "iterations") : NULL;
+    if (cJSON_IsArray(it)) {
+        const cJSON *e;
+        cJSON_ArrayForEach(e, it) {
+            if (is_type(e, "compaction")) {
+                in += json_long(e, "input_tokens", 0);
+                out += json_long(e, "output_tokens", 0);
+                printf("%s[context compacted: %ld input tokens summarised]%s\n",
+                       term_c(C_DIM), json_long(e, "input_tokens", 0), term_c(C_RESET));
+            }
+        }
+    }
+    ag->usage_in += in + cr + cw;
+    ag->usage_out += out;
+    ag->usage_cache_read += cr;
+    if (ag->config->debug) {
+        fprintf(stderr, "[debug] usage: in=%ld cache_read=%ld cache_write=%ld out=%ld\n",
+                in, cr, cw, out);
+    }
+    /* Tell the user when a fallback model answered. */
+    if (model != NULL && strncmp(model, ag->config->model, strlen(ag->config->model)) != 0) {
+        printf("%s[answered by %s (server-side fallback)]%s\n", term_c(C_DIM), model,
+               term_c(C_RESET));
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Tools                                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Run every tool_use block in content. Returns a new user message with one
+ * tool_result per tool_use. *stop is set when the user declined or pressed
+ * Ctrl-C: the remaining tools are not run, and the loop should stop.
+ */
+static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
+{
+    cJSON *results;
+    cJSON *msg = user_message(&results);
+    const cJSON *block;
+
+    cJSON_ArrayForEach(block, content) {
+        const char *id = tool_use_id(block);
+        const char *name = json_str(block, "name");
+        const cJSON *input = cJSON_GetObjectItem(block, "input");
+        const tool_t *tool;
+        const char *why;
+        tool_result_t res;
+        double t0;
+
+        if (id == NULL) continue;
+        if (name == NULL) name = "";
+
+        if (*stop || util_interrupted()) {
+            *stop = 1;
+            cJSON_AddItemToArray(results, tool_result_block(id,
+                "Not run: the user interrupted.", 1));
             continue;
         }
 
-        if (strcmp(type->valuestring, "text") == 0) {
-            cJSON *text = cJSON_GetObjectItem(content_item, "text");
-            if (text && cJSON_IsString(text)) {
-                blocks[i].type = CONTENT_TYPE_TEXT;
-                blocks[i].text = strdup(text->valuestring);
-                i++;
-            }
+        tool_display_before(name, input);
+        tool = registry_find(name);
+        if (tool != NULL &&
+            approval_check(&ag->approval, tool, input, &why) != APPROVE_YES) {
+            *stop = 1;
+            cJSON_AddItemToArray(results, tool_result_block(id, why, 1));
+            continue;
         }
-        else if (strcmp(type->valuestring, "tool_use") == 0) {
-            cJSON *id = cJSON_GetObjectItem(content_item, "id");
-            cJSON *name = cJSON_GetObjectItem(content_item, "name");
-            cJSON *input = cJSON_GetObjectItem(content_item, "input");
 
-            if (id && name && input) {
-                blocks[i].type = CONTENT_TYPE_TOOL_USE;
-                blocks[i].tool_use_id = strdup(id->valuestring);
-                blocks[i].tool_name = strdup(name->valuestring);
-                blocks[i].tool_input_json = cJSON_Print(input);
-                i++;
-            }
+        t0 = util_now_ms();
+        if (tool == NULL || !(tool->flags & TOOL_INTERACTIVE)) {
+            spinner_start("Running");
         }
+        registry_execute(name, input, ag->config, &res);
+        spinner_stop();
+        *ran = 1;
+        tool_display_after(&res, (util_now_ms() - t0) / 1000.0);
+        if (ag->config->debug) {
+            fprintf(stderr, "[debug] %s result: %lu bytes\n", name,
+                    (unsigned long)strlen(res.text));
+        }
+        cJSON_AddItemToArray(results, tool_result_block(id, res.text, res.is_error));
+        tool_result_free(&res);
+        if (util_interrupted()) *stop = 1;
     }
-
-    /* Build message */
-    msg.role = strdup("assistant");
-    msg.content = blocks;
-    msg.content_count = i;
-
-    return add_agent_message_to_history(ctx, &msg);
+    return msg;
 }
 
 /*
- * Add tool results as user message
+ * Answer every tool call in content with an error result, running none:
+ * the API needs one tool_result per tool_use.
  */
-static int add_tool_results(agent_context_t *ctx, content_block_t *results, int count) {
-    agent_message_t msg;
+static cJSON *refuse_tool_calls(const cJSON *content, const char *why)
+{
+    cJSON *results;
+    cJSON *msg = user_message(&results);
+    const cJSON *b;
+    const char *id;
 
-    if (!ctx || !results || count == 0) {
-        return -1;
+    cJSON_ArrayForEach(b, content) {
+        if ((id = tool_use_id(b)) != NULL) {
+            cJSON_AddItemToArray(results, tool_result_block(id, why, 1));
+        }
     }
-
-    msg.role = strdup("user");
-    msg.content = results;  /* Takes ownership */
-    msg.content_count = count;
-
-    return add_agent_message_to_history(ctx, &msg);
+    return msg;
 }
 
-/*
- * Build messages JSON array for API request
- */
-static char* build_messages_json(agent_context_t *ctx) {
-    cJSON *messages_array;
-    cJSON *message_obj;
-    cJSON *content_array;
-    cJSON *content_item;
-    cJSON *input_obj;
-    char *json_str;
-    int i, j;
-    agent_message_t *msg;
-    content_block_t *block;
-
-    if (!ctx) {
-        return NULL;
+static int has_tool_use(const cJSON *content)
+{
+    const cJSON *b;
+    cJSON_ArrayForEach(b, content) {
+        if (is_type(b, "tool_use")) return 1;
     }
-
-    messages_array = cJSON_CreateArray();
-    if (!messages_array) {
-        return NULL;
-    }
-
-    /* For each message in history */
-    for (i = 0; i < ctx->num_messages; i++) {
-        msg = &ctx->messages[i];
-
-        message_obj = cJSON_CreateObject();
-        cJSON_AddStringToObject(message_obj, "role", msg->role);
-
-        content_array = cJSON_CreateArray();
-
-        /* For each content block */
-        for (j = 0; j < msg->content_count; j++) {
-            block = &msg->content[j];
-            content_item = cJSON_CreateObject();
-
-            switch (block->type) {
-                case CONTENT_TYPE_TEXT:
-                    cJSON_AddStringToObject(content_item, "type", "text");
-                    cJSON_AddStringToObject(content_item, "text", block->text);
-                    break;
-
-                case CONTENT_TYPE_TOOL_USE:
-                    cJSON_AddStringToObject(content_item, "type", "tool_use");
-                    cJSON_AddStringToObject(content_item, "id", block->tool_use_id);
-                    cJSON_AddStringToObject(content_item, "name", block->tool_name);
-                    input_obj = cJSON_Parse(block->tool_input_json);
-                    if (input_obj) {
-                        cJSON_AddItemToObject(content_item, "input", input_obj);
-                    }
-                    break;
-
-                case CONTENT_TYPE_TOOL_RESULT:
-                    cJSON_AddStringToObject(content_item, "type", "tool_result");
-                    cJSON_AddStringToObject(content_item, "tool_use_id", block->tool_use_id);
-                    cJSON_AddStringToObject(content_item, "content", block->tool_result_content);
-                    if (block->is_error) {
-                        cJSON_AddBoolToObject(content_item, "is_error", 1);
-                    }
-                    break;
-            }
-
-            cJSON_AddItemToArray(content_array, content_item);
-        }
-
-        cJSON_AddItemToObject(message_obj, "content", content_array);
-        cJSON_AddItemToArray(messages_array, message_obj);
-    }
-
-    json_str = cJSON_Print(messages_array);
-    cJSON_Delete(messages_array);
-
-    return json_str;
-}
-
-/*
- * Extract text content from API response
- */
-static char* extract_text_content(cJSON *response) {
-    cJSON *content_array;
-    cJSON *content_item;
-    cJSON *type;
-    cJSON *text;
-    char *result;
-    size_t total_len;
-    size_t offset;
-
-    if (!response) {
-        return NULL;
-    }
-
-    content_array = cJSON_GetObjectItem(response, "content");
-    if (!content_array || !cJSON_IsArray(content_array)) {
-        return NULL;
-    }
-
-    /* Calculate total length needed */
-    total_len = 0;
-    cJSON_ArrayForEach(content_item, content_array) {
-        type = cJSON_GetObjectItem(content_item, "type");
-        if (type && cJSON_IsString(type) && strcmp(type->valuestring, "text") == 0) {
-            text = cJSON_GetObjectItem(content_item, "text");
-            if (text && cJSON_IsString(text)) {
-                total_len += strlen(text->valuestring);
-            }
-        }
-    }
-
-    if (total_len == 0) {
-        return strdup("");
-    }
-
-    /* Allocate and concatenate */
-    result = (char*)malloc(total_len + 1);
-    if (!result) {
-        return NULL;
-    }
-
-    offset = 0;
-    cJSON_ArrayForEach(content_item, content_array) {
-        type = cJSON_GetObjectItem(content_item, "type");
-        if (type && cJSON_IsString(type) && strcmp(type->valuestring, "text") == 0) {
-            text = cJSON_GetObjectItem(content_item, "text");
-            if (text && cJSON_IsString(text)) {
-                strcpy(result + offset, text->valuestring);
-                offset += strlen(text->valuestring);
-            }
-        }
-    }
-    result[offset] = '\0';
-
-    return result;
-}
-
-/*
- * Extract tool_use blocks from API response
- */
-static int extract_tool_uses(cJSON *response, content_block_t **tool_uses_out) {
-    cJSON *content_array;
-    cJSON *content_item;
-    cJSON *type;
-    content_block_t *tool_uses;
-    int count;
-    int i;
-
-    if (!response || !tool_uses_out) {
-        return 0;
-    }
-
-    content_array = cJSON_GetObjectItem(response, "content");
-    if (!content_array || !cJSON_IsArray(content_array)) {
-        *tool_uses_out = NULL;
-        return 0;
-    }
-
-    /* Count tool_use blocks */
-    count = 0;
-    cJSON_ArrayForEach(content_item, content_array) {
-        type = cJSON_GetObjectItem(content_item, "type");
-        if (type && cJSON_IsString(type) && strcmp(type->valuestring, "tool_use") == 0) {
-            count++;
-        }
-    }
-
-    if (count == 0) {
-        *tool_uses_out = NULL;
-        return 0;
-    }
-
-    /* Extract tool_use blocks */
-    tool_uses = (content_block_t*)calloc(count, sizeof(content_block_t));
-    if (!tool_uses) {
-        *tool_uses_out = NULL;
-        return 0;
-    }
-
-    i = 0;
-    cJSON_ArrayForEach(content_item, content_array) {
-        type = cJSON_GetObjectItem(content_item, "type");
-        if (type && cJSON_IsString(type) && strcmp(type->valuestring, "tool_use") == 0) {
-            cJSON *id = cJSON_GetObjectItem(content_item, "id");
-            cJSON *name = cJSON_GetObjectItem(content_item, "name");
-            cJSON *input = cJSON_GetObjectItem(content_item, "input");
-
-            if (id && name && input) {
-                tool_uses[i].type = CONTENT_TYPE_TOOL_USE;
-                tool_uses[i].tool_use_id = strdup(id->valuestring);
-                tool_uses[i].tool_name = strdup(name->valuestring);
-                tool_uses[i].tool_input_json = cJSON_Print(input);
-                i++;
-            }
-        }
-    }
-
-    *tool_uses_out = tool_uses;
-    return i;
-}
-
-/*
- * Execute tools and return results
- */
-static content_block_t* execute_tools(agent_context_t *ctx, content_block_t *tool_uses, int count) {
-    content_block_t *results;
-    char *tool_result_str;
-    int i;
-
-    if (!ctx || !tool_uses || count == 0) {
-        return NULL;
-    }
-
-    results = (content_block_t*)calloc(count, sizeof(content_block_t));
-    if (!results) {
-        return NULL;
-    }
-
-    for (i = 0; i < count; i++) {
-        struct timeval start_time, end_time;
-        double elapsed;
-
-        /* Display tool call to stdout (always) */
-        tool_display_before(tool_uses[i].tool_name, tool_uses[i].tool_input_json);
-
-        /* Debug info to stderr */
-        if (ctx->config->debug) {
-            fprintf(stderr, "\n[Tool] Using %s\n", tool_uses[i].tool_name);
-        }
-
-        /* Check if tool needs approval */
-        if (approval_get_mode(&ctx->approval_ctx) != APPROVAL_MODE_AUTO &&
-            approval_needs_approval(tool_uses[i].tool_name)) {
-
-            /* Prompt user for approval */
-            if (!approval_prompt_user(tool_uses[i].tool_name, tool_uses[i].tool_input_json)) {
-                /* User denied - create error result */
-                results[i].type = CONTENT_TYPE_TOOL_RESULT;
-                results[i].tool_use_id = strdup(tool_uses[i].tool_use_id);
-                results[i].tool_result_content = strdup("Operation cancelled by user");
-                results[i].is_error = 1;
-
-                /* Display cancellation */
-                tool_display_after(tool_uses[i].tool_name,
-                                 results[i].tool_result_content,
-                                 1, -1);
-                continue;
-            }
-        }
-
-        /* Start timing */
-        gettimeofday(&start_time, NULL);
-
-        /* Execute tool via registry */
-        tool_result_str = registry_execute(
-            ctx->registry,
-            tool_uses[i].tool_name,
-            tool_uses[i].tool_input_json,
-            ctx->config
-        );
-
-        /* Calculate elapsed time */
-        gettimeofday(&end_time, NULL);
-        elapsed = (end_time.tv_sec - start_time.tv_sec) +
-                 (end_time.tv_usec - start_time.tv_usec) / 1000000.0;
-
-        if (!tool_result_str) {
-            /* Tool execution failed */
-            results[i].type = CONTENT_TYPE_TOOL_RESULT;
-            results[i].tool_use_id = strdup(tool_uses[i].tool_use_id);
-            results[i].tool_result_content = strdup("Tool execution failed");
-            results[i].is_error = 1;
-
-            /* Display failure */
-            tool_display_after(tool_uses[i].tool_name,
-                             results[i].tool_result_content,
-                             1, elapsed);
-
-            /* Debug info */
-            if (ctx->config->debug) {
-                fprintf(stderr, "[Error] Tool execution failed\n");
-            }
-        } else {
-            /* Tool succeeded */
-            results[i].type = CONTENT_TYPE_TOOL_RESULT;
-            results[i].tool_use_id = strdup(tool_uses[i].tool_use_id);
-            results[i].tool_result_content = tool_result_str;  /* Takes ownership */
-            results[i].is_error = 0;
-
-            /* Display success */
-            tool_display_after(tool_uses[i].tool_name,
-                             tool_result_str,
-                             0, elapsed);
-
-            /* Debug info */
-            if (ctx->config->debug) {
-                if (strlen(tool_result_str) > 200) {
-                    fprintf(stderr, "[Result] %.200s... (%zu bytes)\n", tool_result_str, strlen(tool_result_str));
-                } else {
-                    fprintf(stderr, "[Result] %s\n", tool_result_str);
-                }
-            }
-        }
-    }
-
-    return results;
-}
-
-/*
- * Send API request and get response
- */
-static int send_api_request(agent_context_t *ctx, cJSON **response_out) {
-    cJSON *root;
-    cJSON *tools_array;
-    char *tools_json_str;
-    char *messages_json_str;
-    char *request_body;
-    char *response_body;
-    size_t response_len;
-    int http_result;
-
-    if (!ctx || !response_out) {
-        return -1;
-    }
-
-    /* Build request JSON */
-    root = cJSON_CreateObject();
-    if (!root) {
-        return -1;
-    }
-
-    cJSON_AddStringToObject(root, "model", ctx->config->model);
-    cJSON_AddNumberToObject(root, "max_tokens", ctx->config->max_tokens);
-
-    /* Add tools */
-    tools_json_str = registry_get_tools_json(ctx->registry);
-    if (tools_json_str) {
-        tools_array = cJSON_Parse(tools_json_str);
-        if (tools_array) {
-            cJSON_AddItemToObject(root, "tools", tools_array);
-        }
-        free(tools_json_str);
-    }
-
-    /* Add messages */
-    messages_json_str = build_messages_json(ctx);
-    if (messages_json_str) {
-        cJSON *messages_array = cJSON_Parse(messages_json_str);
-        if (messages_array) {
-            cJSON_AddItemToObject(root, "messages", messages_array);
-        }
-        free(messages_json_str);
-    }
-
-    request_body = cJSON_Print(root);
-    cJSON_Delete(root);
-
-    if (!request_body) {
-        return -1;
-    }
-
-    /* Send HTTP request */
-    http_result = http_post_json("/v1/messages", request_body, &response_body, &response_len);
-    free(request_body);
-
-    if (http_result != 0) {
-        return -1;
-    }
-
-    /* Parse response */
-    *response_out = cJSON_Parse(response_body);
-    free(response_body);
-
-    return (*response_out) ? 0 : -1;
-}
-
-/*
- * Initialize agent context
- */
-int agent_init(agent_context_t *ctx, config_t *config, tool_registry_t *registry) {
-    if (!ctx || !config || !registry) {
-        return -1;
-    }
-
-    memset(ctx, 0, sizeof(agent_context_t));
-
-    ctx->state = AGENT_STATE_IDLE;
-    ctx->config = config;
-    ctx->registry = registry;
-
-    /* Set default config */
-    ctx->agent_config.max_iterations = DEFAULT_MAX_ITERATIONS;
-    ctx->agent_config.timeout_seconds = DEFAULT_TIMEOUT;
-    ctx->agent_config.verbose = 1;
-
-    /* Initialize approval context */
-    approval_init(&ctx->approval_ctx);
-
     return 0;
 }
 
-/*
- * Run agent with user query (ReAct loop)
- */
-int agent_run(agent_context_t *ctx, const char *user_query) {
-    cJSON *response;
-    content_block_t *tool_uses;
-    content_block_t *tool_results;
-    int tool_count;
-    char *final_text;
-    int i;
+static void print_text_blocks(const cJSON *content)
+{
+    const cJSON *b;
+    cJSON_ArrayForEach(b, content) {
+        const char *text = json_str(b, "text");
+        if (is_type(b, "text") && text != NULL && *text != '\0') {
+            md_print(text);
+        }
+    }
+}
 
-    if (!ctx || !user_query) {
+/* ------------------------------------------------------------------ */
+/* Public                                                              */
+/* ------------------------------------------------------------------ */
+
+int agent_init(agent_t *ag, config_t *config)
+{
+    memset(ag, 0, sizeof(*ag));
+    ag->config = config;
+    approval_init(&ag->approval, config->auto_approve);
+    ag->system_prompt = build_system_prompt();
+    if (ag->system_prompt == NULL || build_frame(ag) != 0) {
+        agent_cleanup(ag);
         return -1;
     }
+    return 0;
+}
 
-    /* Add initial user message */
-    if (add_text_message(ctx, "user", user_query) != 0) {
-        ctx->last_error = "Failed to add user message";
-        ctx->state = AGENT_STATE_ERROR;
-        return -1;
-    }
+void agent_reset(agent_t *ag)
+{
+    transcript_truncate(&ag->transcript, 0);    /* also resets compact_from */
+    free(ag->transcript.undo_json);
+    ag->transcript.undo_json = NULL;
+    approval_reset(&ag->approval);
+}
 
-    /* ReAct loop */
-    for (ctx->iteration = 0; ctx->iteration < ctx->agent_config.max_iterations; ctx->iteration++) {
-        /* 1. BUILD AND SEND API REQUEST */
-        ctx->state = AGENT_STATE_REASONING;
+void agent_cleanup(agent_t *ag)
+{
+    agent_reset(ag);
+    free(ag->transcript.msgs);
+    free(ag->req_prefix);
+    free(ag->req_suffix);
+    free(ag->system_prompt);
+    ag->transcript.msgs = NULL;
+    ag->transcript.cap = 0;
+    ag->req_prefix = NULL;
+    ag->req_suffix = NULL;
+    ag->system_prompt = NULL;
+}
 
-        if (send_api_request(ctx, &response) != 0) {
-            ctx->last_error = http_get_error();
-            ctx->state = AGENT_STATE_ERROR;
-            return -1;
-        }
-
-        /* 2. EXTRACT TOOL USES */
-        tool_count = extract_tool_uses(response, &tool_uses);
-
-        /* 3. DECISION POINT */
-        if (tool_count == 0) {
-            /* No tool uses - final response */
-            final_text = extract_text_content(response);
-
-            /* CRITICAL: Add assistant response to history before returning */
-            add_assistant_response(ctx, response);
-
-            /* Print final text */
-            if (final_text) {
-                cli_print_markdown(final_text);
-                free(final_text);
-            }
-
-            cJSON_Delete(response);
-            ctx->state = AGENT_STATE_COMPLETE;
-            return 0;
-        }
-
-        /* 4. ADD ASSISTANT RESPONSE TO HISTORY (with tool_use blocks) */
-        add_assistant_response(ctx, response);
-
-        /* 4.5. PRINT ANY TEXT CONTENT THAT CAME WITH THE TOOL USES */
-        final_text = extract_text_content(response);
-        if (final_text && strlen(final_text) > 0) {
-            cli_print_markdown(final_text);
-            free(final_text);
-        }
-
-        cJSON_Delete(response);
-        response = NULL;
-
-        /* 5. EXECUTE TOOLS */
-        ctx->state = AGENT_STATE_ACTING;
-        tool_results = execute_tools(ctx, tool_uses, tool_count);
-
-        if (!tool_results) {
-            /* Free tool_uses */
-            for (i = 0; i < tool_count; i++) {
-                free_content_block(&tool_uses[i]);
-            }
-            free(tool_uses);
-
-            ctx->last_error = "Failed to execute tools";
-            ctx->state = AGENT_STATE_ERROR;
-            return -1;
-        }
-
-        /* 6. ADD TOOL RESULTS TO HISTORY */
-        add_tool_results(ctx, tool_results, tool_count);
-
-        /* 7. CLEANUP tool_uses (tool_results now owned by history) */
-        for (i = 0; i < tool_count; i++) {
-            free_content_block(&tool_uses[i]);
-        }
-        free(tool_uses);
-
-        /* Continue loop */
-    }
-
-    /* Max iterations reached */
-    ctx->last_error = "Maximum iterations reached";
-    ctx->state = AGENT_STATE_ERROR;
-    return -1;
+const char *agent_error(const agent_t *ag)
+{
+    return ag->error[0] ? ag->error : "Unknown error";
 }
 
 /*
- * Clean up agent context
+ * Start a turn: add the user's text to the transcript. If the previous
+ * turn ended on tool results that were never sent (declined, interrupted),
+ * the text joins that user message, since the API requires user/assistant
+ * alternation; the message it replaced is kept in undo_json. *mark is
+ * where the turn starts, for turn_rollback.
  */
-void agent_cleanup(agent_context_t *ctx) {
-    int i;
+static int turn_begin(agent_t *ag, const char *user_text, int *mark)
+{
+    transcript_t *t = &ag->transcript;
+    cJSON *msg;
+    cJSON *content;
 
-    if (!ctx) {
-        return;
+    *mark = t->n;
+    free(t->undo_json);
+    t->undo_json = NULL;
+    if (transcript_last_is_user(t)) {
+        /* Rare: re-parse the last message, add the text, print it again. */
+        transcript_msg_t *m = &t->msgs[t->n - 1];
+        char *json = NULL;
+        msg = cJSON_Parse(m->json);
+        content = cJSON_GetObjectItem(msg, "content");
+        if (cJSON_IsArray(content)) {
+            cJSON_AddItemToArray(content, text_block(user_text));
+            json = cJSON_PrintUnformatted(msg);
+        }
+        cJSON_Delete(msg);
+        if (json == NULL) {
+            util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
+            return AGENT_ERR;
+        }
+        t->undo_json = m->json;
+        m->json = json;
+        m->len = strlen(json);
+        return AGENT_OK;
     }
-
-    /* Free messages */
-    for (i = 0; i < ctx->num_messages; i++) {
-        free_message(&ctx->messages[i]);
-    }
-    free(ctx->messages);
-
-    memset(ctx, 0, sizeof(agent_context_t));
+    msg = user_message(&content);
+    cJSON_AddItemToArray(content, text_block(user_text));
+    return transcript_append_and_free(ag, msg, 1) == 0 ? AGENT_OK : AGENT_ERR;
 }
 
 /*
- * Get last error message
+ * A turn failed. Nothing ran: forget the whole turn, so the next attempt
+ * starts clean. Something ran: the transcript must keep those results; if
+ * it ends on an assistant message, drop it (it may hold unanswered tool
+ * calls).
  */
-const char* agent_get_error(agent_context_t *ctx) {
-    if (!ctx) {
-        return "Invalid context";
+static void turn_rollback(agent_t *ag, int mark, int tools_ran)
+{
+    transcript_t *t = &ag->transcript;
+
+    if (!tools_ran) {
+        transcript_truncate(t, mark);
+        if (t->undo_json != NULL) {
+            transcript_msg_t *m = &t->msgs[t->n - 1];
+            free(m->json);
+            m->json = t->undo_json;
+            m->len = strlen(m->json);
+            t->undo_json = NULL;
+        }
+    } else if (t->n > 0 && !transcript_last_is_user(t)) {
+        transcript_truncate(t, t->n - 1);
     }
-    return ctx->last_error ? ctx->last_error : "Unknown error";
+}
+
+int agent_run(agent_t *ag, const char *user_text)
+{
+    transcript_t *t = &ag->transcript;
+    int mark;
+    int tools_ran = 0;
+    int iter;
+    int rc;
+
+    ag->error[0] = '\0';
+    util_clear_interrupt();
+    transcript_drop_compacted(t);
+    if (turn_begin(ag, user_text, &mark) != AGENT_OK) {
+        return AGENT_ERR;
+    }
+
+    for (iter = 0; iter < ag->config->max_iterations; iter++) {
+        cJSON *resp;
+        cJSON *content;
+        char stop_reason[32];
+        int flags;
+        int stop;
+
+        spinner_start(NULL);
+        rc = call_api(ag, &resp, &flags);
+        spinner_stop();
+        if (rc != AGENT_OK) {
+            goto fail;
+        }
+        note_usage(ag, resp);
+        /* Copy: resp is freed below. */
+        util_strncpy_safe(stop_reason, json_str(resp, "stop_reason") ?
+                          json_str(resp, "stop_reason") : "", sizeof(stop_reason));
+
+        if (strcmp(stop_reason, "refusal") == 0) {
+            /* Never run tools from a refused turn, and keep it out of the transcript. */
+            const char *cat = json_str(cJSON_GetObjectItem(resp, "stop_details"), "category");
+            if (!(flags & API_F_SHOWN)) print_text_blocks(cJSON_GetObjectItem(resp, "content"));
+            if (cat != NULL && cat[0] != '\0' && strlen(cat) < 40
+                && strspn(cat, "abcdefghijklmnopqrstuvwxyz_") == strlen(cat)) {
+                snprintf(ag->error, sizeof(ag->error), "The model declined to continue "
+                         "with this request (safety category: %s).", cat);
+            } else {
+                util_strncpy_safe(ag->error, "The model declined to continue with this "
+                                  "request.", sizeof(ag->error));
+            }
+            cJSON_Delete(resp);
+            rc = AGENT_ERR;
+            goto fail;
+        }
+
+        /* Keep the assistant message exactly as returned (printed once). */
+        content = cJSON_DetachItemFromObject(resp, "content");
+        cJSON_Delete(resp);
+        {
+            cJSON *msg = cJSON_CreateObject();
+            int r;
+            cJSON_AddStringToObject(msg, "role", "assistant");
+            cJSON_AddItemToObject(msg, "content", content);
+            r = transcript_append(t, msg, 0);
+            cJSON_DetachItemViaPointer(msg, content);
+            cJSON_Delete(msg);
+            if (r != 0) {
+                cJSON_Delete(content);
+                util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
+                rc = AGENT_ERR;
+                goto fail;
+            }
+        }
+        if (has_compaction(content)) {
+            t->compact_from = t->n - 1;     /* later requests start here */
+        }
+        if (!(flags & API_F_SHOWN)) print_text_blocks(content);
+
+        if (strcmp(stop_reason, "pause_turn") == 0) {
+            cJSON_Delete(content);
+            continue;   /* the server paused a long turn; send it back to resume */
+        }
+
+        if (strcmp(stop_reason, "max_tokens") == 0 ||
+            ((flags & API_F_BAD_INPUT) && has_tool_use(content))) {
+            cJSON *refused;
+            if (!has_tool_use(content)) {
+                cJSON_Delete(content);
+                printf("%s[response cut off: max_tokens (%d) reached; "
+                       "set CODEOSX_MAX_TOKENS to raise it]%s\n",
+                       term_c(C_YELLOW), ag->config->max_tokens, term_c(C_RESET));
+                return AGENT_OK;
+            }
+            /* The last tool call may be incomplete: answer all without running. */
+            refused = refuse_tool_calls(content,
+                "Not run: your response hit max_tokens, so this call may be "
+                "incomplete. Retry with smaller steps (e.g. shorter file "
+                "content, several edits).");
+            cJSON_Delete(content);
+            if (transcript_append_and_free(ag, refused, 1) != 0) {
+                rc = AGENT_ERR;
+                goto fail;
+            }
+            printf("%s[response cut off at max_tokens; asking the model to retry "
+                   "in smaller steps]%s\n", term_c(C_YELLOW), term_c(C_RESET));
+            continue;
+        }
+
+        if (!has_tool_use(content)) {
+            cJSON_Delete(content);
+            return AGENT_OK;    /* end_turn, stop_sequence, ... */
+        }
+
+        stop = 0;
+        {
+            cJSON *results = run_tools(ag, content, &stop, &tools_ran);
+            cJSON_Delete(content);
+            if (transcript_append_and_free(ag, results, 1) != 0) {
+                rc = AGENT_ERR;
+                goto fail;
+            }
+        }
+        if (stop) {
+            /* Results stay in the transcript; the next message is merged into them. */
+            if (util_interrupted()) return AGENT_INTERRUPTED;
+            return AGENT_OK;
+        }
+    }
+
+    snprintf(ag->error, sizeof(ag->error),
+             "Stopped after %d rounds of tool use (CODEOSX_MAX_ITERATIONS). "
+             "Send a message to continue.", ag->config->max_iterations);
+    return AGENT_ERR;
+
+fail:
+    turn_rollback(ag, mark, tools_ran);
+    if (rc == AGENT_INTERRUPTED) {
+        util_strncpy_safe(ag->error, "Interrupted", sizeof(ag->error));
+    }
+    return rc;
 }

@@ -7,53 +7,39 @@
  */
 
 #include "ask_user_ui.h"
-#include "../terminal.h"
+#include "../term.h"
 #include "../cJSON.h"
+#include "../util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define MIN(a,b) ((a) < (b) ? (a) : (b))
-#define MAX(a,b) ((a) > (b) ? (a) : (b))
-
-/* Global debug flag - controlled by --debug flag (non-static for external access) */
-int g_debug_enabled = 0;
-
-/* Debug output functions (C89 compliant - no variadic macros) */
-static void debug_log(const char *msg) {
-    if (g_debug_enabled) fprintf(stderr, "%s", msg);
-}
-
-static void debug_log_int(const char *msg, int val) {
-    if (g_debug_enabled) fprintf(stderr, msg, val);
-}
-
-static void debug_log_int2(const char *msg, int val1, int val2) {
-    if (g_debug_enabled) fprintf(stderr, msg, val1, val2);
-}
-
-static void debug_log_int3(const char *msg, int val1, int val2, int val3) {
-    if (g_debug_enabled) fprintf(stderr, msg, val1, val2, val3);
+/* Append ", " + text to a fixed buffer without overflowing it. */
+static void join_append(char *buf, size_t size, int *first, const char *text) {
+    size_t used;
+    used = strlen(buf);
+    if (!*first && used + 2 < size) {
+        memcpy(buf + used, ", ", 3);
+        used += 2;
+    }
+    if (used < size - 1) {
+        strncpy(buf + used, text, size - 1 - used);
+        buf[size - 1] = '\0';
+    }
+    *first = 0;
 }
 
 /* Forward declarations */
-static int parse_option(cJSON *option_json, option_t *opt);
-static void render_question_inline(ui_state_t *state);
-static void render_confirmation(ui_state_t *state);
-static int count_confirmation_lines(ui_state_t *state);
+static int parse_option(cJSON *option_json, ask_option_t *opt);
+static void render_question_inline(ask_state_t *state);
+static void render_confirmation(ask_state_t *state);
+static int count_confirmation_lines(ask_state_t *state);
 static void clear_ui_lines(int num_lines);
-
-/*
- * Enable or disable debug output
- */
-void ask_user_ui_set_debug(int debug) {
-    g_debug_enabled = debug;
-}
 
 /*
  * Parse a single option from JSON
  */
-static int parse_option(cJSON *option_json, option_t *opt) {
+static int parse_option(cJSON *option_json, ask_option_t *opt) {
     cJSON *label;
     cJSON *description;
 
@@ -79,8 +65,7 @@ static int parse_option(cJSON *option_json, option_t *opt) {
 /*
  * Parse questions from JSON input
  */
-int parse_questions(const char *input_json, ui_state_t *state) {
-    cJSON *root;
+int ask_parse(const cJSON *root, ask_state_t *state) {
     cJSON *questions_array;
     cJSON *question_obj;
     cJSON *question_text;
@@ -90,33 +75,20 @@ int parse_questions(const char *input_json, ui_state_t *state) {
     cJSON *option_json;
     int q_idx;
     int opt_idx;
-    question_t *q;
+    ask_question_t *q;
 
-    if (!input_json || !state) {
-        fprintf(stderr, "[DEBUG parse_questions] NULL input or state\n");
-        return -1;
-    }
+    if (!root || !state) return -1;
 
-    memset(state, 0, sizeof(ui_state_t));
-
-    root = cJSON_Parse(input_json);
-    if (!root) {
-        fprintf(stderr, "[DEBUG parse_questions] Failed to parse JSON\n");
-        return -1;
-    }
+    memset(state, 0, sizeof(ask_state_t));
 
     questions_array = cJSON_GetObjectItem(root, "questions");
-    if (!cJSON_IsArray(questions_array)) {
-        fprintf(stderr, "[DEBUG parse_questions] 'questions' is not an array or missing\n");
-        cJSON_Delete(root);
-        return -1;
-    }
+    if (!cJSON_IsArray(questions_array)) return -1;
 
     state->num_questions = 0;
     q_idx = 0;
 
     cJSON_ArrayForEach(question_obj, questions_array) {
-        if (q_idx >= MAX_QUESTIONS) break;
+        if (q_idx >= ASK_MAX_QUESTIONS) break;
 
         q = &state->questions[q_idx];
 
@@ -147,7 +119,7 @@ int parse_questions(const char *input_json, ui_state_t *state) {
         opt_idx = 0;
 
         cJSON_ArrayForEach(option_json, options_array) {
-            if (opt_idx >= MAX_OPTIONS - 1) break;
+            if (opt_idx >= ASK_MAX_OPTIONS - 1) break;
 
             if (parse_option(option_json, &q->options[opt_idx]) == 0) {
                 opt_idx++;
@@ -171,7 +143,6 @@ int parse_questions(const char *input_json, ui_state_t *state) {
         state->num_questions++;
     }
 
-    cJSON_Delete(root);
     return (state->num_questions > 0) ? 0 : -1;
 }
 
@@ -181,13 +152,11 @@ int parse_questions(const char *input_json, ui_state_t *state) {
  */
 static void clear_ui_lines(int num_lines) {
     int i;
-    debug_log_int("[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
 
     /* Move up to the top of what we want to clear */
     for (i = 0; i < num_lines; i++) {
         printf("\033[A");  /* Move up one line */
     }
-    debug_log_int("[DEBUG] Moved up %d lines\n", num_lines);
 
     /* Now clear each line, moving down as we go */
     for (i = 0; i < num_lines; i++) {
@@ -196,7 +165,6 @@ static void clear_ui_lines(int num_lines) {
             printf("\n");      /* Move to next line (except on last line) */
         }
     }
-    debug_log_int("[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
 
     /* Move back up to the top to start rendering */
     /* We cleared N lines, cursor is at the last cleared line */
@@ -205,118 +173,139 @@ static void clear_ui_lines(int num_lines) {
         printf("\033[A");  /* Move up one line */
     }
     printf("\r");  /* Move to column 0 */
-    debug_log_int("[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
 
     fflush(stdout);
 }
 
 /*
+ * Glyphs: Unicode where the terminal can show it (UTF-8 locale, not
+ * TERM=dumb), plain ASCII otherwise.
+ */
+typedef struct {
+    const char *cursor;     /* before the highlighted option */
+    const char *check;      /* in a ticked [ ] box */
+    const char *marker;     /* after the highlighted option */
+    const char *answer;     /* before an answer on the review screen */
+    const char *updown;
+    const char *left;
+    const char *sep;
+} glyphs_t;
+
+static const glyphs_t GLYPHS_UTF8 = {
+    "\xe2\x9d\xaf", "\xe2\x9c\x94", "\xe2\x86\x90", "\xe2\x86\x92",   /* ❯ ✔ ← → */
+    "\xe2\x86\x91\xe2\x86\x93", "\xe2\x86\x90", "\xc2\xb7"             /* ↑↓ ← · */
+};
+static const glyphs_t GLYPHS_ASCII = { ">", "x", "<", "->", "Up/Down", "Left", "-" };
+
+static const glyphs_t *glyphs(void) {
+    return term_utf8() ? &GLYPHS_UTF8 : &GLYPHS_ASCII;
+}
+
+/*
  * Render question inline (simplified, no full-screen takeover)
  */
-static void render_question_inline(ui_state_t *state) {
-    question_t *q;
+static void render_question_inline(ask_state_t *state) {
+    ask_question_t *q;
     int i;
-    option_t *opt;
-    int term_width;
+    ask_option_t *opt;
+    int width;
     int max_desc_len;
+    const glyphs_t *g = glyphs();
 
     q = &state->questions[state->current_question];
-    term_width = terminal_get_width();
+    width = term_width();
 
     /* Reserve space for description indentation and formatting */
-    max_desc_len = (term_width > 70) ? (term_width - 10) : 60;
+    max_desc_len = (width > 70) ? (width - 10) : 60;
 
     /* Question header with progress */
-    printf("\r\033[1m[Question %d/%d", state->current_question + 1, state->num_questions);
+    printf("\r%s[Question %d/%d", term_c(C_BOLD), state->current_question + 1,
+           state->num_questions);
     if (q->header) {
-        printf(" - %s", q->header);
+        printf(" - ");
+        term_safe(q->header, 0);
     }
-    printf("]\033[0m\n");
+    printf("]%s\n", term_c(C_RESET));
 
     /* Question text */
-    printf("\n%s\n\n", q->question);
+    printf("\n");
+    term_safe(q->question, 0);
+    printf("\n\n");
 
     /* Options */
     for (i = 0; i < q->num_options; i++) {
         opt = &q->options[i];
 
-        /* Cursor */
+        /* Cursor (the highlighted line is bold up to the marker) */
         if (i == q->current_selection) {
-            printf("\r\033[1m❯ ");  /* Bold arrow */
+            printf("\r%s%s ", term_c(C_BOLD), g->cursor);
         } else {
             printf("\r  ");
         }
 
         /* Checkbox or number */
         if (q->multiSelect) {
-            printf("[%s] ", opt->selected ? "✔" : " ");
+            printf("[%s] ", opt->selected ? g->check : " ");
         } else {
             printf("%d. ", i + 1);
         }
 
         /* Label */
-        printf("%s", opt->label);
+        term_safe(opt->label, 0);
 
         /* Selection marker */
         if (i == q->current_selection) {
-            printf(" \033[2m←\033[0m");  /* Dim arrow */
+            printf(" %s%s%s", term_c(C_DIM), g->marker, term_c(C_RESET));
         }
 
         printf("\n");
 
-        /* Description (if present and not too long) */
+        /* Description, truncated to fit */
         if (opt->description) {
-            int desc_len = strlen(opt->description);
-            if (desc_len < max_desc_len) {
-                printf("\r     \033[2m%s\033[0m\n", opt->description);
-            } else {
-                /* Truncate if too long */
-                printf("\r     \033[2m");
-                {
-                    int j;
-                    int print_len = max_desc_len - 3;  /* Reserve space for "..." */
-                    for (j = 0; j < print_len && j < desc_len; j++) {
-                        putchar(opt->description[j]);
-                    }
-                }
-                printf("...\033[0m\n");
-            }
+            int desc_len = (int)strlen(opt->description);
+            printf("\r     %s", term_c(C_DIM));
+            term_safe(opt->description,
+                      desc_len < max_desc_len ? 0 : (size_t)(max_desc_len - 3));
+            printf("%s\n", term_c(C_RESET));
         }
     }
 
     /* Instructions */
-    printf("\n\r\033[2m");
+    printf("\n\r%s%s: Navigate %s ", term_c(C_DIM), g->updown, g->sep);
     if (q->multiSelect) {
-        printf("↑↓: Navigate · Enter: Toggle · Tab: Next question · Esc: Cancel");
+        printf("Enter: Toggle %s Tab: Next question", g->sep);
     } else {
-        printf("↑↓: Navigate · Enter/Tab: Next question · Esc: Cancel");
+        printf("Enter/Tab: Next question");
     }
-    printf("\033[0m\n");
+    printf(" %s Esc: Cancel%s\n", g->sep, term_c(C_RESET));
     fflush(stdout);
 }
 
 /*
  * Render confirmation screen showing all answers
  */
-static void render_confirmation(ui_state_t *state) {
+static void render_confirmation(ask_state_t *state) {
     int i;
     int j;
-    question_t *q;
+    ask_question_t *q;
     char answer_buffer[4096];
     int first;
+    const glyphs_t *g = glyphs();
 
     /* Header */
-    printf("\r\033[1m[Review Your Answers]\033[0m\n\n");
+    printf("\r%s[Review Your Answers]%s\n\n", term_c(C_BOLD), term_c(C_RESET));
 
     /* Show each question and its answer */
     for (i = 0; i < state->num_questions; i++) {
         q = &state->questions[i];
 
         /* Question */
-        printf("\r\033[1m%d. %s\033[0m\n", i + 1, q->question);
+        printf("\r%s%d. ", term_c(C_BOLD), i + 1);
+        term_safe(q->question, 0);
+        printf("%s\n", term_c(C_RESET));
 
         /* Answer */
-        printf("\r   \033[32m→\033[0m ");  /* Green arrow */
+        printf("\r   %s%s%s ", term_c(C_GREEN), g->answer, term_c(C_RESET));
 
         if (q->multiSelect) {
             /* Build comma-separated list of selected options */
@@ -324,33 +313,31 @@ static void render_confirmation(ui_state_t *state) {
             first = 1;
             for (j = 0; j < q->num_options; j++) {
                 if (q->options[j].selected) {
-                    if (!first) {
-                        strcat(answer_buffer, ", ");
-                    }
-                    strcat(answer_buffer, q->options[j].label);
-                    first = 0;
+                    join_append(answer_buffer, sizeof(answer_buffer), &first,
+                                q->options[j].label);
                 }
             }
             if (answer_buffer[0] == '\0') {
-                printf("\033[2m(none selected)\033[0m");
+                printf("%s(none selected)%s", term_c(C_DIM), term_c(C_RESET));
             } else {
-                printf("%s", answer_buffer);
+                term_safe(answer_buffer, 0);
             }
         } else {
             /* Single select or custom answer */
             if (q->answer) {
-                printf("%s", q->answer);
+                term_safe(q->answer, 0);
             } else if (q->custom_answer) {
-                printf("%s", q->custom_answer);
+                term_safe(q->custom_answer, 0);
             } else {
-                printf("\033[2m(no answer)\033[0m");
+                printf("%s(no answer)%s", term_c(C_DIM), term_c(C_RESET));
             }
         }
         printf("\n\n");
     }
 
     /* Instructions */
-    printf("\r\033[2mEnter: Submit · ←: Go back and edit · Esc: Cancel\033[0m\n");
+    printf("\r%sEnter: Submit %s %s: Go back and edit %s Esc: Cancel%s\n", term_c(C_DIM),
+           g->sep, g->left, g->sep, term_c(C_RESET));
     fflush(stdout);
 }
 
@@ -358,7 +345,7 @@ static void render_confirmation(ui_state_t *state) {
  * Count lines for confirmation screen
  * MUST match render_confirmation() exactly!
  */
-static int count_confirmation_lines(ui_state_t *state) {
+static int count_confirmation_lines(ask_state_t *state) {
     int lines;
     int i;
 
@@ -375,7 +362,6 @@ static int count_confirmation_lines(ui_state_t *state) {
     /* Instructions line */
     lines += 1;
 
-    debug_log_int("[DEBUG] count_confirmation_lines: total=%d\n", lines);
     return lines;
 }
 
@@ -383,47 +369,36 @@ static int count_confirmation_lines(ui_state_t *state) {
  * Count lines that will be rendered
  * MUST match render_question_inline() exactly!
  */
-static int count_render_lines(ui_state_t *state) {
-    question_t *q;
+static int count_render_lines(ask_state_t *state) {
+    ask_question_t *q;
     int lines;
     int i;
-    int term_width;
-    int max_desc_len;
-    int total;
 
     q = &state->questions[state->current_question];
-    term_width = terminal_get_width();
-
-    /* Use same logic as render function */
-    max_desc_len = (term_width > 70) ? (term_width - 10) : 60;
 
     /* Header section: header + blank + question + blank = 4 lines */
     lines = 4;
 
-    /* Options */
+    /* Options, and a line for each description (truncated to fit) */
     for (i = 0; i < q->num_options; i++) {
-        lines++;  /* Option line */
-        /* Description line - use same check as render! */
+        lines++;
         if (q->options[i].description) {
-            lines++;  /* Always count description if it exists (we truncate if needed) */
+            lines++;
         }
     }
 
     /* Blank line + instructions line = 2 lines */
-    total = lines + 2;
-    debug_log_int3("[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
-            term_width, max_desc_len, total);
-    return total;
+    return lines + 2;
 }
 
 /*
  * Handle custom text input (restores line buffering temporarily)
  */
-static int handle_custom_input(question_t *q, terminal_state_t *term_state) {
+static int handle_custom_input(ask_question_t *q) {
     char buffer[1024];
 
     /* Restore normal mode for text input */
-    terminal_restore_mode(term_state);
+    term_raw_off();
 
     printf("\nEnter your answer: ");
     fflush(stdout);
@@ -434,30 +409,29 @@ static int handle_custom_input(question_t *q, terminal_state_t *term_state) {
             q->custom_answer = strdup(buffer);
 
             /* Re-enable raw mode */
-            terminal_enable_raw_mode(term_state);
+            term_raw_on();
             return 0;
         }
     }
 
     /* Re-enable raw mode */
-    terminal_enable_raw_mode(term_state);
+    term_raw_on();
     return -1;
 }
 
 /*
  * Run interactive UI (inline, non-invasive)
  */
-int run_interactive_ui(ui_state_t *state) {
-    terminal_state_t term_state;
+int ask_run(ask_state_t *state) {
     int key;
-    question_t *q;
+    ask_question_t *q;
     int done;
     int lines_rendered;
 
     if (!state || state->num_questions == 0) return -1;
 
     /* Enable raw mode */
-    if (terminal_enable_raw_mode(&term_state) != 0) {
+    if (term_raw_on() != 0) {
         return -1;
     }
 
@@ -471,7 +445,7 @@ int run_interactive_ui(ui_state_t *state) {
     lines_rendered = count_render_lines(state);
 
     while (!done) {
-        key = terminal_read_key();
+        key = term_read_key();
 
         /* Handle confirmation screen separately */
         if (state->in_review) {
@@ -529,13 +503,12 @@ int run_interactive_ui(ui_state_t *state) {
 
             case KEY_SPACE:
                 /* Space key disabled - use Enter to toggle in multi-select */
-                debug_log("[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
                 break;
 
             case KEY_ENTER:
                 /* Handle custom text input first */
                 if (q->has_custom_option && q->current_selection == q->num_options - 1) {
-                    if (handle_custom_input(q, &term_state) != 0) {
+                    if (handle_custom_input(q) != 0) {
                         break;
                     }
                     /* After custom input, advance to next question */
@@ -554,8 +527,6 @@ int run_interactive_ui(ui_state_t *state) {
                 } else if (q->multiSelect) {
                     /* Multi-select: toggle checkbox, DON'T advance */
                     q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
-                    debug_log_int2("[DEBUG] Enter toggled option %d to selected=%d\n",
-                            q->current_selection, q->options[q->current_selection].selected);
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
                     lines_rendered = count_render_lines(state);
@@ -585,7 +556,6 @@ int run_interactive_ui(ui_state_t *state) {
                     /* Single-select: record current selection */
                     if (q->has_custom_option && q->current_selection == q->num_options - 1) {
                         /* Don't auto-advance for custom input, user must type */
-                        debug_log("[DEBUG] Tab on custom option - ignored\n");
                         break;
                     }
                     q->answer = strdup(q->options[q->current_selection].label);
@@ -629,7 +599,7 @@ int run_interactive_ui(ui_state_t *state) {
         clear_ui_lines(lines_rendered);
     }
 
-    terminal_restore_mode(&term_state);
+    term_raw_off();
 
     return state->submitted ? 0 : -1;
 }
@@ -637,72 +607,55 @@ int run_interactive_ui(ui_state_t *state) {
 /*
  * Build answers JSON from state
  */
-char* build_answers_json(ui_state_t *state) {
-    cJSON *root;
-    cJSON *answers;
-    char *json_str;
+char* ask_answers_text(ask_state_t *state) {
+    strbuf_t sb;
     int i;
     int j;
-    question_t *q;
-    char answer_buffer[4096];
     int first;
+    ask_question_t *q;
 
     if (!state) return NULL;
-
-    root = cJSON_CreateObject();
-    cJSON_AddBoolToObject(root, "success", state->submitted ? 1 : 0);
-
-    answers = cJSON_CreateObject();
-
+    strbuf_init(&sb);
+    strbuf_appends(&sb, "The user answered:\n");
     for (i = 0; i < state->num_questions; i++) {
         q = &state->questions[i];
-
+        strbuf_appendf(&sb, "%d. ", i + 1);
+        strbuf_appends(&sb, q->question);
+        strbuf_appends(&sb, "\n   -> ");
+        first = 1;
         if (q->multiSelect) {
-            /* Build comma-separated list of selected options */
-            answer_buffer[0] = '\0';
-            first = 1;
-
             for (j = 0; j < q->num_options - q->has_custom_option; j++) {
                 if (q->options[j].selected) {
-                    if (!first) strcat(answer_buffer, ", ");
-                    strcat(answer_buffer, q->options[j].label);
+                    if (!first) strbuf_appends(&sb, ", ");
+                    strbuf_appends(&sb, q->options[j].label);
                     first = 0;
                 }
             }
-
             if (q->custom_answer) {
-                if (!first) strcat(answer_buffer, ", ");
-                strcat(answer_buffer, q->custom_answer);
+                if (!first) strbuf_appends(&sb, ", ");
+                strbuf_appends(&sb, q->custom_answer);
+                first = 0;
             }
-
-            if (strlen(answer_buffer) > 0) {
-                cJSON_AddStringToObject(answers, q->question, answer_buffer);
-            }
-        } else {
-            /* Single answer */
-            if (q->custom_answer) {
-                cJSON_AddStringToObject(answers, q->question, q->custom_answer);
-            } else if (q->answer) {
-                cJSON_AddStringToObject(answers, q->question, q->answer);
-            }
+        } else if (q->custom_answer) {
+            strbuf_appends(&sb, q->custom_answer);
+            first = 0;
+        } else if (q->answer) {
+            strbuf_appends(&sb, q->answer);
+            first = 0;
         }
+        if (first) strbuf_appends(&sb, "(no answer)");
+        strbuf_appends(&sb, "\n");
     }
-
-    cJSON_AddItemToObject(root, "answers", answers);
-
-    json_str = cJSON_Print(root);
-    cJSON_Delete(root);
-
-    return json_str;
+    return strbuf_detach(&sb);
 }
 
 /*
  * Free UI state
  */
-void free_ui_state(ui_state_t *state) {
+void ask_free(ask_state_t *state) {
     int i;
     int j;
-    question_t *q;
+    ask_question_t *q;
 
     if (!state) return;
 
@@ -720,5 +673,5 @@ void free_ui_state(ui_state_t *state) {
         }
     }
 
-    memset(state, 0, sizeof(ui_state_t));
+    memset(state, 0, sizeof(ask_state_t));
 }

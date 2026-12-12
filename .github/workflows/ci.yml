@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (warnings are errors)
+        run: make -j4 CC=${{ matrix.cc }} CFLAGS=-Werror
+      - name: Size
+        run: make size
+      - name: Offline tests
+        run: make test
+      - name: Offline tests under ASan/UBSan
+        run: |
+          make clean
+          make -j4 CC=${{ matrix.cc }} SANITIZE=1
+          make test
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: libFuzzer runtime
+        run: |
+          printf 'int LLVMFuzzerTestOneInput(const char *d, unsigned long n) { return 0; }\n' > /tmp/t.c
+          if ! clang -fsanitize=fuzzer,address,undefined /tmp/t.c -o /tmp/t; then
+            v=$(clang -dumpversion | cut -d. -f1)
+            sudo apt-get update && sudo apt-get install -y libclang-rt-$v-dev
+          fi
+      - name: Build fuzz targets (clang, libFuzzer, ASan/UBSan)
+        run: make -j4 fuzz CC=clang FUZZ_ENGINE=libfuzzer
+      - name: Seed corpora and regression inputs
+        run: make fuzz-check CC=clang FUZZ_ENGINE=libfuzzer
+      - name: Fuzz each target for 60 s
+        run: make fuzz-run CC=clang FUZZ_ENGINE=libfuzzer FUZZ_SECONDS=60
+      - name: Portable driver still builds and runs (gcc)
+        run: |
+          make -j4 fuzz CC=gcc
+          make fuzz-check CC=gcc
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: build/fuzz/artifacts/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (warnings are errors)
+        run: make -j4 CFLAGS=-Werror
+      - name: Offline tests (including the real Keychain)
+        run: CODEOSX_TEST_KEYCHAIN=1 make test
+      - name: Universal release binary
+        run: |
+          make release
+          lipo -info build/codeosx
+          ls -l build/codeosx
+      - name: Size gate (universal binary, both slices)
+        run: |
+          size=$(stat -f %z build/codeosx)
+          echo "universal binary: $size bytes"
+          test "$size" -le 600000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codeosx-macos-universal
+          path: build/codeosx

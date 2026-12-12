@@ -1,8 +1,5 @@
 /*
- * config.h - Configuration management for CodeOSX
- *
- * Handles loading environment variables, validating API keys,
- * and setting default values for all configuration options.
+ * config.h - Configuration for CodeOSX (environment variables + flags)
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -10,65 +7,62 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-#define MAX_API_KEY_LEN 256
+#define CODEOSX_VERSION "0.1.0-dev"
+
+#define MAX_API_KEY_LEN 512
 #define MAX_HOST_LEN 256
 #define MAX_MODEL_LEN 128
-#define MAX_PATH_LEN 512
-#define MAX_AGENT_LEN 64
+#define MAX_PATH_LEN 1024
 
-/* HTTP buffer sizes */
-#define HTTP_SEND_BUF_SIZE    8192
-#define HTTP_RECV_BUF_SIZE    65536
+#define DEFAULT_MODEL           "claude-opus-5-5"
+#define DEFAULT_MAX_TOKENS      64000   /* streamed: long replies are fine */
+#define DEFAULT_MAX_TOKENS_JSON 16000   /* CODEOSX_STREAM=0: one blocking read */
+#define DEFAULT_EFFORT          "high"
+#define DEFAULT_MAX_ITERATIONS  50
+#define DEFAULT_MAX_RETRIES     4
+#define DEFAULT_TIMEOUT_S       600     /* idle: no bytes from the server for this long */
+#define DEFAULT_BASH_TIMEOUT_S  120
+#define DEFAULT_COMPACT_AT      500000  /* input tokens, counted by the API */
 
-/* Error codes for HTTP/TLS operations */
-#define COSX_OK              0
-#define COSX_ERR_SOCKET      -1
-#define COSX_ERR_TLS         -2
-#define COSX_ERR_HTTP        -3
-#define COSX_ERR_JSON        -4
-#define COSX_ERR_API         -5
-#define COSX_ERR_TIMEOUT     -6
-#define COSX_ERR_CERT        -7
-#define COSX_ERR_MEMORY      -8
-#define COSX_ERR_IO          -9
+/* config_t.fsync_mode: how write_file/edit_file make data durable before the rename */
+#define FILES_SYNC_NONE   0   /* fastest; a crash can leave a short file */
+#define FILES_SYNC_FSYNC  1   /* fsync() (default) */
+#define FILES_SYNC_FULL   2   /* F_FULLFSYNC on Mac OS X: also flushes the drive cache */
 
-/*
- * Configuration structure for CodeOSX
- */
+#define KEY_FROM_NONE    0      /* not found yet: see apikey_resolve() */
+#define KEY_FROM_ENV     1      /* ANTHROPIC_API_KEY */
+#define KEY_FROM_SAVED   2      /* saved earlier (Keychain or key file) */
+#define KEY_FROM_PROMPT  3      /* typed or pasted at startup, then saved */
+
 typedef struct {
     char api_key[MAX_API_KEY_LEN];
+    int api_key_source;     /* KEY_FROM_*: where api_key came from */
     char api_host[MAX_HOST_LEN];
     int api_port;
     int use_https;
     char model[MAX_MODEL_LEN];
     int max_tokens;
-    int prompt_caching;
+    char effort[8];         /* output_config.effort; "" lets the API choose */
     int max_iterations;
-    char history_file[MAX_PATH_LEN];
-    char current_agent[MAX_AGENT_LEN];
-    int debug;  /* Enable debug output to stderr */
+    int max_retries;
+    int timeout_s;
+    int bash_timeout_s;
+    char ca_file[MAX_PATH_LEN];
+    int fsync_mode;         /* FILES_SYNC_*: CODEOSX_FSYNC=0|1|full */
+    int fallbacks;          /* server-side model fallback (CODEOSX_FALLBACKS) */
+    int stream;             /* SSE streaming responses (CODEOSX_STREAM, default 1) */
+    long compact_at;        /* input tokens that trigger server-side compaction; 0 off */
+    int auto_approve;       /* skip approval prompts (--yes) */
+    int debug;              /* debug output to stderr (--debug) */
 } config_t;
 
 /*
- * Loads configuration from environment variables.
- *
- * Reads ANTHROPIC_API_KEY, CODEOSX_* environment variables and
- * populates the config struct with values or defaults.
- *
- * @param config Pointer to config_t struct to populate
- * @return 0 on success, -1 if API key missing or invalid
+ * Load configuration from the environment. Prints a helpful message to
+ * stderr and returns -1 if something required is missing or invalid.
  */
 int config_load(config_t *config);
 
-/*
- * Validates an API key format.
- *
- * Checks that the API key starts with "sk-ant-" and has
- * a minimum length.
- *
- * @param api_key The API key string to validate
- * @return 1 if valid, 0 if invalid
- */
+/* Returns 1 if the key looks usable (non-empty, printable, no spaces). */
 int config_validate_api_key(const char *api_key);
 
 #endif /* CONFIG_H */

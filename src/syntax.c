@@ -7,19 +7,20 @@
  */
 
 #include "syntax.h"
+#include "term.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 
-/* ANSI color codes (8-color compatible) */
-#define COLOR_KEYWORD      "\033[34m"  /* Blue */
-#define COLOR_TYPE         "\033[36m"  /* Cyan */
-#define COLOR_STRING       "\033[32m"  /* Green */
-#define COLOR_NUMBER       "\033[33m"  /* Yellow */
-#define COLOR_COMMENT      "\033[2m"   /* Dim */
-#define COLOR_PREPROCESSOR "\033[33m"  /* Yellow */
-#define COLOR_CONSTANT     "\033[35m"  /* Magenta */
-#define COLOR_RESET        "\033[0m"
+/* Colours by role (8-colour compatible) */
+#define COLOR_KEYWORD      C_BLUE
+#define COLOR_TYPE         C_CYAN
+#define COLOR_STRING       C_GREEN
+#define COLOR_NUMBER       C_YELLOW
+#define COLOR_COMMENT      C_DIM
+#define COLOR_PREPROCESSOR C_YELLOW
+#define COLOR_CONSTANT     C_MAGENTA
+#define COLOR_RESET        C_RESET
 
 /* Lexer states */
 typedef enum {
@@ -40,136 +41,110 @@ static char *highlight_generic(const char *code, language_id_t lang);
 
 /* ======================== Keyword Tables ======================== */
 
+/*
+ * Word lists are packed "a\0b\0...\0\0" strings, not pointer arrays: no
+ * relocations, no writable data, and half the size.
+ */
 /* C keywords */
-static const char *C_KEYWORDS[] = {
-    "auto", "break", "case", "char", "const", "continue", "default", "do",
-    "double", "else", "enum", "extern", "float", "for", "goto", "if",
-    "int", "long", "register", "return", "short", "signed", "sizeof", "static",
-    "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
-    NULL
-};
+static const char C_KEYWORDS[] =
+    "auto\0" "break\0" "case\0" "char\0" "const\0" "continue\0" "default\0"
+    "do\0" "double\0" "else\0" "enum\0" "extern\0" "float\0" "for\0" "goto\0"
+    "if\0" "int\0" "long\0" "register\0" "return\0" "short\0" "signed\0"
+    "sizeof\0" "static\0" "struct\0" "switch\0" "typedef\0" "union\0"
+    "unsigned\0" "void\0" "volatile\0" "while\0";
 
 /* C types */
-static const char *C_TYPES[] = {
-    "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
-    "int8_t", "int16_t", "int32_t", "int64_t",
-    "uint8_t", "uint16_t", "uint32_t", "uint64_t",
-    "FILE", "NULL",
-    NULL
-};
+static const char C_TYPES[] =
+    "size_t\0" "ssize_t\0" "ptrdiff_t\0" "intptr_t\0" "uintptr_t\0" "int8_t\0"
+    "int16_t\0" "int32_t\0" "int64_t\0" "uint8_t\0" "uint16_t\0" "uint32_t\0"
+    "uint64_t\0" "FILE\0" "NULL\0";
 
-/* C++ keywords (includes C keywords) */
-static const char *CPP_KEYWORDS[] = {
-    "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
-    "bool", "break", "case", "catch", "char", "char16_t", "char32_t", "class",
-    "compl", "const", "constexpr", "const_cast", "continue", "decltype", "default",
-    "delete", "do", "double", "dynamic_cast", "else", "enum", "explicit", "export",
-    "extern", "false", "float", "for", "friend", "goto", "if", "inline", "int",
-    "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq", "nullptr",
-    "operator", "or", "or_eq", "private", "protected", "public", "register",
-    "reinterpret_cast", "return", "short", "signed", "sizeof", "static",
-    "static_assert", "static_cast", "struct", "switch", "template", "this",
-    "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
-    "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t",
-    "while", "xor", "xor_eq",
-    NULL
-};
+/* C++ additions (C keywords are checked too) */
+static const char CPP_KEYWORDS[] =
+    "alignas\0" "alignof\0" "and\0" "and_eq\0" "asm\0" "bitand\0" "bitor\0"
+    "bool\0" "catch\0" "char16_t\0" "char32_t\0" "class\0" "compl\0"
+    "constexpr\0" "const_cast\0" "decltype\0" "delete\0" "dynamic_cast\0"
+    "explicit\0" "export\0" "false\0" "friend\0" "inline\0" "mutable\0"
+    "namespace\0" "new\0" "noexcept\0" "not\0" "not_eq\0" "nullptr\0"
+    "operator\0" "or\0" "or_eq\0" "private\0" "protected\0" "public\0"
+    "reinterpret_cast\0" "static_assert\0" "static_cast\0" "template\0"
+    "this\0" "thread_local\0" "throw\0" "true\0" "try\0" "typeid\0"
+    "typename\0" "using\0" "virtual\0" "wchar_t\0" "xor\0" "xor_eq\0";
 
-/* Objective-C keywords (includes C keywords) */
-static const char *OBJC_KEYWORDS[] = {
-    "auto", "break", "case", "char", "const", "continue", "default", "do",
-    "double", "else", "enum", "extern", "float", "for", "goto", "if",
-    "int", "long", "register", "return", "short", "signed", "sizeof", "static",
-    "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
-    "@interface", "@implementation", "@protocol", "@end", "@private", "@protected",
-    "@public", "@class", "@selector", "@encode", "@synchronized", "@try", "@catch",
-    "@finally", "@throw", "@property", "@synthesize", "@dynamic", "@required",
-    "@optional", "id", "nil", "YES", "NO", "self", "super",
-    NULL
-};
+/* Objective-C additions (C keywords are checked too) */
+static const char OBJC_KEYWORDS[] =
+    "@interface\0" "@implementation\0" "@protocol\0" "@end\0" "@private\0"
+    "@protected\0" "@public\0" "@class\0" "@selector\0" "@encode\0"
+    "@synchronized\0" "@try\0" "@catch\0" "@finally\0" "@throw\0"
+    "@property\0" "@synthesize\0" "@dynamic\0" "@required\0" "@optional\0"
+    "id\0" "nil\0" "YES\0" "NO\0" "self\0" "super\0";
 
 /* Python keywords */
-static const char *PYTHON_KEYWORDS[] = {
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break",
-    "class", "continue", "def", "del", "elif", "else", "except", "finally",
-    "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
-    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
-    NULL
-};
+static const char PYTHON_KEYWORDS[] =
+    "False\0" "None\0" "True\0" "and\0" "as\0" "assert\0" "async\0" "await\0"
+    "break\0" "class\0" "continue\0" "def\0" "del\0" "elif\0" "else\0"
+    "except\0" "finally\0" "for\0" "from\0" "global\0" "if\0" "import\0"
+    "in\0" "is\0" "lambda\0" "nonlocal\0" "not\0" "or\0" "pass\0" "raise\0"
+    "return\0" "try\0" "while\0" "with\0" "yield\0";
 
 /* Python builtins */
-static const char *PYTHON_BUILTINS[] = {
-    "abs", "all", "any", "ascii", "bin", "bool", "bytearray", "bytes", "callable",
-    "chr", "classmethod", "compile", "complex", "delattr", "dict", "dir", "divmod",
-    "enumerate", "eval", "exec", "filter", "float", "format", "frozenset", "getattr",
-    "globals", "hasattr", "hash", "help", "hex", "id", "input", "int", "isinstance",
-    "issubclass", "iter", "len", "list", "locals", "map", "max", "memoryview", "min",
-    "next", "object", "oct", "open", "ord", "pow", "print", "property", "range",
-    "repr", "reversed", "round", "set", "setattr", "slice", "sorted", "staticmethod",
-    "str", "sum", "super", "tuple", "type", "vars", "zip",
-    NULL
-};
+static const char PYTHON_BUILTINS[] =
+    "abs\0" "all\0" "any\0" "ascii\0" "bin\0" "bool\0" "bytearray\0" "bytes\0"
+    "callable\0" "chr\0" "classmethod\0" "compile\0" "complex\0" "delattr\0"
+    "dict\0" "dir\0" "divmod\0" "enumerate\0" "eval\0" "exec\0" "filter\0"
+    "float\0" "format\0" "frozenset\0" "getattr\0" "globals\0" "hasattr\0"
+    "hash\0" "help\0" "hex\0" "id\0" "input\0" "int\0" "isinstance\0"
+    "issubclass\0" "iter\0" "len\0" "list\0" "locals\0" "map\0" "max\0"
+    "memoryview\0" "min\0" "next\0" "object\0" "oct\0" "open\0" "ord\0"
+    "pow\0" "print\0" "property\0" "range\0" "repr\0" "reversed\0" "round\0"
+    "set\0" "setattr\0" "slice\0" "sorted\0" "staticmethod\0" "str\0" "sum\0"
+    "super\0" "tuple\0" "type\0" "vars\0" "zip\0";
 
 /* JavaScript keywords */
-static const char *JS_KEYWORDS[] = {
-    "async", "await", "break", "case", "catch", "class", "const", "continue",
-    "debugger", "default", "delete", "do", "else", "export", "extends", "false",
-    "finally", "for", "function", "if", "import", "in", "instanceof", "let", "new",
-    "null", "return", "static", "super", "switch", "this", "throw", "true", "try",
-    "typeof", "undefined", "var", "void", "while", "with", "yield",
-    NULL
-};
+static const char JS_KEYWORDS[] =
+    "async\0" "await\0" "break\0" "case\0" "catch\0" "class\0" "const\0"
+    "continue\0" "debugger\0" "default\0" "delete\0" "do\0" "else\0"
+    "export\0" "extends\0" "false\0" "finally\0" "for\0" "function\0" "if\0"
+    "import\0" "in\0" "instanceof\0" "let\0" "new\0" "null\0" "return\0"
+    "static\0" "super\0" "switch\0" "this\0" "throw\0" "true\0" "try\0"
+    "typeof\0" "undefined\0" "var\0" "void\0" "while\0" "with\0" "yield\0";
 
 /* Bash keywords */
-static const char *BASH_KEYWORDS[] = {
-    "if", "then", "else", "elif", "fi", "case", "in", "esac", "for", "while",
-    "until", "do", "done", "function", "return", "export", "local", "readonly",
-    "declare", "typeset", "unset", "shift", "break", "continue", "exit", "select",
-    NULL
-};
+static const char BASH_KEYWORDS[] =
+    "if\0" "then\0" "else\0" "elif\0" "fi\0" "case\0" "in\0" "esac\0" "for\0"
+    "while\0" "until\0" "do\0" "done\0" "function\0" "return\0" "export\0"
+    "local\0" "readonly\0" "declare\0" "typeset\0" "unset\0" "shift\0"
+    "break\0" "continue\0" "exit\0" "select\0";
 
 /* Bash builtins */
-static const char *BASH_BUILTINS[] = {
-    "echo", "printf", "read", "cd", "pwd", "pushd", "popd", "dirs", "let", "eval",
-    "exec", "source", "alias", "unalias", "set", "unset", "test", "kill", "jobs",
-    "bg", "fg", "wait", "trap", "true", "false",
-    NULL
-};
+static const char BASH_BUILTINS[] =
+    "echo\0" "printf\0" "read\0" "cd\0" "pwd\0" "pushd\0" "popd\0" "dirs\0"
+    "let\0" "eval\0" "exec\0" "source\0" "alias\0" "unalias\0" "set\0"
+    "unset\0" "test\0" "kill\0" "jobs\0" "bg\0" "fg\0" "wait\0" "trap\0"
+    "true\0" "false\0";
 
 /* Java keywords */
-static const char *JAVA_KEYWORDS[] = {
-    "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
-    "class", "const", "continue", "default", "do", "double", "else", "enum",
-    "extends", "false", "final", "finally", "float", "for", "goto", "if",
-    "implements", "import", "instanceof", "int", "interface", "long", "native",
-    "new", "null", "package", "private", "protected", "public", "return", "short",
-    "static", "strictfp", "super", "switch", "synchronized", "this", "throw",
-    "throws", "transient", "true", "try", "void", "volatile", "while",
-    NULL
-};
+static const char JAVA_KEYWORDS[] =
+    "abstract\0" "assert\0" "boolean\0" "break\0" "byte\0" "case\0" "catch\0"
+    "char\0" "class\0" "const\0" "continue\0" "default\0" "do\0" "double\0"
+    "else\0" "enum\0" "extends\0" "false\0" "final\0" "finally\0" "float\0"
+    "for\0" "goto\0" "if\0" "implements\0" "import\0" "instanceof\0" "int\0"
+    "interface\0" "long\0" "native\0" "new\0" "null\0" "package\0" "private\0"
+    "protected\0" "public\0" "return\0" "short\0" "static\0" "strictfp\0"
+    "super\0" "switch\0" "synchronized\0" "this\0" "throw\0" "throws\0"
+    "transient\0" "true\0" "try\0" "void\0" "volatile\0" "while\0";
 
 /* SQL keywords (case insensitive) */
-static const char *SQL_KEYWORDS[] = {
-    "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP",
-    "ALTER", "TABLE", "INDEX", "VIEW", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER",
-    "ON", "AS", "AND", "OR", "NOT", "IN", "EXISTS", "BETWEEN", "LIKE", "NULL",
-    "IS", "ORDER", "BY", "GROUP", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "COUNT",
-    "SUM", "AVG", "MIN", "MAX", "PRIMARY", "KEY", "FOREIGN", "REFERENCES",
-    "CONSTRAINT", "DEFAULT", "AUTO_INCREMENT", "UNIQUE", "CHECK",
-    NULL
-};
+static const char SQL_KEYWORDS[] =
+    "SELECT\0" "FROM\0" "WHERE\0" "INSERT\0" "UPDATE\0" "DELETE\0" "CREATE\0"
+    "DROP\0" "ALTER\0" "TABLE\0" "INDEX\0" "VIEW\0" "JOIN\0" "LEFT\0"
+    "RIGHT\0" "INNER\0" "OUTER\0" "ON\0" "AS\0" "AND\0" "OR\0" "NOT\0" "IN\0"
+    "EXISTS\0" "BETWEEN\0" "LIKE\0" "NULL\0" "IS\0" "ORDER\0" "BY\0" "GROUP\0"
+    "HAVING\0" "LIMIT\0" "OFFSET\0" "DISTINCT\0" "COUNT\0" "SUM\0" "AVG\0"
+    "MIN\0" "MAX\0" "PRIMARY\0" "KEY\0" "FOREIGN\0" "REFERENCES\0"
+    "CONSTRAINT\0" "DEFAULT\0" "AUTO_INCREMENT\0" "UNIQUE\0" "CHECK\0";
 
 /* ======================== Helper Functions ======================== */
-
-int syntax_init(void)
-{
-    return 0;  /* Nothing to initialize for now */
-}
-
-void syntax_cleanup(void)
-{
-    /* Nothing to cleanup for now */
-}
 
 language_id_t syntax_detect_language(const char *fence_info)
 {
@@ -222,80 +197,53 @@ static int is_identifier_char(char c)
     return isalnum(c) || c == '_';
 }
 
-static int is_keyword(const char *word, int len, language_id_t lang)
+/* Is word[0..len) in a packed list? */
+static int in_list(const char *list, const char *word, int len, int nocase)
 {
-    const char **keywords = NULL;
-    int i;
+    const char *p;
+    int n;
 
-    switch (lang) {
-        case LANG_C:       keywords = C_KEYWORDS; break;
-        case LANG_CPP:     keywords = CPP_KEYWORDS; break;
-        case LANG_OBJC:    keywords = OBJC_KEYWORDS; break;
-        case LANG_PYTHON:  keywords = PYTHON_KEYWORDS; break;
-        case LANG_JAVASCRIPT: keywords = JS_KEYWORDS; break;
-        case LANG_BASH:    keywords = BASH_KEYWORDS; break;
-        case LANG_JAVA:    keywords = JAVA_KEYWORDS; break;
-        case LANG_SQL:     keywords = SQL_KEYWORDS; break;
-        default: return 0;
-    }
-
-    for (i = 0; keywords[i] != NULL; i++) {
-        if ((int)strlen(keywords[i]) == len &&
-            strncmp(word, keywords[i], len) == 0) {
+    for (p = list; *p != '\0'; p += n + 1) {
+        n = (int)strlen(p);
+        if (n == len && (nocase ? strncasecmp(word, p, len)
+                                : strncmp(word, p, len)) == 0) {
             return 1;
         }
-        /* SQL is case insensitive */
-        if (lang == LANG_SQL) {
-            if ((int)strlen(keywords[i]) == len &&
-                strncasecmp(word, keywords[i], len) == 0) {
-                return 1;
-            }
-        }
     }
-
-    /* Check builtins for Python and Bash */
-    if (lang == LANG_PYTHON) {
-        for (i = 0; PYTHON_BUILTINS[i] != NULL; i++) {
-            if ((int)strlen(PYTHON_BUILTINS[i]) == len &&
-                strncmp(word, PYTHON_BUILTINS[i], len) == 0) {
-                return 1;
-            }
-        }
-    } else if (lang == LANG_BASH) {
-        for (i = 0; BASH_BUILTINS[i] != NULL; i++) {
-            if ((int)strlen(BASH_BUILTINS[i]) == len &&
-                strncmp(word, BASH_BUILTINS[i], len) == 0) {
-                return 1;
-            }
-        }
-    }
-
     return 0;
+}
+
+static int is_keyword(const char *word, int len, language_id_t lang)
+{
+    switch (lang) {
+        case LANG_C:       return in_list(C_KEYWORDS, word, len, 0);
+        case LANG_CPP:     return in_list(C_KEYWORDS, word, len, 0)
+                               || in_list(CPP_KEYWORDS, word, len, 0);
+        case LANG_OBJC:    return in_list(C_KEYWORDS, word, len, 0)
+                               || in_list(OBJC_KEYWORDS, word, len, 0);
+        case LANG_PYTHON:  return in_list(PYTHON_KEYWORDS, word, len, 0)
+                               || in_list(PYTHON_BUILTINS, word, len, 0);
+        case LANG_JAVASCRIPT: return in_list(JS_KEYWORDS, word, len, 0);
+        case LANG_BASH:    return in_list(BASH_KEYWORDS, word, len, 0)
+                               || in_list(BASH_BUILTINS, word, len, 0);
+        case LANG_JAVA:    return in_list(JAVA_KEYWORDS, word, len, 0);
+        case LANG_SQL:     return in_list(SQL_KEYWORDS, word, len, 1);
+        default:           return 0;
+    }
 }
 
 static int is_type(const char *word, int len, language_id_t lang)
 {
-    const char **types = NULL;
-    int i;
-
-    if (lang == LANG_C || lang == LANG_CPP || lang == LANG_OBJC) {
-        types = C_TYPES;
+    if (lang != LANG_C && lang != LANG_CPP && lang != LANG_OBJC) {
+        return 0;
     }
-
-    if (types == NULL) return 0;
-
-    for (i = 0; types[i] != NULL; i++) {
-        if ((int)strlen(types[i]) == len &&
-            strncmp(word, types[i], len) == 0) {
-            return 1;
-        }
+    if (in_list(C_TYPES, word, len, 0)) {
+        return 1;
     }
-
     /* Check for Objective-C NS* types */
     if (lang == LANG_OBJC && len > 2 && word[0] == 'N' && word[1] == 'S') {
         return 1;
     }
-
     return 0;
 }
 

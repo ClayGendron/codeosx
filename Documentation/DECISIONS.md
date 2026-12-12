@@ -20,6 +20,71 @@
 
 ---
 
+## 2026-12-12: Scope and direction for 0.1
+
+**Decision**: Five tools (`read_file`, `write_file`, `edit_file`, `bash`, `ask_user`); keep the
+logo animation and syntax highlighting; claim Mac OS X 10.0 via build-from-source, with official
+binaries for modern Macs only (universal arm64 + x86_64); stay on BearSSL TLS 1.2; drop SQLite
+without rewriting git history; no session persistence.
+**Rationale**: Smallest tool surface that still covers reading, writing, editing, searching (via
+bash) and asking. Persistence and extra tools cost size and complexity without changing what
+the agent can do.
+**Trade-offs**: No resume after exit. Search relies on the BSD/GNU tools present on the machine.
+**Status**: Active
+
+## 2026-12-12: Reliability architecture
+
+**Decision**: Append-only verbatim transcript (cJSON), transactional turns, allowlist approval,
+atomic writes with read-before-write staleness checks, one select()-based wait primitive with
+idle deadlines and Ctrl-C everywhere, strict HTTP parsing, offline mock-API tests.
+**Rationale**: Every P0 bug found in review (dropped thinking blocks, corrupted history on
+errors, alarm() killing the process, partial TLS reads corrupting chunked bodies, glob shell
+injection, truncated approval prompts) traced back to the absence of one of these.
+**Status**: Active
+
+## 2026-12-12: Measure before optimising
+
+**Decision**: Performance work starts with measurement spikes (bytes moved, allocations,
+syscalls, latency, RSS, startup) per subsystem; only measured wins are applied.
+**Status**: Active
+
+## 2026-12-12: fork() for the bash tool, not vfork()
+
+**Decision**: Spawn the shell with plain `fork()`.
+**Rationale**: `scripts/bench_spawn.c` (spawn `/usr/bin/true` and wait, median of 200) on the
+CI runners: macOS arm64 `fork` 1271 µs vs `vfork` 1236 µs with a 2 MB heap, equal at 32 MB,
+and `vfork` slower at 256 MB; Linux `fork` +65-80 µs at any heap size. Our heap peaks near
+2 MB. `vfork` is deprecated in current macOS SDKs (it broke the `-Werror` build) and its child
+shares our memory, so a mistake there corrupts the parent. 35 µs does not pay for that.
+**Status**: Active
+
+## 2026-12-12: Save the API key in the Keychain, or a 0600 file
+
+**Decision**: Key order is `ANTHROPIC_API_KEY` (never stored), then the saved key, then ask
+once and save. macOS 10.6+ builds use the Keychain (SecItem API); others use
+`~/.codeosx/api_key` with mode 0600, refused if others can read it.
+**Rationale**: The Keychain encrypts with the user's login secret; that is real encryption.
+Without a system keystore, encrypting the file with a key stored on the same disk only
+obfuscates it, so the file relies on permissions, as SSH keys and most CLIs do. 10.2-10.5 have
+an older Keychain API, but supporting it would mean a third code path.
+**Status**: Active
+
+## 2026-12-12: Compact long sessions at 500K input tokens, counted by the API
+
+**Decision**: Use the API's threshold compaction (`compact_20260112`, trigger `input_tokens`
+500000) on every request; the client never counts tokens.
+**Rationale**: The rule is "compact when Anthropic says we sent more than 500K input tokens".
+Threshold compaction is exactly that, decided on Anthropic's own count, in the same request,
+with one request field and no extra round trip; on-demand compaction would need a second
+request, a summary swap and rules about where it may happen. The response's compaction block
+is kept verbatim; later requests start at it and the older messages are freed between turns.
+**Status**: Active
+
+---
+
+_Entries below are historical. Decisions about SQLite, session persistence, the 11-tool set and
+the UI widget framework are superseded by the entries above._
+
 ## 2026-01-15: Project Initialization
 
 **Decision**: Use phased implementation approach with 5 main phases over 12-14 weeks
@@ -32,7 +97,7 @@
 - Top-down approach (agent system first, stub tools)
 **Trade-offs**: Phased approach requires more upfront planning but reduces integration risk
 **Testing**: Each phase has defined deliverables and success criteria
-**Status**: Active
+**Status**: Superseded (2026-12-12: the phased plan is done; scope is set by "Scope and direction for 0.1")
 
 ---
 
@@ -48,7 +113,7 @@
 - GitHub Issues/Projects
 **Trade-offs**: Multiple files require discipline to maintain, but provide better organization
 **Testing**: Files created and templates established
-**Status**: Active
+**Status**: Superseded (2026-12-12: PROGRESS.md and todos.json are gone; ROADMAP.md, CHANGELOG.md and this file remain)
 
 ---
 
@@ -126,7 +191,7 @@
 - Successfully compiled with -std=gnu89
 - In-memory database test passed (test_sqlite.c)
 - Library created: build/libsqlite3.a (1.4MB)
-**Status**: Active
+**Status**: Superseded (2026-12-12: SQLite and session persistence were dropped; see "Scope and direction for 0.1")
 
 ---
 
@@ -154,5 +219,5 @@
 - Binary compiles and links successfully
 - Session database initialization works
 - Sessions created and messages saved successfully
-**Status**: Active
+**Status**: Superseded (2026-12-12: without SQLite the binary is about 160 KB)
 **Impact**: Low - Storage is not a constraint on target systems

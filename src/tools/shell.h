@@ -1,19 +1,14 @@
 /*
- * shell.h - Shell execution tool for CodeOSX
+ * shell.h - bash tool
  *
- * Provides bash command execution with timeout
- *
- * Compatible with: Mac OS X 10.0+ (GNU C89)
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
-#ifndef SHELL_H
-#define SHELL_H
+#ifndef TOOLS_SHELL_H
+#define TOOLS_SHELL_H
 
-/*
- * Bash execution tool handler
- * Input: {"command": "ls -la", "timeout": 30}
- * Output: {"success": true, "stdout": "...", "stderr": "...", "exit_code": 0}
- */
-char* tool_bash(const char *input_json, void *context);
+#include "registry.h"
 
-#endif /* SHELL_H */
+extern const tool_t TOOL_BASH;
+
+#endif /* TOOLS_SHELL_H */

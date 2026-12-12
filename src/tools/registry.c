@@ -1,179 +1,200 @@
 /*
  * registry.c - Tool registry for CodeOSX
  *
- * Manages registration and execution of tools
- *
- * Compatible with: Mac OS X 10.0+ (GNU C89)
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #include "registry.h"
+#include "../util.h"
+#include "files.h"
+#include "shell.h"
+#include "ask_user.h"
+
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
 
-#define INITIAL_CAPACITY 16
+static const tool_t *const TOOLS[] = {
+    &TOOL_READ_FILE, &TOOL_WRITE_FILE, &TOOL_EDIT_FILE, &TOOL_BASH, &TOOL_ASK_USER
+};
+#define NTOOLS ((int)(sizeof(TOOLS) / sizeof(TOOLS[0])))
 
-/*
- * Create a new tool registry
- */
-tool_registry_t* registry_create(void) {
-    tool_registry_t *reg;
-
-    reg = (tool_registry_t*)malloc(sizeof(tool_registry_t));
-    if (!reg) {
-        return NULL;
-    }
-
-    reg->capacity = INITIAL_CAPACITY;
-    reg->num_tools = 0;
-    reg->tools = (tool_t*)malloc(sizeof(tool_t) * reg->capacity);
-
-    if (!reg->tools) {
-        free(reg);
-        return NULL;
-    }
-
-    return reg;
-}
-
-/*
- * Register a tool
- */
-int registry_register(tool_registry_t *reg, const char *name,
-                     const char *description, const char *schema,
-                     tool_handler_fn handler) {
-    tool_t *new_tools;
-    tool_t *tool;
-
-    if (!reg || !name || !description || !schema || !handler) {
-        return -1;
-    }
-
-    /* Expand capacity if needed */
-    if (reg->num_tools >= reg->capacity) {
-        reg->capacity *= 2;
-        new_tools = (tool_t*)realloc(reg->tools, sizeof(tool_t) * reg->capacity);
-        if (!new_tools) {
-            return -1;
-        }
-        reg->tools = new_tools;
-    }
-
-    /* Add tool */
-    tool = &reg->tools[reg->num_tools];
-    strncpy(tool->name, name, sizeof(tool->name) - 1);
-    tool->name[sizeof(tool->name) - 1] = '\0';
-
-    strncpy(tool->description, description, sizeof(tool->description) - 1);
-    tool->description[sizeof(tool->description) - 1] = '\0';
-
-    strncpy(tool->input_schema_json, schema, sizeof(tool->input_schema_json) - 1);
-    tool->input_schema_json[sizeof(tool->input_schema_json) - 1] = '\0';
-
-    tool->handler = handler;
-
-    reg->num_tools++;
-    return 0;
-}
-
-/*
- * Execute a tool by name
- */
-char* registry_execute(tool_registry_t *reg, const char *tool_name,
-                      const char *input_json, void *context) {
+const tool_t *registry_find(const char *name)
+{
     int i;
-    tool_t *tool;
 
-    if (!reg || !tool_name || !input_json) {
+    if (name == NULL) {
         return NULL;
     }
-
-    /* Find tool */
-    for (i = 0; i < reg->num_tools; i++) {
-        tool = &reg->tools[i];
-        if (strcmp(tool->name, tool_name) == 0) {
-            /* Execute handler */
-            return tool->handler(input_json, context);
+    for (i = 0; i < NTOOLS; i++) {
+        if (strcmp(TOOLS[i]->name, name) == 0) {
+            return TOOLS[i];
         }
     }
-
-    /* Tool not found */
     return NULL;
 }
 
-/*
- * Get number of registered tools
- */
-int registry_count(tool_registry_t *reg) {
-    if (!reg) {
-        return 0;
-    }
-    return reg->num_tools;
-}
-
-/*
- * Get tool by index
- */
-const tool_t* registry_get_tool(tool_registry_t *reg, int index) {
-    if (!reg || index < 0 || index >= reg->num_tools) {
-        return NULL;
-    }
-    return &reg->tools[index];
-}
-
-/*
- * Get tool definitions as JSON array for Claude API
- * Returns: [{"name":"...","description":"...","input_schema":{...}}, ...]
- * Caller must free returned string
- */
-char* registry_get_tools_json(tool_registry_t *reg) {
-    char *buf;
-    size_t offset = 0;
-    size_t buf_size = 32768;
+cJSON *registry_tools_json(void)
+{
+    cJSON *arr;
+    cJSON *obj;
+    cJSON *schema;
     int i;
 
-    if (!reg || reg->num_tools == 0) {
-        buf = (char*)malloc(3);
-        if (buf) {
-            strcpy(buf, "[]");
-        }
-        return buf;
-    }
-
-    buf = (char*)malloc(buf_size);
-    if (buf == NULL) {
+    arr = cJSON_CreateArray();
+    if (arr == NULL) {
         return NULL;
     }
-
-    offset += snprintf(buf + offset, buf_size - offset, "[");
-
-    for (i = 0; i < reg->num_tools; i++) {
-        if (i > 0) {
-            offset += snprintf(buf + offset, buf_size - offset, ",");
+    for (i = 0; i < NTOOLS; i++) {
+        schema = cJSON_Parse(TOOLS[i]->schema);
+        if (schema == NULL) {
+            /* A broken built-in schema is a programming error; fail loudly. */
+            fprintf(stderr, "internal error: bad schema for tool %s\n",
+                    TOOLS[i]->name);
+            cJSON_Delete(arr);
+            return NULL;
         }
-        offset += snprintf(buf + offset, buf_size - offset,
-            "{\"name\":\"%s\",\"description\":\"%s\",\"input_schema\":%s}",
-            reg->tools[i].name,
-            reg->tools[i].description,
-            reg->tools[i].input_schema_json);
+        obj = cJSON_CreateObject();
+        cJSON_AddStringToObject(obj, "name", TOOLS[i]->name);
+        cJSON_AddStringToObject(obj, "description", TOOLS[i]->description);
+        cJSON_AddItemToObject(obj, "input_schema", schema);
+        cJSON_AddItemToArray(arr, obj);
     }
-
-    offset += snprintf(buf + offset, buf_size - offset, "]");
-
-    return buf;
+    return arr;
 }
 
-/*
- * Destroy a registry
- */
-void registry_destroy(tool_registry_t *reg) {
-    if (!reg) {
+void registry_execute(const char *name, const cJSON *input, const config_t *config,
+                      tool_result_t *out)
+{
+    const tool_t *t;
+    char msg[160];
+
+    tool_result_init(out);
+    t = registry_find(name);
+    if (t == NULL) {
+        snprintf(msg, sizeof(msg), "Unknown tool: %.100s", name ? name : "(null)");
+        tool_error(out, msg);
         return;
     }
-
-    if (reg->tools) {
-        free(reg->tools);
+    if (!cJSON_IsObject(input)) {
+        tool_error(out, "Tool input must be a JSON object");
+        return;
     }
+    t->handler(input, config, out);
+    if (out->text == NULL) {
+        tool_error(out, "Tool produced no result");
+    }
+    tool_utf8_sanitize(out->text, strlen(out->text));
+}
 
-    free(reg);
+/* ------------------------------------------------------------------ */
+/* Result helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+void tool_result_init(tool_result_t *out)
+{
+    out->text = NULL;
+    out->is_error = 0;
+    out->summary[0] = '\0';
+}
+
+void tool_ok(tool_result_t *out, char *text_owned, const char *summary)
+{
+    free(out->text);
+    out->text = text_owned ? text_owned : util_strdup("");
+    out->is_error = 0;
+    util_strncpy_safe(out->summary, summary ? summary : "", sizeof(out->summary));
+}
+
+void tool_error(tool_result_t *out, const char *message)
+{
+    free(out->text);
+    out->text = util_strdup(message);
+    out->is_error = 1;
+    util_strncpy_safe(out->summary, message, sizeof(out->summary));
+}
+
+void tool_result_free(tool_result_t *out)
+{
+    free(out->text);
+    out->text = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* UTF-8 sanitizer                                                     */
+/* ------------------------------------------------------------------ */
+
+void tool_utf8_sanitize(char *s, size_t len)
+{
+    unsigned char *p;
+    size_t i;
+    size_t need;
+    size_t k;
+    unsigned long cp;
+    unsigned char c;
+
+    if (s == NULL) {
+        return;
+    }
+    p = (unsigned char *)s;
+    i = 0;
+    while (i < len) {
+        c = p[i];
+        /*
+         * Fast path: skip whole words of printable-ish ASCII (no byte with the
+         * high bit set and no NUL). Only tried at aligned positions, so
+         * mostly non-ASCII text pays almost nothing for it; memcpy keeps it
+         * aliasing-safe and compiles to a single load.
+         */
+        if (c != 0 && c < 0x80 && len - i >= sizeof(unsigned long) * 2 &&
+            ((unsigned long)(p + i) & (sizeof(unsigned long) - 1)) == 0) {
+            unsigned long w;
+            const unsigned long ones = (unsigned long)-1 / 0xFF;
+            const unsigned long highs = ones * 0x80;
+            while (len - i >= sizeof(unsigned long)) {
+                memcpy(&w, p + i, sizeof(w));
+                if (((w | (w - ones)) & highs) != 0) {
+                    break;
+                }
+                i += sizeof(unsigned long);
+            }
+            if (i >= len) {
+                break;
+            }
+            c = p[i];
+        }
+        if (c < 0x80) {
+            if (c == 0) {
+                p[i] = '?';
+            }
+            i++;
+            continue;
+        }
+        if (c >= 0xC2 && c <= 0xDF) {
+            need = 1;
+            cp = c & 0x1F;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            need = 2;
+            cp = c & 0x0F;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            need = 3;
+            cp = c & 0x07;
+        } else {
+            p[i++] = '?';
+            continue;
+        }
+        for (k = 1; k <= need; k++) {
+            if (i + k >= len || (p[i + k] & 0xC0) != 0x80) {
+                break;
+            }
+            cp = (cp << 6) | (p[i + k] & 0x3F);
+        }
+        if (k <= need
+            || (need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)))
+            || (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
+            p[i++] = '?';
+            continue;
+        }
+        i += need + 1;
+    }
 }
