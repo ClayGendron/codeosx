@@ -1,110 +1,75 @@
 /*
  * registry.h - Tool registry for CodeOSX
  *
- * Manages registration and execution of tools
+ * A tool is a name, a description, a JSON schema, a handler, and flags.
+ * Handlers receive parsed JSON input and produce plain text for the model
+ * plus a one-line summary for the terminal.
  *
- * Compatible with: Mac OS X 10.0+ (GNU C89)
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #ifndef REGISTRY_H
 #define REGISTRY_H
 
 #include <stddef.h>
+#include "../cJSON.h"
+#include "../config.h"
 
-/* Forward declaration */
-typedef struct tool_s tool_t;
+/* Tool flags */
+#define TOOL_READ_ONLY   1  /* never needs approval */
+#define TOOL_INTERACTIVE 2  /* talks to the terminal itself (no spinner) */
 
-/*
- * Tool handler function signature
- * Takes JSON input and context, returns JSON output (caller must free)
- */
-typedef char* (*tool_handler_fn)(const char *input_json, void *context);
-
-/*
- * Tool structure
- */
-struct tool_s {
-    char name[64];
-    char description[2048];
-    char input_schema_json[4096];
-    tool_handler_fn handler;
-};
-
-/*
- * Tool registry
- */
 typedef struct {
-    tool_t *tools;
-    int num_tools;
-    int capacity;
+    char *text;             /* malloc'd result text for the model (UTF-8 clean) */
+    int is_error;
+    char summary[160];      /* one-line summary for the terminal */
+} tool_result_t;
+
+typedef void (*tool_handler_fn)(const cJSON *input, const config_t *config,
+                                tool_result_t *out);
+
+typedef struct {
+    const char *name;
+    const char *description;
+    const char *schema;     /* JSON Schema text */
+    int flags;
+    tool_handler_fn handler;
+} tool_t;
+
+typedef struct {
+    tool_t tools[16];
+    int count;
 } tool_registry_t;
 
-/*
- * Create a new tool registry
- *
- * @return Pointer to new registry, or NULL on error
- */
-tool_registry_t* registry_create(void);
-
-/*
- * Register a tool
- *
- * @param reg Registry pointer
- * @param name Tool name
- * @param description Tool description
- * @param schema JSON schema for input validation
- * @param handler Function pointer to tool handler
- * @return 0 on success, -1 on error
- */
+void registry_init(tool_registry_t *reg);
 int registry_register(tool_registry_t *reg, const char *name,
-                     const char *description, const char *schema,
-                     tool_handler_fn handler);
+                      const char *description, const char *schema,
+                      int flags, tool_handler_fn handler);
+const tool_t *registry_find(const tool_registry_t *reg, const char *name);
+
+/* Build the API "tools" array (new cJSON; caller deletes). */
+cJSON *registry_tools_json(const tool_registry_t *reg);
 
 /*
- * Execute a tool by name
- *
- * @param reg Registry pointer
- * @param tool_name Name of tool to execute
- * @param input_json JSON input string
- * @param context Context pointer passed to handler
- * @return JSON output string (caller must free), or NULL on error
+ * Run a tool. Unknown tools and handler failures produce an error result.
+ * out->text is always set (possibly to an error message) and UTF-8 clean.
  */
-char* registry_execute(tool_registry_t *reg, const char *tool_name,
-                      const char *input_json, void *context);
+void registry_execute(const tool_registry_t *reg, const char *name,
+                      const cJSON *input, const config_t *config,
+                      tool_result_t *out);
 
-/*
- * Get number of registered tools
- *
- * @param reg Registry pointer
- * @return Number of tools
- */
-int registry_count(tool_registry_t *reg);
+/* Helpers for handlers */
+void tool_result_init(tool_result_t *out);
+void tool_ok(tool_result_t *out, char *text_owned, const char *summary);
+void tool_error(tool_result_t *out, const char *message);
+void tool_result_free(tool_result_t *out);
 
-/*
- * Get tool by index
- *
- * @param reg Registry pointer
- * @param index Tool index (0-based)
- * @return Pointer to tool, or NULL if index out of bounds
- */
-const tool_t* registry_get_tool(tool_registry_t *reg, int index);
+/* Input accessors: return NULL / default if missing or wrong type */
+const char *tool_arg_str(const cJSON *input, const char *name);
+long tool_arg_long(const cJSON *input, const char *name, long def);
+int tool_arg_bool(const cJSON *input, const char *name, int def);
 
-/*
- * Get tool definitions as JSON array for Claude API
- *
- * Builds a JSON array containing all tool definitions:
- * [{"name":"...","description":"...","input_schema":{...}}, ...]
- *
- * @param reg Registry pointer
- * @return JSON array string (caller must free), or NULL on error
- */
-char* registry_get_tools_json(tool_registry_t *reg);
-
-/*
- * Destroy a registry and free all resources
- *
- * @param reg Registry pointer
- */
-void registry_destroy(tool_registry_t *reg);
+/* Replace invalid UTF-8 sequences and NUL bytes in place with '?'. */
+void tool_utf8_sanitize(char *s, size_t len);
 
 #endif /* REGISTRY_H */

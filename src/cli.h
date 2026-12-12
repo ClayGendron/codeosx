@@ -1,9 +1,7 @@
 /*
- * cli.h - Command-line interface for CodeOSX
+ * cli.h - Interactive prompt, one-shot mode, spinner and Markdown output
  *
- * Provides interactive REPL and command processing
- *
- * Compatible with: Mac OS X 10.0+ (GNU C89)
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #ifndef CLI_H
@@ -11,67 +9,28 @@
 
 #include "config.h"
 #include "tools/registry.h"
-#include "agent.h"
 
-/* ANSI escape codes - provided for backward compatibility
- * New code should use ui/ui.h for styling instead
- */
-#define ANSI_BRIGHT_BLACK "\033[90m"
-#define ANSI_CYAN    "\033[36m"
-#define ANSI_BOLD    "\033[1m"
-#define ANSI_DIM     "\033[2m"
-#define ANSI_RESET   "\033[0m"
-#define ANSI_UP      "\033[A"
-#define ANSI_CLEAR   "\033[2K"
-#define ANSI_ITALIC  "\033[3m"
+/* ANSI codes used by the Markdown renderer (only on colour terminals). */
+#define ANSI_CYAN      "\033[36m"
+#define ANSI_BOLD      "\033[1m"
+#define ANSI_DIM       "\033[2m"
+#define ANSI_RESET     "\033[0m"
+#define ANSI_ITALIC    "\033[3m"
 #define ANSI_UNDERLINE "\033[4m"
-#define ANSI_RED     "\033[31m"
-#define ANSI_GREEN   "\033[32m"
-#define ANSI_YELLOW  "\033[33m"
-#define ANSI_BLUE    "\033[34m"
-#define ANSI_MAGENTA "\033[35m"
 
-/* Include new UI library */
-#include "ui/ui.h"
-
-/*
- * Run the CLI in interactive mode
- *
- * @param config Pointer to configuration struct
- * @param registry Pointer to tool registry
- * @return 0 on success, -1 on error
- */
+/* Interactive session. Returns the process exit code. */
 int cli_run_interactive(config_t *config, tool_registry_t *registry);
 
-/*
- * Process a single command
- *
- * @param agent_ctx Pointer to agent context (maintains conversation history)
- * @param command Command string to process
- * @return 0 on success, -1 on error, 1 to exit
- */
-int cli_process_command(agent_context_t *agent_ctx, const char *command);
+/* One prompt, then exit (-p). Returns the process exit code. */
+int cli_run_once(config_t *config, tool_registry_t *registry, const char *prompt);
 
-/*
- * Spinner functions (called by TLS/HTTP modules)
- */
-void cli_spinner_start(void);
+/* Spinner on the current line (no-op when stdout is not a terminal). */
+void cli_spinner_start(const char *label);   /* NULL: a random phrase */
 void cli_spinner_stop(void);
-void cli_spinner_tick(void);
+void cli_spinner_tick(void);                 /* safe to call often */
 
-/*
- * Print animated banner on startup
- */
 void cli_print_banner(void);
-
-/*
- * Get terminal width (columns)
- */
 int cli_get_terminal_width(void);
-
-/*
- * Print markdown-formatted text to terminal
- */
 void cli_print_markdown(const char *text);
 
 #endif /* CLI_H */

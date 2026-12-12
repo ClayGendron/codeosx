@@ -1,52 +1,40 @@
 /*
- * CodeOSX - Claude CLI for Mac OS X
- * http.h - HTTP/1.1 client
+ * http.h - Minimal HTTP/1.1 client (one POST per connection)
  *
- * Copyright (c) 2024
- * SPDX-License-Identifier: MIT
+ * Handles Content-Length, chunked, and read-until-close bodies, skips 1xx
+ * responses, and reports truncated bodies as errors.
+ *
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
-#ifndef CODEOSX_HTTP_H
-#define CODEOSX_HTTP_H
+#ifndef HTTP_H
+#define HTTP_H
 
-#include "config.h"
 #include <stddef.h>
+#include "net.h"
 
-/* HTTP response structure */
 typedef struct {
-    int status_code;
-    char *body;
+    int status;
+    char *body;                 /* NUL-terminated; caller frees via http_response_free */
     size_t body_len;
-    char content_type[128];
-    int chunked;
+    long retry_after;           /* seconds from Retry-After, or -1 */
+    int should_retry;           /* x-should-retry: 1 true, 0 false, -1 absent */
+    char request_id[96];        /* request-id header, if any */
 } http_response_t;
 
 /*
- * Perform an HTTP POST request over TLS.
+ * POST body to http(s)://opts->host:opts->port/path.
+ * extra_headers: zero or more "Name: value\r\n" lines (may be NULL).
+ * max_body: responses larger than this fail with NET_ERR.
  *
- * host: Server hostname
- * port: Server port (usually 443)
- * path: Request path (e.g., "/v1/messages")
- * headers: Additional headers (can be NULL)
- * body: Request body
- * body_len: Length of request body
- * response: Output response structure
- *
- * Returns COSX_OK on success, error code on failure.
- * Caller must free response->body when done.
+ * Returns 0 when a complete response was received (any status code),
+ * otherwise a NET_* code with err filled in.
  */
-int http_post(const char *host, int port, const char *path,
-              const char *headers, const char *body, size_t body_len,
-              http_response_t *response);
+int http_post(const net_opts_t *opts, const char *path,
+              const char *extra_headers,
+              const char *body, size_t body_len, size_t max_body,
+              http_response_t *resp, char *err, size_t err_size);
 
-/*
- * Free resources in an HTTP response.
- */
-void http_response_free(http_response_t *response);
+void http_response_free(http_response_t *resp);
 
-/*
- * Get error message for last HTTP error.
- */
-const char *http_error_string(void);
-
-#endif /* CODEOSX_HTTP_H */
+#endif /* HTTP_H */

@@ -7,6 +7,7 @@
  */
 
 #include "terminal.h"
+#include "util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -131,8 +132,8 @@ int terminal_read_key(void) {
  * Clear screen
  */
 void terminal_clear_screen(void) {
-    write(STDOUT_FILENO, "\033[2J", 4);
-    write(STDOUT_FILENO, "\033[H", 3);
+    util_write_all(STDOUT_FILENO, "\033[2J", 4);
+    util_write_all(STDOUT_FILENO, "\033[H", 3);
 }
 
 /*
@@ -141,28 +142,28 @@ void terminal_clear_screen(void) {
 void terminal_move_cursor(int row, int col) {
     char buf[32];
     snprintf(buf, sizeof(buf), "\033[%d;%dH", row, col);
-    write(STDOUT_FILENO, buf, strlen(buf));
+    util_write_all(STDOUT_FILENO, buf, strlen(buf));
 }
 
 /*
  * Hide cursor
  */
 void terminal_hide_cursor(void) {
-    write(STDOUT_FILENO, "\033[?25l", 6);
+    util_write_all(STDOUT_FILENO, "\033[?25l", 6);
 }
 
 /*
  * Show cursor
  */
 void terminal_show_cursor(void) {
-    write(STDOUT_FILENO, "\033[?25h", 6);
+    util_write_all(STDOUT_FILENO, "\033[?25h", 6);
 }
 
 /*
  * Clear current line
  */
 void terminal_clear_line(void) {
-    write(STDOUT_FILENO, "\033[2K", 4);
+    util_write_all(STDOUT_FILENO, "\033[2K", 4);
 }
 
 /*
@@ -202,7 +203,7 @@ static void sigwinch_handler(int sig) {
     /* Write to pipe to wake select() - write() is async-signal-safe */
     /* Ignore EAGAIN - pipe is non-blocking, may be full */
     if (g_resize_pipe[1] >= 0) {
-        write(g_resize_pipe[1], "R", 1);
+        if (write(g_resize_pipe[1], "R", 1) < 0) { /* full pipe: a wakeup is already pending */ }
     }
     errno = saved_errno;
 }
@@ -217,7 +218,7 @@ static void sigcont_handler(int sig) {
     /* Force size check on resume */
     g_resize_pending = 1;
     if (g_resize_pipe[1] >= 0) {
-        write(g_resize_pipe[1], "C", 1);
+        if (write(g_resize_pipe[1], "C", 1) < 0) { /* full pipe: a wakeup is already pending */ }
     }
     errno = saved_errno;
 }
@@ -358,26 +359,26 @@ void terminal_handle_resize(void) {
 void terminal_set_scroll_region(int top, int bottom) {
     char buf[32];
     snprintf(buf, sizeof(buf), "\033[%d;%dr", top, bottom);
-    write(STDOUT_FILENO, buf, strlen(buf));
+    util_write_all(STDOUT_FILENO, buf, strlen(buf));
 }
 
 /*
  * Reset scroll region to full screen
  */
 void terminal_reset_scroll_region(void) {
-    write(STDOUT_FILENO, "\033[r", 3);
+    util_write_all(STDOUT_FILENO, "\033[r", 3);
 }
 
 /*
  * Save cursor position (DECSC)
  */
 void terminal_save_cursor(void) {
-    write(STDOUT_FILENO, "\0337", 2);
+    util_write_all(STDOUT_FILENO, "\0337", 2);
 }
 
 /*
  * Restore cursor position (DECRC)
  */
 void terminal_restore_cursor(void) {
-    write(STDOUT_FILENO, "\0338", 2);
+    util_write_all(STDOUT_FILENO, "\0338", 2);
 }

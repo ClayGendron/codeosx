@@ -58,10 +58,10 @@ typedef struct {
 } ui_state_t;
 
 /*
- * Parse questions from JSON input
+ * Parse questions from the tool input object
  * Returns 0 on success, -1 on error
  */
-int parse_questions(const char *input_json, ui_state_t *state);
+int parse_questions(const cJSON *input, ui_state_t *state);
 
 /*
  * Run interactive UI
@@ -70,10 +70,10 @@ int parse_questions(const char *input_json, ui_state_t *state);
 int run_interactive_ui(ui_state_t *state);
 
 /*
- * Build answers JSON from state
- * Returns JSON string (caller must free)
+ * Build a plain-text summary of the answers for the model
+ * (caller must free)
  */
-char* build_answers_json(ui_state_t *state);
+char* build_answers_text(ui_state_t *state);
 
 /*
  * Free UI state

@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""
+Offline end-to-end tests for codeosx.
+
+A scripted mock of the Messages API runs on 127.0.0.1 over plain HTTP
+(CODEOSX_USE_HTTPS=0). Each test lists the responses the mock returns, runs
+`codeosx -p ...`, and checks the output, the files touched, and the exact
+requests the client sent.
+
+Usage: python3 tests/e2e.py [path/to/codeosx] [-k name-substring]
+Needs only the Python 3 standard library.
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BINARY = os.path.join(ROOT, "build", "codeosx")
+
+
+# --------------------------------------------------------------------------
+# Mock server (raw sockets, so chunking and truncation are fully controlled)
+# --------------------------------------------------------------------------
+
+class Mock:
+    def __init__(self, script):
+        self.script = list(script)
+        self.requests = []          # (headers dict, parsed JSON body)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                self.handle(conn)
+            except Exception as e:  # keep serving; the test will fail on output
+                sys.stderr.write("mock error: %r\n" % (e,))
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def handle(self, conn):
+        f = conn.makefile("rb")
+        line = f.readline()
+        if not line:
+            return
+        headers = {}
+        while True:
+            h = f.readline()
+            if h in (b"\r\n", b"\n", b""):
+                break
+            k, _, v = h.decode("latin-1").partition(":")
+            headers[k.strip().lower()] = v.strip()
+        n = int(headers.get("content-length", "0"))
+        body = f.read(n)
+        self.requests.append((headers, json.loads(body.decode("utf-8"))))
+
+        step = self.script.pop(0) if self.script else {"status": 500, "json": {}}
+        if step.get("delay"):
+            time.sleep(step["delay"])
+        status = step.get("status", 200)
+        payload = step.get("raw")
+        if payload is None:
+            payload = json.dumps(step.get("json", {})).encode("utf-8")
+        extra = step.get("headers", {})
+        head = "HTTP/1.1 %d X\r\nContent-Type: application/json\r\n" % status
+        for k, v in extra.items():
+            head += "%s: %s\r\n" % (k, v)
+        chunk = step.get("chunk")
+        if chunk:
+            head += "Transfer-Encoding: chunked\r\n\r\n"
+            out = head.encode()
+            for i in range(0, len(payload), chunk):
+                piece = payload[i:i + chunk]
+                out += b"%x\r\n" % len(piece) + piece + b"\r\n"
+            out += b"0\r\n\r\n"
+        else:
+            head += "Content-Length: %d\r\n\r\n" % len(payload)
+            out = head.encode() + payload
+        if step.get("truncate"):
+            out = out[:len(out) - step["truncate"]]
+        # Send in small pieces to exercise partial reads
+        for i in range(0, len(out), 7):
+            conn.sendall(out[i:i + 7])
+
+    def close(self):
+        self.sock.close()
+
+
+def msg(content, stop="end_turn", model="claude-opus-5-5"):
+    return {"json": {"id": "msg_1", "type": "message", "role": "assistant",
+                     "model": model, "content": content, "stop_reason": stop,
+                     "usage": {"input_tokens": 10, "output_tokens": 5}}}
+
+
+def text(t):
+    return {"type": "text", "text": t}
+
+
+def tool(name, inp, id_="toolu_1"):
+    return {"type": "tool_use", "id": id_, "name": name, "input": inp}
+
+
+THINK = {"type": "thinking", "thinking": "hmm", "signature": "sig-abc"}
+
+
+# --------------------------------------------------------------------------
+# Runner
+# --------------------------------------------------------------------------
+
+class Run:
+    def __init__(self, script, prompt="hi", args=("--yes",), env=None,
+                 stdin=None, timeout=30):
+        self.mock = Mock(script)
+        self.dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
+        e = dict(os.environ)
+        e.update({
+            "ANTHROPIC_API_KEY": "sk-test-0123456789",
+            "CODEOSX_USE_HTTPS": "0",
+            "CODEOSX_API_HOST": "127.0.0.1",
+            "CODEOSX_API_PORT": str(self.mock.port),
+            "CODEOSX_MAX_RETRIES": "2",
+            "NO_COLOR": "1",
+            "TERM": "dumb",
+        })
+        if env:
+            e.update(env)
+        t0 = time.time()
+        p = subprocess.run([BINARY, "-p", prompt] + list(args), cwd=self.dir,
+                           env=e, input=stdin, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+        self.elapsed = time.time() - t0
+        self.code = p.returncode
+        self.out = p.stdout.decode("utf-8", "replace")
+        self.err = p.stderr.decode("utf-8", "replace")
+        self.requests = self.mock.requests
+        self.mock.close()
+        for marker in ("AddressSanitizer", "LeakSanitizer", "runtime error:"):
+            if marker in self.err:
+                raise AssertionError("sanitizer report:\n" + self.err)
+
+    def path(self, name):
+        return os.path.join(self.dir, name)
+
+    def results(self, i):
+        """tool_result blocks in the last message of request i."""
+        last = self.requests[i][1]["messages"][-1]
+        return [b for b in last["content"] if b.get("type") == "tool_result"]
+
+    def cleanup(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+TESTS = []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+def check(cond, what, run=None):
+    if not cond:
+        extra = ""
+        if run is not None:
+            extra = "\n--- stdout ---\n%s\n--- stderr ---\n%s" % (run.out, run.err)
+        raise AssertionError(what + extra)
+
+
+# --------------------------------------------------------------------------
+# Tests
+# --------------------------------------------------------------------------
+
+@test
+def plain_reply():
+    r = Run([msg([text("Hello from the mock")])])
+    check(r.code == 0, "exit 0", r)
+    check("Hello from the mock" in r.out, "text printed", r)
+    req = r.requests[0]
+    h, body = req
+    check(h.get("x-api-key") == "sk-test-0123456789", "api key header")
+    check(h.get("anthropic-version"), "version header")
+    check(body["model"] == "claude-opus-5-5", "default model")
+    check(body["cache_control"] == {"type": "ephemeral"}, "top-level cache_control")
+    check(body["messages"] == [{"role": "user", "content": [text("hi")]}], "messages")
+    check(sorted(t["name"] for t in body["tools"]) ==
+          ["ask_user", "bash", "edit_file", "read_file", "write_file"], "five tools")
+    check("fallback" in h.get("anthropic-beta", ""), "fallback beta header on")
+    check(body.get("fallbacks") == "default", "fallbacks param")
+    r.cleanup()
+
+
+@test
+def fallbacks_disabled():
+    r = Run([msg([text("ok")])], env={"CODEOSX_FALLBACKS": "0"})
+    h, body = r.requests[0]
+    check("fallbacks" not in body and "anthropic-beta" not in h, "no fallback", r)
+    r.cleanup()
+
+
+@test
+def fallback_model_is_reported():
+    r = Run([msg([text("ok")], model="claude-sonnet-5-5")])
+    check("answered by claude-sonnet-5-5" in r.out, "fallback notice", r)
+    r.cleanup()
+
+
+@test
+def bash_tool_roundtrip_keeps_thinking():
+    r = Run([msg([THINK, text("running"), tool("bash", {"command": "echo hi; echo err >&2"})],
+                 "tool_use"),
+             msg([text("done")])])
+    check(r.code == 0, "exit 0", r)
+    check(len(r.requests) == 2, "two requests", r)
+    asst = r.requests[1][1]["messages"][1]
+    check(asst["role"] == "assistant" and asst["content"][0] == THINK,
+          "thinking block passed back verbatim", r)
+    res = r.results(1)
+    check(len(res) == 1 and res[0]["tool_use_id"] == "toolu_1", "one tool_result", r)
+    check("hi" in res[0]["content"] and "err" in res[0]["content"], "stdout+stderr", r)
+    check("[Exit code 0]" in res[0]["content"], "exit code", r)
+    r.cleanup()
+
+
+@test
+def parallel_tools_one_user_message():
+    r = Run([msg([tool("bash", {"command": "echo a"}, "t1"),
+                  tool("bash", {"command": "echo b"}, "t2")], "tool_use"),
+             msg([text("ok")])])
+    res = r.results(1)
+    check([b["tool_use_id"] for b in res] == ["t1", "t2"], "both results, in order", r)
+    r.cleanup()
+
+
+@test
+def approval_denied_without_tty():
+    r = Run([msg([tool("bash", {"command": "touch pwned"})], "tool_use"),
+             msg([text("ok")])], args=())
+    check(not os.path.exists(r.path("pwned")), "command must not run", r)
+    check(len(r.requests) == 1, "stops after denial (no second request)", r)
+    r.cleanup()
+
+
+@test
+def read_only_tool_runs_without_approval():
+    r = Run([msg([tool("read_file", {"filePath": "/etc/hostname"})], "tool_use"),
+             msg([text("ok")])], args=())
+    check(len(r.requests) == 2, "read_file ran without approval", r)
+    r.cleanup()
+
+
+@test
+def write_then_edit():
+    r = Run([msg([tool("write_file", {"filePath": "a.txt", "content": "one\ntwo\n"})],
+                 "tool_use"),
+             msg([tool("edit_file", {"filePath": "a.txt", "oldString": "two",
+                                     "newString": "TWO"})], "tool_use"),
+             msg([text("ok")])])
+    with open(r.path("a.txt")) as f:
+        check(f.read() == "one\nTWO\n", "file edited", r)
+    check(not r.results(2)[0].get("is_error"), "edit ok", r)
+    r.cleanup()
+
+
+@test
+def edit_requires_read_first():
+    d = tempfile.mkdtemp()
+    r = Run([msg([tool("edit_file", {"filePath": "x", "oldString": "a", "newString": "b"})],
+                 "tool_use"), msg([text("ok")])])
+    res = r.results(1)[0]
+    check(res.get("is_error"), "edit of unread file is an error", r)
+    r.cleanup()
+    shutil.rmtree(d)
+
+
+@test
+def stale_file_refused():
+    script = [msg([tool("read_file", {"filePath": "s.txt"})], "tool_use"),
+              msg([tool("bash", {"command": "sleep 1; echo changed > s.txt"})], "tool_use"),
+              msg([tool("edit_file", {"filePath": "s.txt", "oldString": "orig",
+                                      "newString": "new"})], "tool_use"),
+              msg([text("ok")])]
+    m_dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
+    # Run() makes its own dir; create the file through a bash step instead.
+    script.insert(0, msg([tool("bash", {"command": "echo orig > s.txt"})], "tool_use"))
+    r = Run(script)
+    res = r.results(4)[0]
+    check(res.get("is_error") and "changed" in res["content"].lower(), "stale edit refused", r)
+    r.cleanup()
+    shutil.rmtree(m_dir)
+
+
+@test
+def bash_timeout_kills_group():
+    r = Run([msg([tool("bash", {"command": "sleep 30 & sleep 30", "timeout": 1})],
+                 "tool_use"), msg([text("ok")])])
+    res = r.results(1)[0]
+    check("timed out" in res["content"], "timeout reported", r)
+    check(r.elapsed < 10, "did not wait for sleep", r)
+    r.cleanup()
+
+
+@test
+def bash_background_job_does_not_hang():
+    r = Run([msg([tool("bash", {"command": "sleep 20 & echo started"})], "tool_use"),
+             msg([text("ok")])])
+    check("started" in r.results(1)[0]["content"], "output captured", r)
+    check(r.elapsed < 8, "returned promptly (%.1fs)" % r.elapsed, r)
+    r.cleanup()
+
+
+@test
+def bash_output_flood_is_capped():
+    r = Run([msg([tool("bash", {"command": "head -c 3000000 /dev/zero | tr '\\0' x >&2; echo END"})],
+                 "tool_use"), msg([text("ok")])])
+    c = r.results(1)[0]["content"]
+    check("bytes omitted" in c and "END" in c, "head+tail with marker", r)
+    check(len(c) < 100000, "capped size (%d)" % len(c), r)
+    r.cleanup()
+
+
+@test
+def bash_binary_output_is_valid_utf8():
+    r = Run([msg([tool("bash", {"command": "printf 'a\\000b\\377c\\n'"})], "tool_use"),
+             msg([text("ok")])])
+    c = r.results(1)[0]["content"]
+    check(c.startswith("a?b?c"), "NUL and invalid bytes replaced: %r" % c[:10], r)
+    r.cleanup()
+
+
+@test
+def retry_on_529():
+    r = Run([{"status": 529, "json": {"type": "error", "error": {
+                "type": "overloaded_error", "message": "Overloaded"}},
+              "headers": {"retry-after": "0"}},
+             msg([text("after retry")])])
+    check(r.code == 0 and "after retry" in r.out, "recovered", r)
+    check(len(r.requests) == 2, "two attempts", r)
+    r.cleanup()
+
+
+@test
+def no_retry_on_400():
+    r = Run([{"status": 400, "json": {"type": "error", "error": {
+                "type": "invalid_request_error", "message": "bad thing"}},
+              "headers": {"request-id": "req_123"}}])
+    check(r.code != 0, "fails", r)
+    check(len(r.requests) == 1, "no retry", r)
+    check("bad thing" in r.err and "req_123" in r.err, "error + request id shown", r)
+    r.cleanup()
+
+
+@test
+def truncated_body_is_retried():
+    good = msg([text("whole")])
+    bad = dict(good)
+    bad["truncate"] = 10
+    r = Run([bad, good])
+    check(r.code == 0 and "whole" in r.out, "retry after truncation", r)
+    r.cleanup()
+
+
+@test
+def chunked_one_byte():
+    s = msg([text("chunky reply")])
+    s["chunk"] = 1
+    r = Run([s])
+    check("chunky reply" in r.out, "1-byte chunks decoded", r)
+    r.cleanup()
+
+
+@test
+def chunked_odd_sizes():
+    for size in (2, 3, 13, 255, 4096):
+        s = msg([text("x" * 3000 + "tail")])
+        s["chunk"] = size
+        r = Run([s])
+        check("tail" in r.out, "chunk size %d" % size, r)
+        r.cleanup()
+
+
+@test
+def max_tokens_with_tool_use_not_run():
+    r = Run([msg([tool("bash", {"command": "touch should_not_exist"})], "max_tokens"),
+             msg([text("ok")])])
+    check(not os.path.exists(r.path("should_not_exist")), "tool not run", r)
+    res = r.results(1)
+    check(res and res[0].get("is_error") and "max_tokens" in res[0]["content"],
+          "error result sent", r)
+    r.cleanup()
+
+
+@test
+def pause_turn_resends():
+    r = Run([msg([text("part one")], "pause_turn"), msg([text("part two")])])
+    check(len(r.requests) == 2, "resent", r)
+    check(r.requests[1][1]["messages"][-1]["role"] == "assistant", "ends with assistant", r)
+    check("part two" in r.out, "continued", r)
+    r.cleanup()
+
+
+@test
+def refusal_never_runs_tools():
+    r = Run([msg([tool("bash", {"command": "touch refused"})], "refusal")])
+    check(not os.path.exists(r.path("refused")), "tool not run", r)
+    check(r.code != 0, "reported as error", r)
+    r.cleanup()
+
+
+@test
+def unknown_tool_is_error_result():
+    r = Run([msg([tool("nope", {})], "tool_use"), msg([text("ok")])])
+    res = r.results(1)[0]
+    check(res.get("is_error") and "Unknown tool" in res["content"], "unknown tool", r)
+    r.cleanup()
+
+
+@test
+def server_silence_times_out():
+    r = Run([{"delay": 8, **msg([text("late")])}],
+            env={"CODEOSX_TIMEOUT": "5", "CODEOSX_MAX_RETRIES": "0"}, timeout=30)
+    check(r.code != 0 and r.elapsed < 8, "idle timeout (%.1fs)" % r.elapsed, r)
+    r.cleanup()
+
+
+@test
+def iteration_limit():
+    loop = [msg([tool("bash", {"command": "true"}, "t%d" % i)], "tool_use") for i in range(5)]
+    r = Run(loop, env={"CODEOSX_MAX_ITERATIONS": "3"})
+    check(len(r.requests) == 3 and r.code != 0, "stops at limit", r)
+    r.cleanup()
+
+
+# --------------------------------------------------------------------------
+# Interactive (pseudo-terminal) tests
+# --------------------------------------------------------------------------
+
+def run_pty(script, answers, prompt="hi", args=()):
+    """Run under a pty; send each answer when the approval prompt appears."""
+    import pty
+    import select
+    mock = Mock(script)
+    d = tempfile.mkdtemp(prefix="codeosx-pty-")
+    env = dict(os.environ, ANTHROPIC_API_KEY="sk-test-0123456789",
+               CODEOSX_USE_HTTPS="0", CODEOSX_API_HOST="127.0.0.1",
+               CODEOSX_API_PORT=str(mock.port), TERM="xterm", NO_COLOR="1")
+    master, slave = pty.openpty()
+    p = subprocess.Popen([BINARY, "-p", prompt] + list(args), cwd=d, env=env,
+                         stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    out = b""
+    answers = list(answers)
+    answered = 0
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if r:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            out += data
+            # Answer each new "Allow? ..." prompt once.
+            if answers and out.count(b"Allow?") > answered \
+                    and out.rstrip().endswith(b"session"):
+                os.write(master, answers.pop(0).encode() + b"\n")
+                answered += 1
+        elif p.poll() is not None:
+            break
+    p.wait(timeout=10)
+    os.close(master)
+    mock.close()
+    return p.returncode, out.decode("utf-8", "replace"), d, mock.requests
+
+
+@test
+def pty_approval_shows_full_command_and_runs_on_yes():
+    long_cmd = "echo " + "A" * 150 + " && touch approved"
+    code, out, d, reqs = run_pty([msg([tool("bash", {"command": long_cmd})], "tool_use"),
+                                  msg([text("ok")])], ["y"])
+    check(long_cmd in out.replace("\r\n", "\n").replace("$ ", ""), "full command shown:\n" + out)
+    check(os.path.exists(os.path.join(d, "approved")), "ran after yes:\n" + out)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pty_approval_no_does_not_run_and_escapes_control_chars():
+    cmd = "touch denied # \x1b[2K\x1b[1Ahidden"
+    code, out, d, reqs = run_pty([msg([tool("bash", {"command": cmd})], "tool_use"),
+                                  msg([text("ok")])], ["n"])
+    check(not os.path.exists(os.path.join(d, "denied")), "not run after no:\n" + out)
+    check("\x1b[2K" not in out and "^[[2K" in out, "ESC shown as ^[:\n" + repr(out))
+    check(len(reqs) == 1, "stopped after denial")
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def main():
+    global BINARY
+    args = sys.argv[1:]
+    only = None
+    if "-k" in args:
+        i = args.index("-k")
+        only = args[i + 1]
+        del args[i:i + 2]
+    if args:
+        BINARY = os.path.abspath(args[0])
+    failed = 0
+    ran = 0
+    for t in TESTS:
+        if only and only not in t.__name__:
+            continue
+        ran += 1
+        t0 = time.time()
+        try:
+            t()
+            print("ok    %-40s %.1fs" % (t.__name__, time.time() - t0))
+        except Exception as e:
+            failed += 1
+            print("FAIL  %s\n%s" % (t.__name__, e))
+    print("\n%d/%d passed" % (ran - failed, ran))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

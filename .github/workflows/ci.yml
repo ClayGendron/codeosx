@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (warnings are errors)
+        run: make -j4 CC=${{ matrix.cc }} CFLAGS=-Werror
+      - name: Size
+        run: make size
+      - name: Offline tests
+        run: make test
+      - name: Offline tests under ASan/UBSan
+        run: |
+          make clean
+          make -j4 CC=${{ matrix.cc }} SANITIZE=1
+          make test
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (warnings are errors)
+        run: make -j4 CFLAGS=-Werror
+      - name: Offline tests
+        run: make test
+      - name: Universal release binary
+        run: |
+          make release
+          lipo -info build/codeosx
+          ls -l build/codeosx
+      - name: Size gate (universal binary, both slices)
+        run: |
+          size=$(stat -f %z build/codeosx)
+          echo "universal binary: $size bytes"
+          test "$size" -le 600000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codeosx-macos-universal
+          path: build/codeosx

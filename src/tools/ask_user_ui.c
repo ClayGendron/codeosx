@@ -9,6 +9,7 @@
 #include "ask_user_ui.h"
 #include "../terminal.h"
 #include "../cJSON.h"
+#include "../util.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,8 +17,7 @@
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
 
-/* Global debug flag - controlled by --debug flag (non-static for external access) */
-int g_debug_enabled = 0;
+static int g_debug_enabled = 0;
 
 /* Debug output functions (C89 compliant - no variadic macros) */
 static void debug_log(const char *msg) {
@@ -34,6 +34,21 @@ static void debug_log_int2(const char *msg, int val1, int val2) {
 
 static void debug_log_int3(const char *msg, int val1, int val2, int val3) {
     if (g_debug_enabled) fprintf(stderr, msg, val1, val2, val3);
+}
+
+/* Append ", " + text to a fixed buffer without overflowing it. */
+static void join_append(char *buf, size_t size, int *first, const char *text) {
+    size_t used;
+    used = strlen(buf);
+    if (!*first && used + 2 < size) {
+        memcpy(buf + used, ", ", 3);
+        used += 2;
+    }
+    if (used < size - 1) {
+        strncpy(buf + used, text, size - 1 - used);
+        buf[size - 1] = '\0';
+    }
+    *first = 0;
 }
 
 /* Forward declarations */
@@ -79,8 +94,7 @@ static int parse_option(cJSON *option_json, option_t *opt) {
 /*
  * Parse questions from JSON input
  */
-int parse_questions(const char *input_json, ui_state_t *state) {
-    cJSON *root;
+int parse_questions(const cJSON *root, ui_state_t *state) {
     cJSON *questions_array;
     cJSON *question_obj;
     cJSON *question_text;
@@ -92,25 +106,12 @@ int parse_questions(const char *input_json, ui_state_t *state) {
     int opt_idx;
     question_t *q;
 
-    if (!input_json || !state) {
-        fprintf(stderr, "[DEBUG parse_questions] NULL input or state\n");
-        return -1;
-    }
+    if (!root || !state) return -1;
 
     memset(state, 0, sizeof(ui_state_t));
 
-    root = cJSON_Parse(input_json);
-    if (!root) {
-        fprintf(stderr, "[DEBUG parse_questions] Failed to parse JSON\n");
-        return -1;
-    }
-
     questions_array = cJSON_GetObjectItem(root, "questions");
-    if (!cJSON_IsArray(questions_array)) {
-        fprintf(stderr, "[DEBUG parse_questions] 'questions' is not an array or missing\n");
-        cJSON_Delete(root);
-        return -1;
-    }
+    if (!cJSON_IsArray(questions_array)) return -1;
 
     state->num_questions = 0;
     q_idx = 0;
@@ -171,7 +172,6 @@ int parse_questions(const char *input_json, ui_state_t *state) {
         state->num_questions++;
     }
 
-    cJSON_Delete(root);
     return (state->num_questions > 0) ? 0 : -1;
 }
 
@@ -324,11 +324,8 @@ static void render_confirmation(ui_state_t *state) {
             first = 1;
             for (j = 0; j < q->num_options; j++) {
                 if (q->options[j].selected) {
-                    if (!first) {
-                        strcat(answer_buffer, ", ");
-                    }
-                    strcat(answer_buffer, q->options[j].label);
-                    first = 0;
+                    join_append(answer_buffer, sizeof(answer_buffer), &first,
+                                q->options[j].label);
                 }
             }
             if (answer_buffer[0] == '\0') {
@@ -637,63 +634,46 @@ int run_interactive_ui(ui_state_t *state) {
 /*
  * Build answers JSON from state
  */
-char* build_answers_json(ui_state_t *state) {
-    cJSON *root;
-    cJSON *answers;
-    char *json_str;
+char* build_answers_text(ui_state_t *state) {
+    strbuf_t sb;
     int i;
     int j;
-    question_t *q;
-    char answer_buffer[4096];
     int first;
+    question_t *q;
 
     if (!state) return NULL;
-
-    root = cJSON_CreateObject();
-    cJSON_AddBoolToObject(root, "success", state->submitted ? 1 : 0);
-
-    answers = cJSON_CreateObject();
-
+    strbuf_init(&sb);
+    strbuf_appends(&sb, "The user answered:\n");
     for (i = 0; i < state->num_questions; i++) {
         q = &state->questions[i];
-
+        strbuf_appendf(&sb, "%d. ", i + 1);
+        strbuf_appends(&sb, q->question);
+        strbuf_appends(&sb, "\n   -> ");
+        first = 1;
         if (q->multiSelect) {
-            /* Build comma-separated list of selected options */
-            answer_buffer[0] = '\0';
-            first = 1;
-
             for (j = 0; j < q->num_options - q->has_custom_option; j++) {
                 if (q->options[j].selected) {
-                    if (!first) strcat(answer_buffer, ", ");
-                    strcat(answer_buffer, q->options[j].label);
+                    if (!first) strbuf_appends(&sb, ", ");
+                    strbuf_appends(&sb, q->options[j].label);
                     first = 0;
                 }
             }
-
             if (q->custom_answer) {
-                if (!first) strcat(answer_buffer, ", ");
-                strcat(answer_buffer, q->custom_answer);
+                if (!first) strbuf_appends(&sb, ", ");
+                strbuf_appends(&sb, q->custom_answer);
+                first = 0;
             }
-
-            if (strlen(answer_buffer) > 0) {
-                cJSON_AddStringToObject(answers, q->question, answer_buffer);
-            }
-        } else {
-            /* Single answer */
-            if (q->custom_answer) {
-                cJSON_AddStringToObject(answers, q->question, q->custom_answer);
-            } else if (q->answer) {
-                cJSON_AddStringToObject(answers, q->question, q->answer);
-            }
+        } else if (q->custom_answer) {
+            strbuf_appends(&sb, q->custom_answer);
+            first = 0;
+        } else if (q->answer) {
+            strbuf_appends(&sb, q->answer);
+            first = 0;
         }
+        if (first) strbuf_appends(&sb, "(no answer)");
+        strbuf_appends(&sb, "\n");
     }
-
-    cJSON_AddItemToObject(root, "answers", answers);
-
-    json_str = cJSON_Print(root);
-    cJSON_Delete(root);
-
-    return json_str;
+    return strbuf_detach(&sb);
 }
 
 /*

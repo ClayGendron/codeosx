@@ -1,0 +1,6 @@
+BearSSL 0.6 (https://bearssl.org/), vendored for CodeOSX.
+
+Only the library sources (src/), public headers (inc/), LICENSE.txt and
+README.txt are kept. The upstream test suite, tools, samples, T0 compiler
+and build system were removed; CodeOSX's Makefile compiles src/ directly.
+No source file has been modified.

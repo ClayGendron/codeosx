@@ -8,6 +8,7 @@
  */
 
 #include "ui_logo.h"
+#include "../config.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -26,7 +27,7 @@ static const char SCRAMBLE_CHARS[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;':\",./<>?`~";
 
 /* Version and help text */
-static const char *VERSION_TEXT = "CodeOSX v0.0.1 - Claude CLI for Mac OS X";
+static const char *VERSION_TEXT = "CodeOSX v" CODEOSX_VERSION " - a coding agent for Mac OS X";
 static const char *HELP_TEXT = "Type /help for commands, /quit to exit.";
 
 /*

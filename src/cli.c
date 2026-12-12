@@ -1,301 +1,300 @@
 /*
- * cli.c - Command-line interface for CodeOSX
+ * cli.c - Interactive prompt, one-shot mode, spinner and Markdown output
  *
- * Provides interactive REPL and command processing
- *
- * Compatible with: Mac OS X 10.0+ (GNU C89)
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #include "cli.h"
 #include "agent.h"
-#include "http_client.h"
-#include "cJSON.h"
-#include "terminal.h"
+#include "tool_display.h"
+#include "util.h"
+#include "syntax.h"
 #include "ui/ui_caps.h"
 #include "ui/ui_logo.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <sys/ioctl.h>
-#include <sys/select.h>   /* fd_set, select() */
-#include <sys/types.h>    /* fd_set on some systems */
-#include <errno.h>        /* errno, EINTR */
-#include <signal.h>       /* sig_atomic_t, signal, raise */
 #include <ctype.h>
-#include "syntax.h"
+#include <sys/ioctl.h>
 
-/* Thinking phrases - Mix of classic Mac OS X, Apple, and Claude terms */
+/* ------------------------------------------------------------------ */
+/* Spinner                                                             */
+/* ------------------------------------------------------------------ */
+
 static const char *ACTIONS[] = {
-    /* Classic Mac OS / Mac OS X */
-    "Consulting Finder",
-    "Asking Sherlock",
-    "Brewing in Aqua",
-    "Beachballing",
-    "Spotlighting",
-    "Querying Rosetta",
-    "Indexing",
-    "Thinking Different",
-    "Asking Siri",
-    "Consulting Genie",
-    /* Apple Intelligence / Modern */
-    "Apple Intelligence",
-    /* Claude Code terms */
-    "Thinking",
-    "Reasoning",
-    "Analyzing",
-    "Processing",
-    "Evaluating",
-    "Ultrathinking"
+    "Consulting Finder", "Asking Sherlock", "Brewing in Aqua", "Beachballing",
+    "Spotlighting", "Querying Rosetta", "Indexing", "Thinking Different",
+    "Consulting Genie", "Thinking", "Reasoning", "Analyzing", "Pondering"
 };
-#define NUM_ACTIONS 17
+#define NUM_ACTIONS ((int)(sizeof(ACTIONS) / sizeof(ACTIONS[0])))
+static const char SPIN_FRAMES[] = "|/-\\";
 
-/* Global spinner instance using new UI library */
-static ui_spinner_t g_spinner;
-static int g_spinner_initialized = 0;
-static int current_action = 0;
+static int g_spin_on = 0;
+static const char *g_spin_label = "";
+static double g_spin_t0 = 0;
+static double g_spin_last = 0;
+static int g_spin_frame = 0;
 
-
-/* Simple random number (using current time) */
-static int simple_random(int max)
+static void spinner_draw(void)
 {
-    static unsigned int seed = 0;
-    if (seed == 0) {
-        seed = (unsigned int)time(NULL);
+    long secs = (long)((util_now_ms() - g_spin_t0) / 1000.0);
+    printf("\r  %s%s %c%s", display_c(C_DIM), g_spin_label,
+           SPIN_FRAMES[g_spin_frame & 3], display_c(C_RESET));
+    if (secs >= 2) printf(" %s%lds%s", display_c(C_DIM), secs, display_c(C_RESET));
+    printf("\033[K");
+    fflush(stdout);
+}
+
+void cli_spinner_start(const char *label)
+{
+    if (g_spin_on || !isatty(1) || ui_caps_is_dumb()) return;
+    if (label == NULL) {
+        label = ACTIONS[(unsigned long)time(NULL) % (unsigned long)NUM_ACTIONS];
     }
-    seed = seed * 1103515245 + 12345;
-    return (seed / 65536) % max;
+    g_spin_label = label;
+    g_spin_on = 1;
+    g_spin_t0 = g_spin_last = util_now_ms();
+    g_spin_frame = 0;
+    spinner_draw();
 }
 
-/*
- * Enter TUI mode: alt screen, clear, banner.
- * Called once at start of interactive session for smart terminals.
- */
-static int tui_session_enter(void)
+void cli_spinner_stop(void)
 {
-    /* Print banner inline */
-    cli_print_banner();
-
-    return 0;
+    if (!g_spin_on) return;
+    g_spin_on = 0;
+    printf("\r\033[K");
+    fflush(stdout);
 }
 
-/*
- * Leave TUI mode: reverse of enter, then print goodbye on normal screen.
- * Called once at end of interactive session.
- */
-static void tui_session_leave(void)
+void cli_spinner_tick(void)
 {
-    terminal_show_cursor();
+    double now;
+    if (!g_spin_on) return;
+    now = util_now_ms();
+    if (now - g_spin_last < 100.0) return;
+    g_spin_last = now;
+    g_spin_frame++;
+    spinner_draw();
 }
 
-/*
- * Print banner with logo animation
- *
- * Uses the ui_logo component which provides an inline viewport
- * that preserves terminal scrollback history.
- */
+/* ------------------------------------------------------------------ */
+/* Banner                                                              */
+/* ------------------------------------------------------------------ */
+
 void cli_print_banner(void)
 {
     ui_logo_t logo;
 
-    /* Skip animation for dumb terminals or non-TTY output (pipes, logging) */
     if (ui_caps_is_dumb() || !isatty(STDOUT_FILENO)) {
         ui_logo_render_static();
         return;
     }
-
-    /* Initialize and run animated logo */
     ui_logo_init(&logo);
-    terminal_hide_cursor();
     ui_logo_start(&logo);
-
-    while (!ui_logo_is_done(&logo)) {
+    while (!ui_logo_is_done(&logo) && !util_interrupted()) {
         ui_logo_render(&logo);
-        usleep(ui_logo_get_delay(&logo) * 1000);
+        util_sleep_ms(ui_logo_get_delay(&logo));
         ui_logo_tick(&logo);
     }
-
     ui_logo_finish(&logo);
-    terminal_show_cursor();
 }
 
-/*
- * Process a single command
- */
-int cli_process_command(agent_context_t *agent_ctx, const char *command) {
-    int result;
+static void print_status_line(const config_t *config)
+{
+    printf("%scodeosx %s  model %s", display_c(C_DIM), CODEOSX_VERSION, config->model);
+    if (config->fallbacks) printf("  (server-side fallback on; CODEOSX_FALLBACKS=0 disables)");
+    printf("%s\n", display_c(C_RESET));
+    if (config->auto_approve) {
+        printf("%sTools run without asking (--yes).%s\n", display_c(C_YELLOW),
+               display_c(C_RESET));
+    }
+    printf("%sType /help for commands. Ctrl-C interrupts; Ctrl-D exits.%s\n",
+           display_c(C_DIM), display_c(C_RESET));
+}
 
-    /* Check for quit command */
-    if (strcmp(command, "/quit") == 0 || strcmp(command, "/exit") == 0) {
+/* ------------------------------------------------------------------ */
+/* Input                                                               */
+/* ------------------------------------------------------------------ */
+
+#define READ_OK    0
+#define READ_EOF   1
+#define READ_INTR  2
+
+/*
+ * Read one logical line of any length. A trailing backslash continues the
+ * input on the next line (for multi-line messages). Returns READ_*.
+ */
+static int read_input(strbuf_t *out)
+{
+    char chunk[1024];
+
+    strbuf_init(out);
+    for (;;) {
+        size_t n;
+        if (fgets(chunk, sizeof(chunk), stdin) == NULL) {
+            int intr = util_interrupted();
+            clearerr(stdin);
+            if (intr) return READ_INTR;
+            return out->len > 0 ? READ_OK : READ_EOF;
+        }
+        n = strlen(chunk);
+        if (n > 0 && chunk[n - 1] == '\n') {
+            chunk[--n] = '\0';
+            if (n > 0 && chunk[n - 1] == '\\') {
+                strbuf_append(out, chunk, n - 1);
+                strbuf_appends(out, "\n");
+                printf(". ");
+                fflush(stdout);
+                continue;
+            }
+            strbuf_append(out, chunk, n);
+            return READ_OK;
+        }
+        strbuf_append(out, chunk, n);
+    }
+}
+
+static void print_help(void)
+{
+    printf("\nCommands:\n"
+           "  /help        Show this help\n"
+           "  /clear       Start a new conversation\n"
+           "  /auto on     Run tools without asking (off: ask again)\n"
+           "  /usage       Tokens used so far\n"
+           "  /quit        Exit (or Ctrl-D)\n"
+           "\nEnd a line with \\ to continue the message on the next line.\n"
+           "Ctrl-C interrupts the model or a running command.\n");
+}
+
+/* Returns 1 to exit, 0 otherwise. */
+static int handle_command(agent_t *ag, const char *cmd)
+{
+    if (strcmp(cmd, "/quit") == 0 || strcmp(cmd, "/exit") == 0) {
+        return 1;
+    } else if (strcmp(cmd, "/help") == 0) {
+        print_help();
+    } else if (strcmp(cmd, "/clear") == 0) {
+        agent_reset(ag);
+        printf("Conversation cleared.\n");
+    } else if (strcmp(cmd, "/auto on") == 0 || strcmp(cmd, "/control auto") == 0) {
+        approval_set_auto(&ag->approval, 1);
+        printf("Tools now run without asking.\n");
+    } else if (strcmp(cmd, "/auto off") == 0 || strcmp(cmd, "/control ask") == 0) {
+        approval_set_auto(&ag->approval, 0);
+        approval_reset(&ag->approval);
+        printf("Tools that change things will ask first.\n");
+    } else if (strcmp(cmd, "/usage") == 0) {
+        printf("Tokens: %ld in (%ld from cache), %ld out\n",
+               ag->usage_in, ag->usage_cache_read, ag->usage_out);
+    } else {
+        printf("Unknown command. Type /help.\n");
+    }
+    return 0;
+}
+
+static void report(agent_t *ag, int rc)
+{
+    if (rc == AGENT_INTERRUPTED) {
+        printf("\n%s[interrupted]%s\n", display_c(C_YELLOW), display_c(C_RESET));
+    } else if (rc != AGENT_OK) {
+        fprintf(stderr, "\n%sError:%s %s\n", display_c(C_RED), display_c(C_RESET),
+                agent_error(ag));
+    }
+}
+
+int cli_run_interactive(config_t *config, tool_registry_t *registry)
+{
+    agent_t ag;
+    strbuf_t line;
+    int r;
+    int ctrl_c = 0;
+
+    if (agent_init(&ag, config, registry) != 0) {
+        fprintf(stderr, "Error: out of memory\n");
         return 1;
     }
+    cli_print_banner();
+    util_clear_interrupt();
+    print_status_line(config);
 
-    /* Check for help command */
-    if (strcmp(command, "/help") == 0) {
-        printf("\nCodeOSX Commands:\n");
-        printf("  /help         - Show this help message\n");
-        printf("  /quit         - Exit the program\n");
-        printf("  /exit         - Exit the program\n");
-        printf("  /control auto - Auto-approve all tool operations\n");
-        printf("  /control ask  - Prompt for approval (default)\n");
-        printf("\nOr type any message to send to Claude.\n\n");
-        return 0;
-    }
-
-    /* Check for control command */
-    if (strncmp(command, "/control ", 9) == 0) {
-        const char *mode = command + 9;
-        if (strcmp(mode, "auto") == 0) {
-            approval_set_mode(&agent_ctx->approval_ctx, APPROVAL_MODE_AUTO);
-            printf("\nControl mode: AUTO (all operations auto-approved)\n\n");
-        } else if (strcmp(mode, "ask") == 0) {
-            approval_set_mode(&agent_ctx->approval_ctx, APPROVAL_MODE_NORMAL);
-            printf("\nControl mode: ASK (prompt for approval)\n\n");
-        } else {
-            printf("\nUnknown control mode. Use: /control auto or /control ask\n\n");
+    for (;;) {
+        printf("\n%s>%s ", display_c(C_BOLD), display_c(C_RESET));
+        fflush(stdout);
+        r = read_input(&line);
+        if (r == READ_EOF) {
+            strbuf_free(&line);
+            printf("\n");
+            break;
         }
-        return 0;
+        if (r == READ_INTR) {
+            strbuf_free(&line);
+            util_clear_interrupt();
+            if (ctrl_c) {
+                printf("\n");
+                break;
+            }
+            ctrl_c = 1;
+            printf("\n%s(Ctrl-C again or /quit to exit)%s", display_c(C_DIM),
+                   display_c(C_RESET));
+            continue;
+        }
+        ctrl_c = 0;
+        if (line.oom) {
+            strbuf_free(&line);
+            fprintf(stderr, "Error: out of memory\n");
+            continue;
+        }
+        if (line.len == 0) {
+            strbuf_free(&line);
+            continue;
+        }
+        if (line.data[0] == '/') {
+            int quit = handle_command(&ag, line.data);
+            strbuf_free(&line);
+            if (quit) break;
+            continue;
+        }
+        report(&ag, agent_run(&ag, line.data));
+        strbuf_free(&line);
+        util_clear_interrupt();
     }
-
-    /* Skip empty commands */
-    if (strlen(command) == 0) {
-        return 0;
-    }
-
-    /* Run agent with user query - reuses existing context, history persists! */
-    result = agent_run(agent_ctx, command);
-
-    if (result != 0) {
-        fprintf(stderr, "\nError: %s\n", agent_get_error(agent_ctx));
-        return -1;
-    }
-
+    agent_cleanup(&ag);
     return 0;
 }
 
-/*
- * Run the CLI in interactive mode
- */
-int cli_run_interactive(config_t *config, tool_registry_t *registry) {
-    agent_context_t agent_ctx;
-    char input[4096];
-    int result;
-
-    /* Initialize agent ONCE for this session */
-    if (agent_init(&agent_ctx, config, registry) != 0) {
-        fprintf(stderr, "Error: Failed to initialize agent\n");
-        return -1;
-    }
-
-    /* Enter TUI mode (or use simple prompt for dumb terminals) */
-    if (!ui_caps_is_dumb()) {
-        tui_session_enter();
-    } else {
-        cli_print_banner();
-    }
-
-    while (1) {
-        /* Print prompt */
-        printf("\n> ");
-        fflush(stdout);
-
-        /* Read input */
-        if (!fgets(input, sizeof(input), stdin)) {
-            break;
-        }
-        input[strcspn(input, "\n")] = '\0';
-
-        /* Process command */
-        result = cli_process_command(&agent_ctx, input);
-        if (result == 1) {
-            break;
-        } else if (result < 0) {
-            fprintf(stderr, "Command failed, try again\n");
-        }
-    }
-
-    /* Leave TUI mode */
-    if (!ui_caps_is_dumb()) {
-        tui_session_leave();
-    }
-    agent_cleanup(&agent_ctx);
-
-    return 0;
-}
-
-/*
- * Start spinner animation
- */
-void cli_spinner_start(void)
+int cli_run_once(config_t *config, tool_registry_t *registry, const char *prompt)
 {
-    /* Pick a random action for this session */
-    current_action = simple_random(NUM_ACTIONS);
+    agent_t ag;
+    int rc;
 
-    /* Initialize spinner with LINE type (ASCII compatible) */
-    ui_spinner_init(&g_spinner, UI_SPINNER_LINE);
-    ui_spinner_set_label(&g_spinner, ACTIONS[current_action]);
-    ui_spinner_set_label_position(&g_spinner, 1);  /* Label before spinner */
-    ui_spinner_start(&g_spinner);
-    g_spinner_initialized = 1;
-
-    /* Hide cursor during spinner animation */
-    terminal_hide_cursor();
-
-    /* Print initial state with label then spinner */
-    printf("\n  %s %s\n", g_spinner.label, ui_spinner_get_frame(&g_spinner));
-    fflush(stdout);
-}
-
-/*
- * Stop spinner animation
- */
-void cli_spinner_stop(void)
-{
-    if (g_spinner_initialized && ui_spinner_is_running(&g_spinner)) {
-        ui_spinner_stop(&g_spinner);
-        /* Move up to spinner line, clear it, stay there for output */
-        printf("\033[A\r\033[K");
-        fflush(stdout);
-
-        /* Show cursor again */
-        terminal_show_cursor();
+    if (agent_init(&ag, config, registry) != 0) {
+        fprintf(stderr, "Error: out of memory\n");
+        return 1;
     }
+    rc = agent_run(&ag, prompt);
+    report(&ag, rc);
+    agent_cleanup(&ag);
+    return rc == AGENT_OK ? 0 : (rc == AGENT_INTERRUPTED ? 130 : 1);
 }
 
-/*
- * Update spinner frame (call periodically)
- */
-void cli_spinner_tick(void)
+/* ------------------------------------------------------------------ */
+/* Markdown                                                            */
+/* ------------------------------------------------------------------ */
+
+int cli_get_terminal_width(void)
 {
-    if (g_spinner_initialized && ui_spinner_is_running(&g_spinner)) {
-        ui_spinner_tick(&g_spinner);
-        /* Move up one line, update spinner, move back down */
-        printf("\033[A\r  %s %s\n", g_spinner.label, ui_spinner_get_frame(&g_spinner));
-        fflush(stdout);
-    }
-}
-
-/*
- * Get terminal width for text wrapping
- */
-int cli_get_terminal_width(void) {
     struct winsize w;
+    const char *cols;
 
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
-        return w.ws_col > 0 ? w.ws_col : 80;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) {
+        return w.ws_col;
     }
-
-    /* Try COLUMNS environment variable */
-    {
-        char *cols = getenv("COLUMNS");
-        if (cols != NULL) {
-            int c = atoi(cols);
-            if (c > 0) return c;
-        }
-    }
-
-    return 80; /* Default */
+    cols = getenv("COLUMNS");
+    if (cols != NULL && atoi(cols) > 0) return atoi(cols);
+    return 80;
 }
 
 /* Markdown rendering state */
@@ -493,13 +492,41 @@ static void md_putchar(md_state_t *state, char c) {
     }
 }
 
+static void md_render(const char *text);
+
+/*
+ * Model text can echo escape sequences from files it read; strip control
+ * characters before they reach the terminal. Without a colour terminal,
+ * print the text as-is (it is Markdown already).
+ */
 void cli_print_markdown(const char *text)
+{
+    char *clean;
+    size_t i, j;
+
+    if (text == NULL) return;
+    if (!display_use_color()) {
+        display_safe(text, 0);
+        printf("\n");
+        fflush(stdout);
+        return;
+    }
+    clean = (char *)malloc(strlen(text) + 1);
+    if (clean == NULL) return;
+    for (i = j = 0; text[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (c >= 0x20 || c == '\n' || c == '\t') clean[j++] = (char)c;
+    }
+    clean[j] = '\0';
+    md_render(clean);
+    free(clean);
+}
+
+static void md_render(const char *text)
 {
     md_state_t state;
     int i, len;
     int header_level;
-
-    if (text == NULL) return;
 
     memset(&state, 0, sizeof(state));
     state.width = cli_get_terminal_width();

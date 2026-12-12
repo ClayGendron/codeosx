@@ -1,0 +1,489 @@
+/*
+ * net.c - TCP and TLS connections with deadlines and Ctrl-C support
+ *
+ * Compatible with: Mac OS X 10.0+ (C89)
+ */
+
+#include "net.h"
+#include "certs.h"
+#include "util.h"
+#include "compat.h"
+#include "bearssl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <sys/types.h>
+#include <sys/time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+
+#ifndef BUILD_EPOCH
+#define BUILD_EPOCH 1764000000L     /* 2025-11-24; Makefile passes the real value */
+#endif
+
+struct net_conn {
+    int fd;
+    int use_tls;
+    long idle_ms;
+    int io_code;                     /* NET_* reason for the last I/O failure */
+    char err[256];
+    br_ssl_client_context sc;
+    br_x509_minimal_context xc;
+    br_sslio_context ioc;
+    unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
+};
+
+static void (*g_tick)(void) = NULL;
+
+void net_set_tick(void (*tick)(void))
+{
+    g_tick = tick;
+}
+
+int net_init(const char *ca_file, char *err, size_t err_size)
+{
+    return certs_init(ca_file, err, err_size);
+}
+
+void net_cleanup(void)
+{
+    certs_cleanup();
+}
+
+/* ------------------------------------------------------------------ */
+/* The one wait loop                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Wait until fd is readable (want_write == 0) or writable (want_write != 0).
+ * Returns 0 when ready, NET_TIMEOUT after timeout_ms of nothing,
+ * NET_INTERRUPTED on Ctrl-C, NET_ERR on select failure.
+ */
+static int wait_fd(int fd, int want_write, long timeout_ms)
+{
+    fd_set set;
+    struct timeval tv;
+    double deadline;
+    int r;
+
+    deadline = util_now_ms() + (double)timeout_ms;
+    for (;;) {
+        if (util_interrupted()) {
+            return NET_INTERRUPTED;
+        }
+        if (util_now_ms() >= deadline) {
+            return NET_TIMEOUT;
+        }
+        FD_ZERO(&set);
+        FD_SET(fd, &set);
+        tv.tv_sec = 0;
+        tv.tv_usec = 100000;
+        r = select(fd + 1, want_write ? NULL : &set, want_write ? &set : NULL,
+                   NULL, &tv);
+        if (r > 0) {
+            return 0;
+        }
+        if (r < 0 && errno != EINTR) {
+            return NET_ERR;
+        }
+        if (g_tick != NULL) {
+            g_tick();
+        }
+    }
+}
+
+static int raw_read(net_conn_t *c, unsigned char *buf, size_t len)
+{
+    ssize_t n;
+    int w;
+
+    for (;;) {
+        w = wait_fd(c->fd, 0, c->idle_ms);
+        if (w != 0) {
+            c->io_code = w;
+            return -1;
+        }
+        n = read(c->fd, buf, len);
+        if (n > 0) {
+            return (int)n;
+        }
+        if (n == 0) {
+            c->io_code = 0;          /* EOF */
+            return 0;
+        }
+        if (errno == EINTR || errno == EAGAIN) {
+            continue;
+        }
+        c->io_code = NET_ERR;
+        snprintf(c->err, sizeof(c->err), "read failed: %s", strerror(errno));
+        return -1;
+    }
+}
+
+static int raw_write(net_conn_t *c, const unsigned char *buf, size_t len)
+{
+    ssize_t n;
+    int w;
+
+    for (;;) {
+        w = wait_fd(c->fd, 1, c->idle_ms);
+        if (w != 0) {
+            c->io_code = w;
+            return -1;
+        }
+        n = write(c->fd, buf, len);
+        if (n > 0) {
+            return (int)n;
+        }
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
+            continue;
+        }
+        c->io_code = NET_ERR;
+        snprintf(c->err, sizeof(c->err), "write failed: %s",
+                 n < 0 ? strerror(errno) : "connection closed");
+        return -1;
+    }
+}
+
+/* BearSSL low-level callbacks */
+static int sock_read_cb(void *ctx, unsigned char *buf, size_t len)
+{
+    int n;
+    n = raw_read((net_conn_t *)ctx, buf, len);
+    return n > 0 ? n : -1;          /* BearSSL treats 0 as error too */
+}
+
+static int sock_write_cb(void *ctx, const unsigned char *buf, size_t len)
+{
+    return raw_write((net_conn_t *)ctx, buf, len);
+}
+
+/* ------------------------------------------------------------------ */
+/* Errors                                                              */
+/* ------------------------------------------------------------------ */
+
+static const char *code_text(int code)
+{
+    switch (code) {
+    case NET_TIMEOUT:     return "timed out waiting for the server";
+    case NET_INTERRUPTED: return "interrupted";
+    default:              return "connection error";
+    }
+}
+
+static void describe_tls_error(net_conn_t *c, int e)
+{
+    time_t now;
+
+    now = time(NULL);
+    if (c->io_code == NET_TIMEOUT || c->io_code == NET_INTERRUPTED) {
+        snprintf(c->err, sizeof(c->err), "%s", code_text(c->io_code));
+        return;
+    }
+    if ((e == BR_ERR_X509_EXPIRED || e == BR_ERR_X509_TIME_UNKNOWN)
+        && (long)now < BUILD_EPOCH - 86400L) {
+        snprintf(c->err, sizeof(c->err),
+                 "TLS certificate check failed because the system clock is wrong "
+                 "(it is set before this program was built). Set the correct date "
+                 "and time, then try again.");
+        return;
+    }
+    switch (e) {
+    case BR_ERR_X509_EXPIRED:
+        snprintf(c->err, sizeof(c->err),
+                 "TLS certificate expired or not yet valid (check the system clock)");
+        break;
+    case BR_ERR_X509_NOT_TRUSTED:
+        snprintf(c->err, sizeof(c->err),
+                 "TLS certificate is not trusted. If you are behind a proxy that "
+                 "inspects HTTPS, set CODEOSX_CA_FILE to its CA bundle (PEM).");
+        break;
+    case BR_ERR_X509_BAD_SERVER_NAME:
+        snprintf(c->err, sizeof(c->err), "TLS certificate does not match host name");
+        break;
+    case BR_ERR_NO_RANDOM:
+        snprintf(c->err, sizeof(c->err),
+                 "no secure random source available (is /dev/urandom present?)");
+        break;
+    case BR_ERR_BAD_VERSION:
+    case BR_ERR_BAD_CIPHER_SUITE:
+        snprintf(c->err, sizeof(c->err),
+                 "server and CodeOSX share no TLS version/cipher (BearSSL error %d)", e);
+        break;
+    default:
+        if (e >= BR_ERR_SEND_FATAL_ALERT) {
+            snprintf(c->err, sizeof(c->err), "TLS error: sent alert %d",
+                     e - BR_ERR_SEND_FATAL_ALERT);
+        } else if (e >= BR_ERR_RECV_FATAL_ALERT) {
+            snprintf(c->err, sizeof(c->err), "TLS error: server sent alert %d",
+                     e - BR_ERR_RECV_FATAL_ALERT);
+        } else if (c->err[0] == '\0') {
+            snprintf(c->err, sizeof(c->err), "TLS error %d", e);
+        }
+        break;
+    }
+}
+
+const char *net_error(net_conn_t *c)
+{
+    if (c == NULL) {
+        return "no connection";
+    }
+    return c->err[0] ? c->err : code_text(c->io_code);
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimal BearSSL client profile                                      */
+/* ------------------------------------------------------------------ */
+
+static const uint16_t SUITES[] = {
+    BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+};
+
+static void tls_profile_init(net_conn_t *c)
+{
+    const br_x509_trust_anchor *tas;
+    size_t ntas;
+
+    tas = certs_get_trust_anchors();
+    ntas = certs_get_trust_anchor_count();
+
+    br_ssl_client_zero(&c->sc);
+    br_ssl_engine_set_versions(&c->sc.eng, BR_TLS12, BR_TLS12);
+    br_ssl_engine_set_suites(&c->sc.eng, SUITES, sizeof(SUITES) / sizeof(SUITES[0]));
+
+    /* Certificate validation */
+    br_x509_minimal_init(&c->xc, &br_sha256_vtable, tas, ntas);
+    br_x509_minimal_set_hash(&c->xc, br_sha256_ID, &br_sha256_vtable);
+    br_x509_minimal_set_hash(&c->xc, br_sha384_ID, &br_sha384_vtable);
+    br_x509_minimal_set_hash(&c->xc, br_sha512_ID, &br_sha512_vtable);
+    br_x509_minimal_set_rsa(&c->xc, br_rsa_pkcs1_vrfy_get_default());
+    br_x509_minimal_set_ecdsa(&c->xc, br_ec_get_default(),
+                              br_ecdsa_vrfy_asn1_get_default());
+    br_ssl_engine_set_x509(&c->sc.eng, &c->xc.vtable);
+
+    /* Handshake primitives */
+    br_ssl_client_set_default_rsapub(&c->sc);
+    br_ssl_engine_set_default_rsavrfy(&c->sc.eng);
+    br_ssl_engine_set_default_ecdsa(&c->sc.eng);
+    br_ssl_engine_set_ec(&c->sc.eng, br_ec_get_default());
+    br_ssl_engine_set_hash(&c->sc.eng, br_sha256_ID, &br_sha256_vtable);
+    br_ssl_engine_set_hash(&c->sc.eng, br_sha384_ID, &br_sha384_vtable);
+    br_ssl_engine_set_hash(&c->sc.eng, br_sha512_ID, &br_sha512_vtable);
+    br_ssl_engine_set_prf_sha256(&c->sc.eng, &br_tls12_sha256_prf);
+    br_ssl_engine_set_prf_sha384(&c->sc.eng, &br_tls12_sha384_prf);
+
+    /* Record layer: AES-GCM (constant-time portable AES) + ChaCha20-Poly1305 */
+    br_ssl_engine_set_default_aes_gcm(&c->sc.eng);
+    br_ssl_engine_set_default_chapol(&c->sc.eng);
+}
+
+/* ------------------------------------------------------------------ */
+/* Connect                                                             */
+/* ------------------------------------------------------------------ */
+
+static int connect_one(net_conn_t *c, const struct sockaddr_in *addr,
+                       long timeout_ms)
+{
+    int flags;
+    int r;
+    int soerr;
+    socklen_t len;
+
+    c->fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (c->fd < 0) {
+        snprintf(c->err, sizeof(c->err), "socket: %s", strerror(errno));
+        return NET_ERR;
+    }
+    flags = fcntl(c->fd, F_GETFL, 0);
+    fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
+
+    r = connect(c->fd, (const struct sockaddr *)addr, sizeof(*addr));
+    if (r < 0 && errno != EINPROGRESS && errno != EINTR) {
+        snprintf(c->err, sizeof(c->err), "connect: %s", strerror(errno));
+        close(c->fd);
+        c->fd = -1;
+        return NET_ERR;
+    }
+    if (r < 0) {
+        r = wait_fd(c->fd, 1, timeout_ms);
+        if (r != 0) {
+            snprintf(c->err, sizeof(c->err), "connect: %s",
+                     r == NET_TIMEOUT ? "timed out" : code_text(r));
+            close(c->fd);
+            c->fd = -1;
+            return r;
+        }
+        soerr = 0;
+        len = (socklen_t)sizeof(soerr);
+        getsockopt(c->fd, SOL_SOCKET, SO_ERROR, (void *)&soerr, &len);
+        if (soerr != 0) {
+            snprintf(c->err, sizeof(c->err), "connect: %s", strerror(soerr));
+            close(c->fd);
+            c->fd = -1;
+            return NET_ERR;
+        }
+    }
+    /* Stay non-blocking: every read/write goes through wait_fd(). */
+    return 0;
+}
+
+net_conn_t *net_connect(const net_opts_t *opts, int *code,
+                        char *err, size_t err_size)
+{
+    net_conn_t *c;
+    struct hostent *he;
+    struct sockaddr_in addr;
+    long cto;
+    int i;
+    int r;
+    unsigned state;
+
+    *code = NET_ERR;
+    c = (net_conn_t *)calloc(1, sizeof(*c));
+    if (c == NULL) {
+        snprintf(err, err_size, "out of memory");
+        return NULL;
+    }
+    c->fd = -1;
+    c->use_tls = opts->use_tls;
+    c->idle_ms = opts->idle_timeout_ms > 0 ? opts->idle_timeout_ms : 300000L;
+    cto = opts->connect_timeout_ms > 0 ? opts->connect_timeout_ms : 30000L;
+
+    if (g_tick != NULL) {
+        g_tick();
+    }
+    he = gethostbyname(opts->host);
+    if (he == NULL || he->h_addrtype != AF_INET || he->h_addr_list[0] == NULL) {
+        snprintf(err, err_size, "cannot resolve host %s", opts->host);
+        free(c);
+        return NULL;
+    }
+
+    /* Try each address in turn */
+    r = NET_ERR;
+    for (i = 0; he->h_addr_list[i] != NULL; i++) {
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((unsigned short)opts->port);
+        memcpy(&addr.sin_addr, he->h_addr_list[i], sizeof(addr.sin_addr));
+        r = connect_one(c, &addr, cto);
+        if (r == 0 || r == NET_INTERRUPTED) {
+            break;
+        }
+    }
+    if (r != 0) {
+        snprintf(err, err_size, "%s:%d: %s", opts->host, opts->port, c->err);
+        *code = r;
+        free(c);
+        return NULL;
+    }
+
+    if (c->use_tls) {
+        tls_profile_init(c);
+        br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 1);
+        if (!br_ssl_client_reset(&c->sc, opts->host, 0)) {
+            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
+            snprintf(err, err_size, "%s", c->err);
+            net_close(c);
+            return NULL;
+        }
+        br_sslio_init(&c->ioc, &c->sc.eng, sock_read_cb, c, sock_write_cb, c);
+
+        /* Drive the handshake to completion. */
+        br_sslio_flush(&c->ioc);
+        state = br_ssl_engine_current_state(&c->sc.eng);
+        if (state == BR_SSL_CLOSED) {
+            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
+            snprintf(err, err_size, "%s", c->err);
+            *code = c->io_code ? c->io_code : NET_ERR;
+            net_close(c);
+            return NULL;
+        }
+    }
+    *code = 0;
+    return c;
+}
+
+/* ------------------------------------------------------------------ */
+/* I/O                                                                 */
+/* ------------------------------------------------------------------ */
+
+int net_write_all(net_conn_t *c, const void *data, size_t len)
+{
+    const unsigned char *p;
+    int n;
+
+    c->io_code = 0;
+    if (c->use_tls) {
+        if (br_sslio_write_all(&c->ioc, data, len) < 0
+            || br_sslio_flush(&c->ioc) < 0) {
+            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
+            return c->io_code ? c->io_code : NET_ERR;
+        }
+        return 0;
+    }
+    p = (const unsigned char *)data;
+    while (len > 0) {
+        n = raw_write(c, p, len);
+        if (n < 0) {
+            return c->io_code ? c->io_code : NET_ERR;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+int net_read(net_conn_t *c, void *buf, size_t len)
+{
+    int n;
+    int e;
+
+    c->io_code = 0;
+    if (c->use_tls) {
+        n = br_sslio_read(&c->ioc, buf, len);
+        if (n > 0) {
+            return n;
+        }
+        e = br_ssl_engine_last_error(&c->sc.eng);
+        if (c->io_code == NET_TIMEOUT || c->io_code == NET_INTERRUPTED) {
+            return c->io_code;
+        }
+        if (e == BR_ERR_OK) {
+            return 0;                   /* clean close_notify */
+        }
+        if (e == BR_ERR_IO && c->io_code == 0) {
+            return 0;                   /* TCP EOF without close_notify */
+        }
+        describe_tls_error(c, e);
+        return NET_ERR;
+    }
+    n = raw_read(c, (unsigned char *)buf, len);
+    if (n >= 0) {
+        return n;
+    }
+    return c->io_code ? c->io_code : NET_ERR;
+}
+
+void net_close(net_conn_t *c)
+{
+    if (c == NULL) {
+        return;
+    }
+    if (c->fd >= 0) {
+        close(c->fd);
+    }
+    free(c);
+}

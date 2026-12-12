@@ -1,152 +1,173 @@
-/* Tool Approval System - Simple Implementation
- * Just prompts for bash, write_file, and edit_file
- * GNU C89 compatible
+/*
+ * tool_approval.c - Ask before a tool changes anything
+ *
+ * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #include "tool_approval.h"
-#include "ui/ui.h"
-#include "cJSON.h"
-#include "terminal.h"
+#include "tool_display.h"
+#include "util.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
+#include <errno.h>
+#include <unistd.h>
 
-/* ANSI styles from UI library */
-static char ansi_bold[32];
-static char ansi_yellow[32];
-static char ansi_reset[32];
-static int styles_init = 0;
+#define PREVIEW_LINES 40
 
-static void init_approval_styles(void) {
-    ui_style_t bold_style;
-    ui_style_t yellow_style;
-
-    if (styles_init) return;
-
-    bold_style = UI_STYLE_BOLD;
-    ui_style_to_ansi(&bold_style, ansi_bold, sizeof(ansi_bold));
-    yellow_style = ui_style_fg(UI_COLOR_YELLOW);
-    ui_style_to_ansi(&yellow_style, ansi_yellow, sizeof(ansi_yellow));
-    ui_style_to_ansi(&UI_STYLE_DEFAULT, ansi_reset, sizeof(ansi_reset));
-
-    styles_init = 1;
+void approval_init(approval_t *a, int auto_all)
+{
+    memset(a, 0, sizeof(*a));
+    a->auto_all = auto_all;
 }
 
-/* Initialize approval context */
-void approval_init(approval_context_t *ctx) {
-    ctx->mode = APPROVAL_MODE_NORMAL;
+void approval_set_auto(approval_t *a, int on)
+{
+    a->auto_all = on;
 }
 
-/* Set approval mode */
-void approval_set_mode(approval_context_t *ctx, approval_mode_t mode) {
-    ctx->mode = mode;
+void approval_reset(approval_t *a)
+{
+    a->always_count = 0;
 }
 
-/* Get current mode */
-approval_mode_t approval_get_mode(const approval_context_t *ctx) {
-    return ctx->mode;
-}
-
-/* Check if tool needs approval */
-int approval_needs_approval(const char *tool_name) {
-    /* Only these tools need approval */
-    if (strcmp(tool_name, "bash") == 0) return 1;
-    if (strcmp(tool_name, "write_file") == 0) return 1;
-    if (strcmp(tool_name, "edit_file") == 0) return 1;
+static int is_always(const approval_t *a, const char *name)
+{
+    int i;
+    for (i = 0; i < a->always_count; i++) {
+        if (strcmp(a->always[i], name) == 0) return 1;
+    }
     return 0;
 }
 
-/* Extract key info from input JSON for display */
-static void extract_display_info(const char *tool_name, const char *input_json,
-                                 char *info, size_t info_size) {
-    cJSON *input;
-    cJSON *field;
-
-    input = cJSON_Parse(input_json);
-    if (!input) {
-        snprintf(info, info_size, "(invalid JSON)");
-        return;
+static int count_lines(const char *s)
+{
+    int n = 0;
+    if (*s == '\0') return 0;
+    for (; *s; s++) {
+        if (*s == '\n' && s[1] != '\0') n++;
     }
-
-    if (strcmp(tool_name, "bash") == 0) {
-        field = cJSON_GetObjectItem(input, "command");
-        if (field && field->valuestring) {
-            /* Truncate if too long */
-            if (strlen(field->valuestring) > 60) {
-                snprintf(info, info_size, "%.57s...", field->valuestring);
-            } else {
-                snprintf(info, info_size, "%s", field->valuestring);
-            }
-        } else {
-            snprintf(info, info_size, "(no command)");
-        }
-    }
-    else if (strcmp(tool_name, "write_file") == 0) {
-        field = cJSON_GetObjectItem(input, "path");
-        if (field && field->valuestring) {
-            snprintf(info, info_size, "%s", field->valuestring);
-        } else {
-            snprintf(info, info_size, "(no path)");
-        }
-    }
-    else if (strcmp(tool_name, "edit_file") == 0) {
-        field = cJSON_GetObjectItem(input, "path");
-        if (field && field->valuestring) {
-            snprintf(info, info_size, "%s", field->valuestring);
-        } else {
-            snprintf(info, info_size, "(no path)");
-        }
-    }
-    else {
-        snprintf(info, info_size, "(unknown)");
-    }
-
-    cJSON_Delete(input);
+    return n + 1;
 }
 
-/* Prompt user for approval */
-int approval_prompt_user(const char *tool_name, const char *input_json) {
-    char info[256];
-    char response[10];
-    char *newline;
+/* Print up to max_lines of text, each prefixed (and coloured). */
+static void print_lines(const char *text, const char *prefix, const char *color,
+                        int max_lines)
+{
+    int shown = 0;
+    int total = count_lines(text);
+    const char *p = text;
 
-    init_approval_styles();
+    while (*p && shown < max_lines) {
+        size_t len = strcspn(p, "\n");
+        char *line = (char *)malloc(len + 1);
+        if (line == NULL) return;
+        memcpy(line, p, len);
+        line[len] = '\0';
+        printf("  %s%s", display_c(color), prefix);
+        display_safe(line, 0);
+        printf("%s\n", display_c(C_RESET));
+        free(line);
+        p += len;
+        if (*p == '\n') p++;
+        shown++;
+    }
+    if (total > shown) {
+        printf("  %s... %d more lines%s\n", display_c(C_DIM), total - shown,
+               display_c(C_RESET));
+    }
+}
 
-    /* Extract display info */
-    extract_display_info(tool_name, input_json, info, sizeof(info));
+static void show_preview(const tool_t *tool, const cJSON *input)
+{
+    const char *path = tool_arg_str(input, "filePath");
 
-    /* Display prompt using UI styles */
     printf("\n");
-    printf("%s+--- Tool Approval Required ---%s\n", ansi_yellow, ansi_reset);
-    printf("\n");
-    printf("%sTool:%s %s\n", ansi_bold, ansi_reset, tool_name);
-
-    if (strcmp(tool_name, "bash") == 0) {
-        printf("%sCommand:%s %s\n", ansi_bold, ansi_reset, info);
+    if (strcmp(tool->name, "bash") == 0) {
+        const char *cmd = tool_arg_str(input, "command");
+        printf("  %sRun command:%s\n", display_c(C_BOLD), display_c(C_RESET));
+        /* The whole command, always: approval must show what will run. */
+        print_lines(cmd ? cmd : "", "$ ", C_YELLOW, 1 << 30);
+        if (cJSON_GetObjectItem(input, "timeout") != NULL) {
+            printf("  %s(timeout %ld s)%s\n", display_c(C_DIM),
+                   tool_arg_long(input, "timeout", 0), display_c(C_RESET));
+        }
+    } else if (strcmp(tool->name, "write_file") == 0) {
+        const char *content = tool_arg_str(input, "content");
+        if (content == NULL) content = "";
+        printf("  %s%s file:%s ", display_c(C_BOLD),
+               (path && access(path, F_OK) == 0) ? "Overwrite" : "Create",
+               display_c(C_RESET));
+        display_safe(path ? path : "(none)", 0);
+        printf(" %s(%lu bytes, %d lines)%s\n", display_c(C_DIM),
+               (unsigned long)strlen(content), count_lines(content), display_c(C_RESET));
+        print_lines(content, "+ ", C_GREEN, PREVIEW_LINES);
+    } else if (strcmp(tool->name, "edit_file") == 0) {
+        const char *o = tool_arg_str(input, "oldString");
+        const char *n = tool_arg_str(input, "newString");
+        printf("  %sEdit file:%s ", display_c(C_BOLD), display_c(C_RESET));
+        display_safe(path ? path : "(none)", 0);
+        if (tool_arg_bool(input, "replaceAll", 0)) {
+            printf(" %s(all occurrences)%s", display_c(C_DIM), display_c(C_RESET));
+        }
+        printf("\n");
+        print_lines(o ? o : "", "- ", C_RED, PREVIEW_LINES);
+        print_lines(n ? n : "", "+ ", C_GREEN, PREVIEW_LINES);
     } else {
-        printf("%sFile:%s %s\n", ansi_bold, ansi_reset, info);
+        char *json = cJSON_Print(input);
+        printf("  %sInput:%s\n", display_c(C_BOLD), display_c(C_RESET));
+        print_lines(json ? json : "", "", "", PREVIEW_LINES);
+        free(json);
+    }
+}
+
+int approval_check(approval_t *a, const tool_t *tool, const cJSON *input,
+                   const char **why)
+{
+    char line[64];
+
+    *why = NULL;
+    if ((tool->flags & TOOL_READ_ONLY) || a->auto_all || is_always(a, tool->name)) {
+        return APPROVE_YES;
+    }
+    if (!isatty(0)) {
+        *why = "Not run: this tool needs approval and there is no terminal to ask. "
+               "The user can rerun codeosx with --yes to allow tools.";
+        printf("  %sDenied: no terminal to ask (use --yes to allow tools)%s\n",
+               display_c(C_RED), display_c(C_RESET));
+        return APPROVE_NO;
     }
 
-    printf("\n");
-    printf("Allow this operation? [y/n]: ");
-    fflush(stdout);
-
-    /* Read response */
-    if (!fgets(response, sizeof(response), stdin)) {
-        return 0;
-    }
-
-    /* Remove newline */
-    newline = strchr(response, '\n');
-    if (newline) *newline = '\0';
-
-    /* Check response */
-    if (response[0] == 'y' || response[0] == 'Y') {
-        printf("Approved.\n\n");
-        return 1;
-    } else {
-        printf("Denied.\n\n");
-        return 0;
+    show_preview(tool, input);
+    for (;;) {
+        printf("\n  Allow? %s[y]es [n]o [a]lways for %s this session%s ",
+               display_c(C_DIM), tool->name, display_c(C_RESET));
+        fflush(stdout);
+        if (fgets(line, sizeof(line), stdin) == NULL) {
+            clearerr(stdin);
+            printf("\n");
+            *why = "The user interrupted instead of approving. "
+                   "Stop and wait for their instructions.";
+            return APPROVE_NO;
+        }
+        if (strchr(line, '\n') == NULL) {
+            int c;
+            while ((c = getchar()) != EOF && c != '\n') { /* discard */ }
+        }
+        if (line[0] == 'y' || line[0] == 'Y') {
+            return APPROVE_YES;
+        }
+        if (line[0] == 'a' || line[0] == 'A') {
+            if (a->always_count < APPROVAL_MAX_ALWAYS) {
+                a->always[a->always_count++] = tool->name;
+            }
+            return APPROVE_YES;
+        }
+        if (line[0] == 'n' || line[0] == 'N') {
+            *why = "The user declined this tool call. "
+                   "Stop and wait for their instructions.";
+            return APPROVE_NO;
+        }
     }
 }

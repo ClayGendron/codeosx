@@ -119,39 +119,4 @@ int ui_caps_is_iterm(void);
 int ui_caps_is_terminal_app(void);
 int ui_caps_is_vt100(void);
 
-/* ============================================================================
- * Feature Enable/Disable
- * ============================================================================
- */
-
-/*
- * Enable alternate screen buffer (saves current screen)
- */
-void ui_caps_enable_alternate_screen(void);
-
-/*
- * Disable alternate screen buffer (restores saved screen)
- */
-void ui_caps_disable_alternate_screen(void);
-
-/*
- * Enable bracketed paste mode
- */
-void ui_caps_enable_bracketed_paste(void);
-
-/*
- * Disable bracketed paste mode
- */
-void ui_caps_disable_bracketed_paste(void);
-
-/*
- * Enable mouse tracking
- */
-void ui_caps_enable_mouse(void);
-
-/*
- * Disable mouse tracking
- */
-void ui_caps_disable_mouse(void);
-
 #endif /* UI_CAPS_H */
