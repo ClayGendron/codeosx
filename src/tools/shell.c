@@ -275,7 +275,7 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     int open_pipe;
     const char *shell;
     char *argv[4];
-    char **envp;
+    char **volatile envp;       /* kept in memory across vfork() */
     sigset_t all;
     sigset_t old_mask;
     struct sigaction old_chld;
