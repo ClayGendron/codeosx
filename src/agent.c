@@ -104,22 +104,53 @@ static char *build_system_prompt(void)
 /* Conversation helpers                                                */
 /* ------------------------------------------------------------------ */
 
-static cJSON *last_message(agent_t *ag)
+/*
+ * The conversation is an append-only log of serialised messages: each one
+ * is printed once, when it is appended, and every request is written as
+ * prefix + messages + suffix pieces. The history is never re-serialised.
+ */
+static int log_append(agent_t *ag, const cJSON *msg, int is_user)
 {
-    int n = cJSON_GetArraySize(ag->messages);
-    return n > 0 ? cJSON_GetArrayItem(ag->messages, n - 1) : NULL;
+    char *json;
+
+    if (ag->nmsgs == ag->msgs_cap) {
+        int cap = ag->msgs_cap ? ag->msgs_cap * 2 : 32;
+        agent_msg_t *p = (agent_msg_t *)realloc(ag->msgs, sizeof(agent_msg_t) * cap);
+        if (p == NULL) return -1;
+        ag->msgs = p;
+        ag->msgs_cap = cap;
+    }
+    json = cJSON_PrintUnformatted(msg);
+    if (json == NULL) return -1;
+    ag->msgs[ag->nmsgs].json = json;
+    ag->msgs[ag->nmsgs].len = strlen(json);
+    ag->msgs[ag->nmsgs].is_user = is_user;
+    ag->nmsgs++;
+    return 0;
 }
 
-static const char *msg_role(const cJSON *msg)
+/* Append msg and delete it. */
+static int log_take(agent_t *ag, cJSON *msg, int is_user)
 {
-    const cJSON *r = cJSON_GetObjectItem(msg, "role");
-    return cJSON_IsString(r) ? r->valuestring : "";
+    int rc = log_append(ag, msg, is_user);
+    cJSON_Delete(msg);
+    if (rc != 0) {
+        util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
+    }
+    return rc;
+}
+
+static int last_is_user(const agent_t *ag)
+{
+    return ag->nmsgs > 0 && ag->msgs[ag->nmsgs - 1].is_user;
 }
 
 static void truncate_messages(agent_t *ag, int keep)
 {
-    while (cJSON_GetArraySize(ag->messages) > keep) {
-        cJSON_DeleteItemFromArray(ag->messages, cJSON_GetArraySize(ag->messages) - 1);
+    while (ag->nmsgs > keep) {
+        ag->nmsgs--;
+        free(ag->msgs[ag->nmsgs].json);
+        ag->msgs[ag->nmsgs].json = NULL;
     }
 }
 
@@ -154,46 +185,94 @@ static int model_has_fallback(const char *model)
 /* One API call                                                        */
 /* ------------------------------------------------------------------ */
 
+/* Print the fixed parts of every request once. */
+static int build_frame(agent_t *ag)
+{
+    cJSON *o;
+    cJSON *tools;
+    char *p;
+    size_t n;
+    static const char MSGS[] = ",\"messages\":[";
+    static const char SUFFIX[] = "],\"cache_control\":{\"type\":\"ephemeral\"}";
+    static const char FALLBACK[] = ",\"fallbacks\":\"default\"";
+
+    tools = registry_tools_json(ag->registry);
+    o = cJSON_CreateObject();
+    if (tools == NULL || o == NULL) {
+        cJSON_Delete(tools);
+        cJSON_Delete(o);
+        return -1;
+    }
+    cJSON_AddStringToObject(o, "model", ag->config->model);
+    cJSON_AddNumberToObject(o, "max_tokens", ag->config->max_tokens);
+    cJSON_AddStringToObject(o, "system", ag->system_prompt);
+    cJSON_AddItemToObject(o, "tools", tools);
+    p = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (p == NULL) return -1;
+    n = strlen(p);                              /* ends with '}' */
+    ag->req_prefix = (char *)malloc(n - 1 + sizeof(MSGS));
+    if (ag->req_prefix == NULL) {
+        free(p);
+        return -1;
+    }
+    memcpy(ag->req_prefix, p, n - 1);
+    free(p);
+    memcpy(ag->req_prefix + n - 1, MSGS, sizeof(MSGS));
+    ag->req_prefix_len = n - 1 + sizeof(MSGS) - 1;
+
+    ag->beta = NULL;
+    ag->req_suffix = (char *)malloc(sizeof(SUFFIX) + sizeof(FALLBACK) + 1);
+    if (ag->req_suffix == NULL) return -1;
+    strcpy(ag->req_suffix, SUFFIX);
+    if (ag->config->fallbacks && model_has_fallback(ag->config->model)) {
+        strcat(ag->req_suffix, FALLBACK);
+        ag->beta = FALLBACK_BETA;
+    }
+    strcat(ag->req_suffix, "}");
+    ag->req_suffix_len = strlen(ag->req_suffix);
+    return 0;
+}
+
 static int call_api(agent_t *ag, cJSON **response)
 {
-    cJSON *req;
-    cJSON *cc;
-    char *body;
+    http_piece_t *pieces;
+    int np;
+    int i;
+    unsigned long total;
     char *text;
-    const char *beta;
     int rc;
 
     *response = NULL;
-    req = cJSON_CreateObject();
-    cJSON_AddStringToObject(req, "model", ag->config->model);
-    cJSON_AddNumberToObject(req, "max_tokens", ag->config->max_tokens);
-    cJSON_AddStringToObject(req, "system", ag->system_prompt);
-    /* References: the request borrows, it does not copy or own. */
-    cJSON_AddItemReferenceToObject(req, "tools", ag->tools);
-    cJSON_AddItemReferenceToObject(req, "messages", ag->messages);
-    cc = cJSON_CreateObject();
-    cJSON_AddStringToObject(cc, "type", "ephemeral");
-    cJSON_AddItemToObject(req, "cache_control", cc);
-    beta = NULL;
-    if (ag->config->fallbacks && model_has_fallback(ag->config->model)) {
-        cJSON_AddStringToObject(req, "fallbacks", "default");
-        beta = FALLBACK_BETA;
-    }
-
-    body = cJSON_PrintUnformatted(req);
-    cJSON_Delete(req);
-    if (body == NULL) {
+    /* prefix, messages separated by ",", suffix */
+    pieces = (http_piece_t *)malloc(sizeof(http_piece_t) * (2 * ag->nmsgs + 2));
+    if (pieces == NULL) {
         util_strncpy_safe(ag->error, "Out of memory building the request",
                           sizeof(ag->error));
         return AGENT_ERR;
     }
+    np = 0;
+    pieces[np].data = ag->req_prefix;
+    pieces[np++].len = ag->req_prefix_len;
+    for (i = 0; i < ag->nmsgs; i++) {
+        if (i > 0) {
+            pieces[np].data = ",";
+            pieces[np++].len = 1;
+        }
+        pieces[np].data = ag->msgs[i].json;
+        pieces[np++].len = ag->msgs[i].len;
+    }
+    pieces[np].data = ag->req_suffix;
+    pieces[np++].len = ag->req_suffix_len;
+
     if (ag->config->debug) {
-        fprintf(stderr, "[debug] request: %lu bytes, %d messages\n",
-                (unsigned long)strlen(body), cJSON_GetArraySize(ag->messages));
+        total = 0;
+        for (i = 0; i < np; i++) total += (unsigned long)pieces[i].len;
+        fprintf(stderr, "[debug] request: %lu bytes, %d messages\n", total, ag->nmsgs);
     }
 
-    rc = api_messages(body, beta, &text, ag->error, sizeof(ag->error));
-    free(body);
+    rc = api_messages(pieces, np, ag->beta, &text, ag->error, sizeof(ag->error));
+    free(pieces);
     if (rc == API_INTERRUPTED) return AGENT_INTERRUPTED;
     if (rc != API_OK) return AGENT_ERR;
 
@@ -340,10 +419,8 @@ int agent_init(agent_t *ag, config_t *config, tool_registry_t *registry)
     ag->config = config;
     ag->registry = registry;
     approval_init(&ag->approval, config->auto_approve);
-    ag->messages = cJSON_CreateArray();
-    ag->tools = registry_tools_json(registry);
     ag->system_prompt = build_system_prompt();
-    if (ag->messages == NULL || ag->tools == NULL || ag->system_prompt == NULL) {
+    if (ag->system_prompt == NULL || build_frame(ag) != 0) {
         agent_cleanup(ag);
         return -1;
     }
@@ -353,16 +430,24 @@ int agent_init(agent_t *ag, config_t *config, tool_registry_t *registry)
 void agent_reset(agent_t *ag)
 {
     truncate_messages(ag, 0);
+    free(ag->undo_json);
+    ag->undo_json = NULL;
     approval_reset(&ag->approval);
 }
 
 void agent_cleanup(agent_t *ag)
 {
-    cJSON_Delete(ag->messages);
-    cJSON_Delete(ag->tools);
+    truncate_messages(ag, 0);
+    free(ag->msgs);
+    free(ag->undo_json);
+    free(ag->req_prefix);
+    free(ag->req_suffix);
     free(ag->system_prompt);
-    ag->messages = NULL;
-    ag->tools = NULL;
+    ag->msgs = NULL;
+    ag->msgs_cap = 0;
+    ag->undo_json = NULL;
+    ag->req_prefix = NULL;
+    ag->req_suffix = NULL;
     ag->system_prompt = NULL;
 }
 
@@ -378,7 +463,6 @@ int agent_run(agent_t *ag, const char *user_text)
     int tools_ran;
     int iter;
     int rc;
-    cJSON *last;
 
     ag->error[0] = '\0';
     util_clear_interrupt();
@@ -388,11 +472,28 @@ int agent_run(agent_t *ag, const char *user_text)
      * (declined, interrupted), the new text joins that user message:
      * the API requires user/assistant alternation.
      */
-    mark = cJSON_GetArraySize(ag->messages);
-    last = last_message(ag);
+    mark = ag->nmsgs;
     merged = 0;
-    if (last != NULL && strcmp(msg_role(last), "user") == 0) {
-        cJSON_AddItemToArray(cJSON_GetObjectItem(last, "content"), text_block(user_text));
+    free(ag->undo_json);
+    ag->undo_json = NULL;
+    if (last_is_user(ag)) {
+        /* Rare: re-parse the last message, add the text, print it again. */
+        agent_msg_t *m = &ag->msgs[ag->nmsgs - 1];
+        cJSON *msg = cJSON_Parse(m->json);
+        cJSON *content = cJSON_GetObjectItem(msg, "content");
+        char *json = NULL;
+        if (cJSON_IsArray(content)) {
+            cJSON_AddItemToArray(content, text_block(user_text));
+            json = cJSON_PrintUnformatted(msg);
+        }
+        cJSON_Delete(msg);
+        if (json == NULL) {
+            util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
+            return AGENT_ERR;
+        }
+        ag->undo_json = m->json;
+        m->json = json;
+        m->len = strlen(json);
         merged = 1;
     } else {
         cJSON *msg = cJSON_CreateObject();
@@ -400,7 +501,7 @@ int agent_run(agent_t *ag, const char *user_text)
         cJSON_AddStringToObject(msg, "role", "user");
         content = cJSON_AddArrayToObject(msg, "content");
         cJSON_AddItemToArray(content, text_block(user_text));
-        cJSON_AddItemToArray(ag->messages, msg);
+        if (log_take(ag, msg, 1) != 0) return AGENT_ERR;
     }
     tools_ran = 0;
 
@@ -431,23 +532,34 @@ int agent_run(agent_t *ag, const char *user_text)
             goto fail;
         }
 
-        /* Keep the assistant message exactly as returned. */
+        /* Keep the assistant message exactly as returned (printed once). */
         content = cJSON_DetachItemFromObject(resp, "content");
         cJSON_Delete(resp);
         {
             cJSON *msg = cJSON_CreateObject();
+            int r;
             cJSON_AddStringToObject(msg, "role", "assistant");
             cJSON_AddItemToObject(msg, "content", content);
-            cJSON_AddItemToArray(ag->messages, msg);
+            r = log_append(ag, msg, 0);
+            cJSON_DetachItemViaPointer(msg, content);
+            cJSON_Delete(msg);
+            if (r != 0) {
+                cJSON_Delete(content);
+                util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
+                rc = AGENT_ERR;
+                goto fail;
+            }
         }
         print_text_blocks(content);
 
         if (strcmp(stop_reason, "pause_turn") == 0) {
+            cJSON_Delete(content);
             continue;   /* the server paused a long turn; send it back to resume */
         }
 
         if (strcmp(stop_reason, "max_tokens") == 0) {
             if (!has_tool_use(content)) {
+                cJSON_Delete(content);
                 printf("%s[response cut off: max_tokens (%d) reached; "
                        "set CODEOSX_MAX_TOKENS to raise it]%s\n",
                        display_c(C_YELLOW), ag->config->max_tokens, display_c(C_RESET));
@@ -470,7 +582,11 @@ int agent_run(agent_t *ag, const char *user_text)
                             "content, several edits).", 1));
                     }
                 }
-                cJSON_AddItemToArray(ag->messages, msg);
+                cJSON_Delete(content);
+                if (log_take(ag, msg, 1) != 0) {
+                    rc = AGENT_ERR;
+                    goto fail;
+                }
             }
             printf("%s[response cut off at max_tokens; asking the model to retry "
                    "in smaller steps]%s\n", display_c(C_YELLOW), display_c(C_RESET));
@@ -478,11 +594,19 @@ int agent_run(agent_t *ag, const char *user_text)
         }
 
         if (!has_tool_use(content)) {
+            cJSON_Delete(content);
             return AGENT_OK;    /* end_turn, stop_sequence, ... */
         }
 
         stop = 0;
-        cJSON_AddItemToArray(ag->messages, run_tools(ag, content, &stop, &tools_ran));
+        {
+            cJSON *results = run_tools(ag, content, &stop, &tools_ran);
+            cJSON_Delete(content);
+            if (log_take(ag, results, 1) != 0) {
+                rc = AGENT_ERR;
+                goto fail;
+            }
+        }
         if (stop) {
             /* Results stay in history; the next message is merged into them. */
             if (util_interrupted()) return AGENT_INTERRUPTED;
@@ -503,15 +627,15 @@ fail:
      */
     if (!tools_ran) {
         truncate_messages(ag, mark);
-        if (merged) {
-            cJSON *c = cJSON_GetObjectItem(last_message(ag), "content");
-            cJSON_DeleteItemFromArray(c, cJSON_GetArraySize(c) - 1);
+        if (merged && ag->undo_json != NULL) {
+            agent_msg_t *m = &ag->msgs[ag->nmsgs - 1];
+            free(m->json);
+            m->json = ag->undo_json;
+            m->len = strlen(m->json);
+            ag->undo_json = NULL;
         }
-    } else {
-        last = last_message(ag);
-        if (last != NULL && strcmp(msg_role(last), "assistant") == 0) {
-            truncate_messages(ag, cJSON_GetArraySize(ag->messages) - 1);
-        }
+    } else if (ag->nmsgs > 0 && !last_is_user(ag)) {
+        truncate_messages(ag, ag->nmsgs - 1);
     }
     if (rc == AGENT_INTERRUPTED) {
         util_strncpy_safe(ag->error, "Interrupted", sizeof(ag->error));

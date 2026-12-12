@@ -255,7 +255,7 @@ static int read_to_eof(reader_t *r, strbuf_t *out, size_t max_body)
 
 int http_post(const net_opts_t *opts, const char *path,
               const char *extra_headers,
-              const char *body, size_t body_len, size_t max_body,
+              const http_piece_t *body, int nbody, size_t max_body,
               http_response_t *resp, char *err, size_t err_size)
 {
     net_conn_t *c;
@@ -268,6 +268,8 @@ int http_post(const net_opts_t *opts, const char *path,
     int chunked;
     int code;
     int rc;
+    int i;
+    unsigned long body_len;
 
     memset(resp, 0, sizeof(*resp));
     resp->retry_after = -1;
@@ -279,10 +281,14 @@ int http_post(const net_opts_t *opts, const char *path,
         return code;
     }
 
+    body_len = 0;
+    for (i = 0; i < nbody; i++) {
+        body_len += (unsigned long)body[i].len;
+    }
     strbuf_init(&req);
     strbuf_appendf(&req, "POST %s HTTP/1.1\r\n", path);
     strbuf_appendf(&req, "Host: %s\r\n", opts->host);
-    strbuf_appendf(&req, "Content-Length: %lu\r\n", (unsigned long)body_len);
+    strbuf_appendf(&req, "Content-Length: %lu\r\n", body_len);
     strbuf_appends(&req, "Connection: close\r\n");
     if (extra_headers != NULL) {
         strbuf_appends(&req, extra_headers);
@@ -295,10 +301,14 @@ int http_post(const net_opts_t *opts, const char *path,
         return NET_ERR;
     }
 
-    rc = net_write_all(c, req.data, req.len);
+    /* Buffered writes, one flush: headers and body share packets/records. */
+    rc = net_write(c, req.data, req.len);
     strbuf_free(&req);
-    if (rc == 0 && body_len > 0) {
-        rc = net_write_all(c, body, body_len);
+    for (i = 0; rc == 0 && i < nbody; i++) {
+        rc = net_write(c, body[i].data, body[i].len);
+    }
+    if (rc == 0) {
+        rc = net_flush(c);
     }
     if (rc != 0) {
         snprintf(err, err_size, "sending request: %s", net_error(c));
@@ -377,6 +387,7 @@ int http_post(const net_opts_t *opts, const char *path,
             rc = NET_ERR;
             goto fail;
         }
+        strbuf_reserve(&out, (size_t)content_length);
         rc = read_exact(r, &out, (size_t)content_length);
     } else {
         rc = read_to_eof(r, &out, max_body);

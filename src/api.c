@@ -90,7 +90,7 @@ static long backoff_ms(int attempt, long retry_after_s)
     return ms < 250 ? 250 : ms;
 }
 
-int api_messages(const char *json_body, const char *beta_header,
+int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
                  char **response, char *err, size_t err_size)
 {
     net_opts_t opts;
@@ -130,7 +130,7 @@ int api_messages(const char *json_body, const char *beta_header,
 
     for (attempt = 0; ; attempt++) {
         rc = http_post(&opts, "/v1/messages", headers.data,
-                       json_body, strlen(json_body), MAX_RESPONSE_BYTES,
+                       body, nbody, MAX_RESPONSE_BYTES,
                        &resp, why, sizeof(why));
 
         if (rc == NET_INTERRUPTED || util_interrupted()) {

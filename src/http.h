@@ -13,6 +13,12 @@
 #include <stddef.h>
 #include "net.h"
 
+/* One piece of a request body; the body is the pieces in order. */
+typedef struct {
+    const char *data;
+    size_t len;
+} http_piece_t;
+
 typedef struct {
     int status;
     char *body;                 /* NUL-terminated; caller frees via http_response_free */
@@ -32,7 +38,7 @@ typedef struct {
  */
 int http_post(const net_opts_t *opts, const char *path,
               const char *extra_headers,
-              const char *body, size_t body_len, size_t max_body,
+              const http_piece_t *body, int nbody, size_t max_body,
               http_response_t *resp, char *err, size_t err_size);
 
 void http_response_free(http_response_t *resp);

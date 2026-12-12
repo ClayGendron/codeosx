@@ -145,6 +145,33 @@ int strbuf_append(strbuf_t *sb, const char *data, size_t len)
     return 0;
 }
 
+int strbuf_reserve(strbuf_t *sb, size_t len)
+{
+    size_t need;
+    char *p;
+
+    if (sb->oom) {
+        return -1;
+    }
+    need = sb->len + len + 1;
+    if (need < sb->len) {
+        sb->oom = 1;
+        return -1;
+    }
+    if (need <= sb->cap) {
+        return 0;
+    }
+    p = (char *)realloc(sb->data, need);
+    if (p == NULL) {
+        sb->oom = 1;
+        return -1;
+    }
+    sb->data = p;
+    sb->cap = need;
+    sb->data[sb->len] = '\0';
+    return 0;
+}
+
 int strbuf_appends(strbuf_t *sb, const char *s)
 {
     return strbuf_append(sb, s, strlen(s));

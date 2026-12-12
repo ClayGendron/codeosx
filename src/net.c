@@ -32,6 +32,7 @@ struct net_conn {
     int use_tls;
     long idle_ms;
     int io_code;                     /* NET_* reason for the last I/O failure */
+    size_t out_fill;                 /* TCP: bytes staged in iobuf */
     char err[256];
     br_ssl_client_context sc;
     br_x509_minimal_context xc;
@@ -444,6 +445,69 @@ int net_write_all(net_conn_t *c, const void *data, size_t len)
         len -= (size_t)n;
     }
     return 0;
+}
+
+static int raw_write_all(net_conn_t *c, const unsigned char *p, size_t len)
+{
+    int n;
+
+    while (len > 0) {
+        n = raw_write(c, p, len);
+        if (n < 0) {
+            return c->io_code ? c->io_code : NET_ERR;
+        }
+        p += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+int net_write(net_conn_t *c, const void *data, size_t len)
+{
+    int rc;
+
+    c->io_code = 0;
+    if (c->use_tls) {
+        /* BearSSL copies into its record buffer and sends full records. */
+        if (br_sslio_write_all(&c->ioc, data, len) < 0) {
+            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
+            return c->io_code ? c->io_code : NET_ERR;
+        }
+        return 0;
+    }
+    /* Plain TCP: stage small pieces in the (otherwise unused) TLS buffer. */
+    if (c->out_fill + len <= sizeof(c->iobuf)) {
+        memcpy(c->iobuf + c->out_fill, data, len);
+        c->out_fill += len;
+        return 0;
+    }
+    rc = net_flush(c);
+    if (rc != 0) {
+        return rc;
+    }
+    if (len < sizeof(c->iobuf) / 2) {
+        memcpy(c->iobuf, data, len);
+        c->out_fill = len;
+        return 0;
+    }
+    return raw_write_all(c, (const unsigned char *)data, len);
+}
+
+int net_flush(net_conn_t *c)
+{
+    int rc;
+
+    c->io_code = 0;
+    if (c->use_tls) {
+        if (br_sslio_flush(&c->ioc) < 0) {
+            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
+            return c->io_code ? c->io_code : NET_ERR;
+        }
+        return 0;
+    }
+    rc = raw_write_all(c, c->iobuf, c->out_fill);
+    c->out_fill = 0;
+    return rc;
 }
 
 int net_read(net_conn_t *c, void *buf, size_t len)

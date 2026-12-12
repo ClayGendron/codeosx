@@ -20,12 +20,26 @@
 #define AGENT_ERR          -1
 #define AGENT_INTERRUPTED  -2
 
+/* One message of the conversation, serialised once when appended. */
+typedef struct {
+    char *json;             /* {"role":...,"content":[...]} unformatted */
+    size_t len;
+    int is_user;
+} agent_msg_t;
+
 typedef struct {
     config_t *config;
     tool_registry_t *registry;
     approval_t approval;
-    cJSON *messages;        /* the conversation (array) */
-    cJSON *tools;           /* tool definitions, built once */
+    agent_msg_t *msgs;      /* the conversation, append-only JSON log */
+    int nmsgs;
+    int msgs_cap;
+    char *undo_json;        /* last message before a merge, for rollback */
+    char *req_prefix;       /* {"model":..,"system":..,"tools":[..],"messages":[ */
+    size_t req_prefix_len;
+    char *req_suffix;       /* ],"cache_control":..} */
+    size_t req_suffix_len;
+    const char *beta;       /* anthropic-beta header or NULL */
     char *system_prompt;
     long usage_in;          /* totals for /cost-style reporting */
     long usage_out;
