@@ -11,11 +11,11 @@
 #include <stdio.h>
 #include <string.h>
 
-const char *display_tool_arg(const char *tool_name, const cJSON *input)
+/* The text shown in parentheses after the tool name. */
+static const char *display_tool_arg(const cJSON *input)
 {
     const char *v;
 
-    (void)tool_name;
     v = json_str(input, "filePath");
     if (v == NULL) v = json_str(input, "command");
     if (v == NULL) {
@@ -33,7 +33,7 @@ void tool_display_before(const char *tool_name, const cJSON *input)
     const char *arg;
     size_t n;
 
-    arg = display_tool_arg(tool_name, input);
+    arg = display_tool_arg(input);
     n = strcspn(arg, "\n");
     printf("\n%s>%s %s%s%s(", term_c(C_CYAN), term_c(C_RESET),
            term_c(C_BOLD), tool_name, term_c(C_RESET));
