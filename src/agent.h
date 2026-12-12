@@ -44,6 +44,8 @@ typedef struct {
     long usage_in;          /* totals for /cost-style reporting */
     long usage_out;
     long usage_cache_read;
+    int streamed;           /* last response's text was already shown */
+    int bad_tool_input;     /* last response had an unparseable tool input */
     char error[512];
 } agent_t;
 

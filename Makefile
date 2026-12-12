@@ -51,7 +51,7 @@ CFLAGS_ALL   := -std=gnu89 $(OPT) $(GC_C) $(CFLAGS)
 LDFLAGS_ALL  := $(GC_LD) $(SANLD) $(LDFLAGS)
 
 SOURCES := src/main.c src/config.c src/util.c src/cJSON.c \
-           src/net.c src/http.c src/certs.c src/api.c \
+           src/net.c src/http.c src/certs.c src/api.c src/sse.c src/msgstream.c \
            src/agent.c src/cli.c src/syntax.c src/terminal.c \
            src/tool_approval.c src/tool_display.c \
            src/tools/registry.c src/tools/files.c src/tools/shell.c \

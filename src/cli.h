@@ -7,6 +7,7 @@
 #ifndef CLI_H
 #define CLI_H
 
+#include <stddef.h>
 #include "config.h"
 #include "tools/registry.h"
 
@@ -32,5 +33,15 @@ void cli_spinner_tick(void);                 /* safe to call often */
 void cli_print_banner(void);
 int cli_get_terminal_width(void);
 void cli_print_markdown(const char *text);
+
+/*
+ * Markdown for text that arrives in pieces (streamed text deltas). Output
+ * matches cli_print_markdown on the whole text; lines are shown as soon as
+ * they are complete (code fences and tables when they are complete).
+ */
+void cli_md_stream_begin(void);
+void cli_md_stream_feed(const char *text, size_t len);
+void cli_md_stream_end(void);
+int cli_md_stream_active(void);
 
 #endif /* CLI_H */

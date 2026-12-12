@@ -35,6 +35,7 @@ typedef struct {
     char ca_file[MAX_PATH_LEN];
     int fsync_mode;         /* FILES_SYNC_*: CODEOSX_FSYNC=0|1|full */
     int fallbacks;          /* server-side model fallback (CODEOSX_FALLBACKS) */
+    int stream;             /* SSE streaming responses (CODEOSX_STREAM, default 1) */
     int auto_approve;       /* skip approval prompts (--yes) */
     int debug;              /* debug output to stderr (--debug) */
 } config_t;

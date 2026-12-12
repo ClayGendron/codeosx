@@ -195,6 +195,7 @@ static int build_frame(agent_t *ag)
     static const char MSGS[] = ",\"messages\":[";
     static const char SUFFIX[] = "],\"cache_control\":{\"type\":\"ephemeral\"}";
     static const char FALLBACK[] = ",\"fallbacks\":\"default\"";
+    static const char STREAM[] = ",\"stream\":true";
 
     tools = registry_tools_json(ag->registry);
     o = cJSON_CreateObject();
@@ -222,9 +223,12 @@ static int build_frame(agent_t *ag)
     ag->req_prefix_len = n - 1 + sizeof(MSGS) - 1;
 
     ag->beta = NULL;
-    ag->req_suffix = (char *)malloc(sizeof(SUFFIX) + sizeof(FALLBACK) + 1);
+    ag->req_suffix = (char *)malloc(sizeof(SUFFIX) + sizeof(FALLBACK) + sizeof(STREAM) + 1);
     if (ag->req_suffix == NULL) return -1;
     strcpy(ag->req_suffix, SUFFIX);
+    if (ag->config->stream) {
+        strcat(ag->req_suffix, STREAM);
+    }
     if (ag->config->fallbacks && model_has_fallback(ag->config->model)) {
         strcat(ag->req_suffix, FALLBACK);
         ag->beta = FALLBACK_BETA;
@@ -234,16 +238,47 @@ static int build_frame(agent_t *ag)
     return 0;
 }
 
+/* Streaming display: text deltas go to the Markdown stream as they come. */
+static void ui_block_start(void *ctx, int index, const char *type)
+{
+    (void)ctx;
+    (void)index;
+    if (strcmp(type, "tool_use") == 0) {
+        /* Tool input can take a while to stream (e.g. a whole file). */
+        cli_spinner_start("Preparing tool call");
+    }
+}
+
+static void ui_text(void *ctx, int index, const char *text, size_t len)
+{
+    (void)ctx;
+    (void)index;
+    if (!cli_md_stream_active()) {
+        cli_spinner_stop();
+        cli_md_stream_begin();
+    }
+    cli_md_stream_feed(text, len);
+}
+
+static void ui_block_stop(void *ctx, int index, const char *type)
+{
+    (void)ctx;
+    (void)index;
+    (void)type;
+    cli_md_stream_end();
+}
+
 static int call_api(agent_t *ag, cJSON **response)
 {
     http_piece_t *pieces;
     int np;
     int i;
     unsigned long total;
-    char *text;
     int rc;
 
     *response = NULL;
+    ag->streamed = 0;
+    ag->bad_tool_input = 0;
     /* prefix, messages separated by ",", suffix */
     pieces = (http_piece_t *)malloc(sizeof(http_piece_t) * (2 * ag->nmsgs + 2));
     if (pieces == NULL) {
@@ -271,13 +306,25 @@ static int call_api(agent_t *ag, cJSON **response)
         fprintf(stderr, "[debug] request: %lu bytes, %d messages\n", total, ag->nmsgs);
     }
 
-    rc = api_messages(pieces, np, ag->beta, &text, ag->error, sizeof(ag->error));
-    free(pieces);
+    {
+        ms_callbacks_t cb;
+        int flags = 0;
+
+        memset(&cb, 0, sizeof(cb));
+        cb.on_block_start = ui_block_start;
+        cb.on_text = ui_text;
+        cb.on_block_stop = ui_block_stop;
+        rc = api_messages(pieces, np, ag->beta, &cb, response, &flags,
+                          ag->error, sizeof(ag->error));
+        free(pieces);
+        if (cli_md_stream_active()) {
+            cli_md_stream_end();            /* cut off mid-text */
+        }
+        ag->streamed = (flags & API_F_SHOWN) != 0;
+        ag->bad_tool_input = (flags & API_F_BAD_INPUT) != 0;
+    }
     if (rc == API_INTERRUPTED) return AGENT_INTERRUPTED;
     if (rc != API_OK) return AGENT_ERR;
-
-    *response = cJSON_Parse(text);
-    free(text);
     if (*response == NULL || !cJSON_IsArray(cJSON_GetObjectItem(*response, "content"))) {
         cJSON_Delete(*response);
         *response = NULL;
@@ -524,7 +571,7 @@ int agent_run(agent_t *ag, const char *user_text)
 
         if (strcmp(stop_reason, "refusal") == 0) {
             /* Never run tools from a refused turn, and keep it out of history. */
-            print_text_blocks(cJSON_GetObjectItem(resp, "content"));
+            if (!ag->streamed) print_text_blocks(cJSON_GetObjectItem(resp, "content"));
             cJSON_Delete(resp);
             util_strncpy_safe(ag->error, "The model declined to continue with this request.",
                               sizeof(ag->error));
@@ -550,14 +597,15 @@ int agent_run(agent_t *ag, const char *user_text)
                 goto fail;
             }
         }
-        print_text_blocks(content);
+        if (!ag->streamed) print_text_blocks(content);
 
         if (strcmp(stop_reason, "pause_turn") == 0) {
             cJSON_Delete(content);
             continue;   /* the server paused a long turn; send it back to resume */
         }
 
-        if (strcmp(stop_reason, "max_tokens") == 0) {
+        if (strcmp(stop_reason, "max_tokens") == 0 ||
+            (ag->bad_tool_input && has_tool_use(content))) {
             if (!has_tool_use(content)) {
                 cJSON_Delete(content);
                 printf("%s[response cut off: max_tokens (%d) reached; "

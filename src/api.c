@@ -10,12 +10,14 @@
 #include "cli.h"
 #include "util.h"
 #include "cJSON.h"
+#include "msgstream.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MAX_RESPONSE_BYTES (64UL * 1024UL * 1024UL)
+#define MAX_ERROR_BODY     (64UL * 1024UL)
 
 static const config_t *g_cfg = NULL;
 
@@ -92,20 +94,10 @@ static long backoff_ms(int attempt, long retry_after_s)
     return ms < 250 ? 250 : ms;
 }
 
-int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
-                 char **response, char *err, size_t err_size)
+static void setup_request(net_opts_t *o, strbuf_t *h, const char *beta_header)
 {
     net_opts_t opts;
-    http_response_t resp;
     strbuf_t headers;
-    int attempt;
-    int rc;
-    int retry;
-    long wait_ms;
-    char why[512];
-
-    *response = NULL;
-    err[0] = '\0';
 
     memset(&opts, 0, sizeof(opts));
     opts.host = g_cfg->api_host;
@@ -125,58 +117,134 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
     strbuf_appends(&headers, "x-api-key: ");
     strbuf_appends(&headers, g_cfg->api_key);
     strbuf_appends(&headers, "\r\n");
+    *o = opts;
+    *h = headers;
+}
+
+/* Wait before the next attempt; returns 0, or API_INTERRUPTED. */
+static int retry_wait(int attempt, long retry_after, const char *err)
+{
+    long wait_ms = backoff_ms(attempt, retry_after);
+
+    cli_spinner_stop();
+    fprintf(stderr, "  %s\n  Retrying in %lds (attempt %d of %d)...\n",
+            err, (wait_ms + 999) / 1000, attempt + 2, g_cfg->max_retries + 1);
+    if (util_sleep_ms(wait_ms) != 0) {
+        return API_INTERRUPTED;
+    }
+    cli_spinner_start(NULL);
+    return 0;
+}
+
+/* Mid-stream error types worth another attempt. */
+static int stream_error_retryable(const char *type)
+{
+    return strcmp(type, "overloaded_error") == 0 || strcmp(type, "api_error") == 0
+        || strcmp(type, "timeout_error") == 0 || strcmp(type, "rate_limit_error") == 0;
+}
+
+int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
+                        const ms_callbacks_t *cb, cJSON **message, int *flags,
+                        char *err, size_t err_size)
+{
+    net_opts_t opts;
+    http_response_t resp;
+    strbuf_t headers;
+    msgstream_t ms;
+    int attempt;
+    int rc;
+    int st;
+    int retry;
+    int ok2xx;
+    char why[512];
+
+    *message = NULL;
+    *flags = 0;
+    err[0] = '\0';
+
+    setup_request(&opts, &headers, beta_header);
     if (headers.oom) {
         snprintf(err, err_size, "out of memory");
+        strbuf_free(&headers);
         return API_ERR;
     }
 
     for (attempt = 0; ; attempt++) {
-        rc = http_post(&opts, "/v1/messages", headers.data,
-                       body, nbody, MAX_RESPONSE_BYTES,
-                       &resp, why, sizeof(why));
+        ms_init(&ms, cb, MAX_RESPONSE_BYTES);
+        rc = http_post_stream(&opts, "/v1/messages", headers.data,
+                              body, nbody,
+                              ms_feed, &ms, MAX_ERROR_BODY,
+                              &resp, why, sizeof(why));
+        if (ms.shown) *flags |= API_F_SHOWN;
 
         if (rc == NET_INTERRUPTED || util_interrupted()) {
             http_response_free(&resp);
-            snprintf(err, err_size, "interrupted");
+            ms_free(&ms);
             strbuf_free(&headers);
+            snprintf(err, err_size, "interrupted");
             return API_INTERRUPTED;
         }
 
-        if (rc == 0 && resp.status >= 200 && resp.status < 300) {
-            *response = resp.body;          /* ownership moves to caller */
-            strbuf_free(&headers);
-            return API_OK;
+        ok2xx = resp.status >= 200 && resp.status < 300;
+        if (g_cfg->debug && ok2xx) {
+            fprintf(stderr, "[debug] stream: %lu events, %lu pings, %lu ignored, "
+                    "longest gap %.0f ms%s\n", ms.events, ms.pings, ms.unknown,
+                    ms.max_gap_ms, ms.json_mode ? " (plain JSON body)" : "");
         }
-
-        if (rc == 0) {
+        /* A complete message wins over a broken tail (e.g. last chunk lost). */
+        if (ok2xx && (rc == 0 || resp.sink_rc != 0 || ms.state == MS_DONE)) {
+            st = ms_finish(&ms, err, err_size);
+            if (st == MS_DONE) {
+                *message = ms_take(&ms);
+                if (ms.bad_tool_input) *flags |= API_F_BAD_INPUT;
+                http_response_free(&resp);
+                ms_free(&ms);
+                strbuf_free(&headers);
+                return API_OK;
+            }
+            retry = st == MS_ERROR ? stream_error_retryable(ms.err_type) : st != MS_BAD;
+        } else if (rc == 0) {
             describe_http_error(&resp, err, err_size);
             retry = resp.should_retry == 1
                  || (resp.should_retry != 0 && status_retryable(resp.status));
-            /* A 429 without Retry-After is usually a hard spend limit. */
             if (resp.status == 429 && resp.retry_after < 0 && resp.should_retry != 1) {
                 retry = 0;
             }
         } else {
-            snprintf(err, err_size, "%s", why);
-            retry = 1;                       /* network trouble: retry */
+            /* Connection failed, or broke mid-body (timeout, reset, bad chunk). */
+            if (ok2xx) {
+                snprintf(err, err_size, "%s (stream incomplete after %lu events)",
+                         why, ms.events);
+            } else {
+                snprintf(err, err_size, "%s", why);
+            }
+            retry = 1;
         }
+
+        /*
+         * Retry only while nothing reached the screen: tools never run from
+         * an incomplete stream, so the only cost of a late retry would be
+         * duplicated text. We surface the error instead.
+         */
+        if (ms.shown && retry) {
+            size_t n = strlen(err);
+            snprintf(err + n, err_size - n, " (response cut off after partial output; "
+                     "nothing was run)");
+            retry = 0;
+        }
+        ms_free(&ms);
 
         if (!retry || attempt >= g_cfg->max_retries) {
             http_response_free(&resp);
             strbuf_free(&headers);
             return API_ERR;
         }
-
-        wait_ms = backoff_ms(attempt, rc == 0 ? resp.retry_after : -1);
+        rc = retry_wait(attempt, rc == 0 ? resp.retry_after : -1, err);
         http_response_free(&resp);
-        cli_spinner_stop();
-        fprintf(stderr, "  %s\n  Retrying in %lds (attempt %d of %d)...\n",
-                err, (wait_ms + 999) / 1000, attempt + 2, g_cfg->max_retries + 1);
-        if (util_sleep_ms(wait_ms) != 0) {
+        if (rc != 0) {
             snprintf(err, err_size, "interrupted");
             strbuf_free(&headers);
             return API_INTERRUPTED;
         }
-        cli_spinner_start(NULL);
     }
 }

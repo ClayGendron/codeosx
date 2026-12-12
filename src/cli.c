@@ -522,24 +522,37 @@ void cli_print_markdown(const char *text)
     free(clean);
 }
 
-static void md_render(const char *text)
+static void md_init(md_state_t *st)
 {
-    md_state_t state;
-    int i, len;
+    memset(st, 0, sizeof(*st));
+    st->width = cli_get_terminal_width();
+    st->line_start = 1;
+    st->first_line = 1;
+    st->needs_margin = 1;
+}
+
+/* End a rendered text: reset formatting, finish the line. */
+static void md_finish(md_state_t *st)
+{
+    printf("%s", ANSI_RESET);
+    if (st->col > 0) putchar('\n');
+    fflush(stdout);
+}
+
+/*
+ * Render text, continuing from *st. Callers that render a text in pieces
+ * must cut it where no construct spans the cut (see the stream below).
+ */
+static void md_render_part(md_state_t *st, const char *text, int len)
+{
+    int i;
     int header_level;
 
-    memset(&state, 0, sizeof(state));
-    state.width = cli_get_terminal_width();
-    state.line_start = 1;
-    state.first_line = 1;
-    state.needs_margin = 1;
-
-    len = (int)strlen(text);
     i = 0;
 
     while (i < len) {
         /* Check for code block (```) - must be at line start */
-        if (state.line_start && i + 2 < len && text[i] == '`' && text[i+1] == '`' && text[i+2] == '`') {
+        if (st->line_start && i + 2 < len && text[i] == '`' && text[i+1] == '`' && text[i+2] == '`') {
             int lang_start, lang_end;
             char lang_buf[64];
             char *code_content;
@@ -563,7 +576,7 @@ static void md_render(const char *text)
             }
 
             /* Detect language */
-            state.code_lang = syntax_detect_language(lang_buf);
+            st->code_lang = syntax_detect_language(lang_buf);
 
             /* Find end of code block */
             code_start = i;
@@ -587,14 +600,14 @@ static void md_render(const char *text)
                     code_content[code_len] = '\0';
 
                     /* Apply syntax highlighting if language detected */
-                    highlighted = syntax_highlight(code_content, state.code_lang);
+                    highlighted = syntax_highlight(code_content, st->code_lang);
                     printf("%s", ANSI_DIM);
                     if (highlighted != NULL) {
-                        md_print_with_margin(&state, highlighted);
+                        md_print_with_margin(st, highlighted);
                         free(highlighted);
                     } else {
                         /* Fallback to dim text if no highlighting */
-                        md_print_with_margin(&state, code_content);
+                        md_print_with_margin(st, code_content);
                     }
                     printf("%s", ANSI_RESET);
 
@@ -610,16 +623,16 @@ static void md_render(const char *text)
                 if (i < len) i++; /* Skip newline */
             }
 
-            state.col = 0;
-            state.line_start = 1;
-            state.needs_margin = 1;
+            st->col = 0;
+            st->line_start = 1;
+            st->needs_margin = 1;
             continue;
         }
 
         /* Check for inline code (`) - but not triple backtick */
         if (text[i] == '`' && !(i + 2 < len && text[i+1] == '`' && text[i+2] == '`')) {
-            state.in_inline_code = !state.in_inline_code;
-            if (state.in_inline_code) {
+            st->in_inline_code = !st->in_inline_code;
+            if (st->in_inline_code) {
                 printf("%s", ANSI_CYAN);
             } else {
                 printf("%s", ANSI_RESET);
@@ -629,14 +642,14 @@ static void md_render(const char *text)
         }
 
         /* Inside inline code - print verbatim */
-        if (state.in_inline_code) {
-            md_putchar(&state, text[i]);
+        if (st->in_inline_code) {
+            md_putchar(st, text[i]);
             i++;
             continue;
         }
 
         /* Check for headers at line start */
-        if (state.line_start && text[i] == '#') {
+        if (st->line_start && text[i] == '#') {
             int header_end;
             header_level = 0;
             while (i < len && text[i] == '#') {
@@ -653,7 +666,7 @@ static void md_render(const char *text)
             }
 
             /* Print header with formatting */
-            md_ensure_margin(&state);
+            md_ensure_margin(st);
             printf("%s%s", ANSI_BOLD, header_level <= 2 ? ANSI_UNDERLINE : "");
 
             /* Process inline markdown in header text */
@@ -682,39 +695,39 @@ static void md_render(const char *text)
             }
 
             printf("%s\n", ANSI_RESET);
-            state.col = 0;
-            state.line_start = 1;
-            state.needs_margin = 1;
+            st->col = 0;
+            st->line_start = 1;
+            st->needs_margin = 1;
             if (i < len) i++; /* Skip newline */
             continue;
         }
 
         /* Check for horizontal rule (--- or *** or ___) at line start - skip it */
-        if (state.line_start && i + 2 < len &&
+        if (st->line_start && i + 2 < len &&
             ((text[i] == '-' && text[i+1] == '-' && text[i+2] == '-') ||
              (text[i] == '*' && text[i+1] == '*' && text[i+2] == '*') ||
              (text[i] == '_' && text[i+1] == '_' && text[i+2] == '_'))) {
             /* Skip the entire line */
             while (i < len && text[i] != '\n') i++;
             if (i < len) i++; /* Skip newline */
-            state.line_start = 1;
-            state.col = 0;
-            state.needs_margin = 1;
+            st->line_start = 1;
+            st->col = 0;
+            st->needs_margin = 1;
             continue;
         }
 
         /* Check for blockquote at line start */
-        if (state.line_start && text[i] == '>' && i + 1 < len && text[i+1] == ' ') {
-            md_ensure_margin(&state);
+        if (st->line_start && text[i] == '>' && i + 1 < len && text[i+1] == ' ') {
+            md_ensure_margin(st);
             printf("%s|%s ", ANSI_DIM, ANSI_RESET);
             i += 2;
-            state.line_start = 0;
-            state.col += 2;
+            st->line_start = 0;
+            st->col += 2;
             continue;
         }
 
         /* Check for table row (starts with |) */
-        if (state.line_start && text[i] == '|') {
+        if (st->line_start && text[i] == '|') {
             /* Parse entire table to get column widths */
             #define MAX_TABLE_COLS 20
             #define MAX_TABLE_ROWS 100
@@ -803,7 +816,7 @@ static void md_render(const char *text)
 
             /* Render table with box drawing */
             /* Top border */
-            md_ensure_margin(&state);
+            md_ensure_margin(st);
             printf("%s", ANSI_DIM);
             putchar('+');
             for (tc = 0; tc < num_cols; tc++) {
@@ -811,13 +824,13 @@ static void md_render(const char *text)
                 putchar('+');
             }
             printf("%s\n", ANSI_RESET);
-            state.needs_margin = 1;
+            st->needs_margin = 1;
 
             /* Rows */
             for (tr = 0; tr < num_rows; tr++) {
                 if (row_is_sep[tr]) {
                     /* Separator row */
-                    md_ensure_margin(&state);
+                    md_ensure_margin(st);
                     printf("%s", ANSI_DIM);
                     putchar('+');
                     for (tc = 0; tc < num_cols; tc++) {
@@ -825,10 +838,10 @@ static void md_render(const char *text)
                         putchar('+');
                     }
                     printf("%s\n", ANSI_RESET);
-                    state.needs_margin = 1;
+                    st->needs_margin = 1;
                 } else {
                     /* Data row */
-                    md_ensure_margin(&state);
+                    md_ensure_margin(st);
                     printf("%s|%s", ANSI_DIM, ANSI_RESET);
                     for (tc = 0; tc < num_cols; tc++) {
                         char *formatted = process_inline_markdown(cells[tr][tc]);
@@ -850,12 +863,12 @@ static void md_render(const char *text)
                         printf("%s|%s", ANSI_DIM, ANSI_RESET);
                     }
                     putchar('\n');
-                    state.needs_margin = 1;
+                    st->needs_margin = 1;
                 }
             }
 
             /* Bottom border */
-            md_ensure_margin(&state);
+            md_ensure_margin(st);
             printf("%s", ANSI_DIM);
             putchar('+');
             for (tc = 0; tc < num_cols; tc++) {
@@ -865,15 +878,15 @@ static void md_render(const char *text)
             printf("%s\n", ANSI_RESET);
 
             i = table_end;
-            state.line_start = 1;
-            state.col = 0;
-            state.needs_margin = 1;
+            st->line_start = 1;
+            st->col = 0;
+            st->needs_margin = 1;
             continue;
         }
 
         /* Check for bullet points at line start - MUST be before bold/italic checks */
         /* Handle indentation for nested lists */
-        if (state.line_start && (text[i] == '-' || text[i] == '*' || text[i] == ' ')) {
+        if (st->line_start && (text[i] == '-' || text[i] == '*' || text[i] == ' ')) {
             int indent = 0;
             int bullet_pos = i;
             int indent_level;
@@ -889,38 +902,38 @@ static void md_render(const char *text)
             if (bullet_pos < len && (text[bullet_pos] == '-' || text[bullet_pos] == '*') &&
                 bullet_pos + 1 < len && text[bullet_pos + 1] == ' ') {
                 /* Print margin then indentation */
-                md_ensure_margin(&state);
+                md_ensure_margin(st);
                 indent_level = indent / 2;
                 for (j = 0; j < indent_level + 1; j++) {
                     printf("  ");
                 }
                 printf("%s*%s ", ANSI_BOLD, ANSI_RESET);
                 i = bullet_pos + 2;
-                state.line_start = 0;
+                st->line_start = 0;
                 continue;
             }
 
             /* Not a nested list, check for regular bullet at start */
             if (i == bullet_pos && (text[i] == '-' || text[i] == '*') &&
                 i + 1 < len && text[i+1] == ' ') {
-                md_ensure_margin(&state);
+                md_ensure_margin(st);
                 printf("  %s*%s ", ANSI_BOLD, ANSI_RESET);
                 i += 2;
-                state.line_start = 0;
+                st->line_start = 0;
                 continue;
             }
         }
 
         /* Check for bold (**) */
         if (i + 1 < len && text[i] == '*' && text[i+1] == '*') {
-            state.in_bold = !state.in_bold;
-            if (state.in_bold) {
+            st->in_bold = !st->in_bold;
+            if (st->in_bold) {
                 printf("%s", ANSI_BOLD);
             } else {
                 printf("%s", ANSI_RESET);
                 /* Restore other active formatting */
-                if (state.in_italic) printf("%s", ANSI_ITALIC);
-                if (state.in_inline_code) printf("%s", ANSI_CYAN);
+                if (st->in_italic) printf("%s", ANSI_ITALIC);
+                if (st->in_inline_code) printf("%s", ANSI_CYAN);
             }
             i += 2;
             continue;
@@ -928,25 +941,25 @@ static void md_render(const char *text)
 
         /* Check for italic (*) - single asterisk not followed by another */
         if (text[i] == '*' && (i + 1 >= len || text[i+1] != '*')) {
-            state.in_italic = !state.in_italic;
-            if (state.in_italic) {
+            st->in_italic = !st->in_italic;
+            if (st->in_italic) {
                 printf("%s", ANSI_ITALIC);
             } else {
                 printf("%s", ANSI_RESET);
                 /* Restore other active formatting */
-                if (state.in_bold) printf("%s", ANSI_BOLD);
-                if (state.in_inline_code) printf("%s", ANSI_CYAN);
+                if (st->in_bold) printf("%s", ANSI_BOLD);
+                if (st->in_inline_code) printf("%s", ANSI_CYAN);
             }
             i++;
             continue;
         }
 
         /* Check for numbered lists at line start */
-        if (state.line_start && text[i] >= '1' && text[i] <= '9') {
+        if (st->line_start && text[i] >= '1' && text[i] <= '9') {
             int num_start = i;
             while (i < len && text[i] >= '0' && text[i] <= '9') i++;
             if (i < len && text[i] == '.' && i + 1 < len && text[i+1] == ' ') {
-                md_ensure_margin(&state);
+                md_ensure_margin(st);
                 printf("  ");
                 /* Print number */
                 while (num_start < i) {
@@ -954,7 +967,7 @@ static void md_render(const char *text)
                 }
                 printf(". ");
                 i += 2; /* Skip ". " */
-                state.line_start = 0;
+                st->line_start = 0;
                 continue;
             }
             /* Not a list, restore position */
@@ -968,33 +981,191 @@ static void md_render(const char *text)
                 putchar('\n');
                 putchar('\n');
                 i += 2;
-                state.col = 0;
-                state.line_start = 1;
-                state.needs_margin = 1;
+                st->col = 0;
+                st->line_start = 1;
+                st->needs_margin = 1;
                 continue;
             }
             /* Single newline - could be paragraph continuation or line break */
             putchar('\n');
-            state.col = 0;
-            state.line_start = 1;
-            state.needs_margin = 1;
+            st->col = 0;
+            st->line_start = 1;
+            st->needs_margin = 1;
             i++;
             continue;
         }
 
         /* Word wrapping */
-        if (state.col >= state.width - 1 && text[i] != ' ') {
+        if (st->col >= st->width - 1 && text[i] != ' ') {
             putchar('\n');
-            state.col = 0;
-            state.needs_margin = 1;
+            st->col = 0;
+            st->needs_margin = 1;
         }
 
-        md_putchar(&state, text[i]);
+        md_putchar(st, text[i]);
         i++;
     }
 
-    /* Reset any lingering formatting */
-    printf("%s", ANSI_RESET);
-    if (state.col > 0) putchar('\n');
+}
+
+static void md_render(const char *text)
+{
+    md_state_t st;
+
+    md_init(&st);
+    md_render_part(&st, text, (int)strlen(text));
+    md_finish(&st);
+}
+
+/* ------------------------------------------------------------------ */
+/* Streaming Markdown                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Text arrives in deltas cut anywhere. We render as soon as a piece can be
+ * rendered on its own and look the same as in a whole-text render:
+ *   - complete lines, except
+ *   - a ``` fenced block is held until its closing fence (it is
+ *     syntax-highlighted as a whole), and a table (lines starting with '|')
+ *     until the first line after it (column widths need every row);
+ *   - inside an ordinary line, everything up to the last space, unless the
+ *     line starts with a character that may open a construct (#, -, *, 1.,
+ *     >, |, `, indentation): those lines wait for their newline.
+ * Cutting just after a space is safe: the renderer only looks one character
+ * ahead, and never past a space.
+ */
+static struct {
+    md_state_t st;
+    strbuf_t pend;          /* received, not yet rendered */
+    size_t scan;            /* pend[0..scan) is held (fence or table) */
+    int open;
+    int color;
+    int in_fence;
+    int in_table;
+    int mid_line;           /* part of the current line is already out */
+} g_md;
+
+static void md_stream_render(size_t n)
+{
+    if (n == 0) return;
+    md_render_part(&g_md.st, g_md.pend.data, (int)n);
+    g_md.mid_line = g_md.pend.data[n - 1] != '\n';
+    memmove(g_md.pend.data, g_md.pend.data + n, g_md.pend.len - n + 1);
+    g_md.pend.len -= n;
+    g_md.scan = g_md.scan > n ? g_md.scan - n : 0;
+}
+
+static int md_is_fence(const char *p, size_t n)
+{
+    return n >= 3 && p[0] == '`' && p[1] == '`' && p[2] == '`';
+}
+
+static void md_stream_pump(void)
+{
+    char *p;
+    char *nl;
+    size_t ls;
+    size_t k;
+    int at_start;
+
+    for (;;) {
+        ls = g_md.scan;
+        p = g_md.pend.data + ls;
+        nl = (char *)memchr(p, '\n', g_md.pend.len - ls);
+        if (nl == NULL) break;
+        at_start = ls > 0 || !g_md.mid_line;
+        g_md.scan = (size_t)(nl - g_md.pend.data) + 1;
+        if (g_md.in_fence) {
+            if (at_start && md_is_fence(p, (size_t)(nl - p))) {
+                g_md.in_fence = 0;
+                md_stream_render(g_md.scan);
+            }
+            continue;
+        }
+        if (at_start && md_is_fence(p, (size_t)(nl - p))) {
+            md_stream_render(ls);
+            g_md.in_fence = 1;
+            continue;
+        }
+        if (at_start && *p == '|') {
+            g_md.in_table = 1;
+            continue;
+        }
+        g_md.in_table = 0;
+        md_stream_render(g_md.scan);
+    }
+    /* The unfinished last line. */
+    if (g_md.in_fence || g_md.in_table || g_md.scan != 0 || g_md.pend.len == 0) {
+        return;
+    }
+    p = g_md.pend.data;
+    if (!g_md.mid_line && strchr("#|`>-*_+ \t0123456789", p[0]) != NULL) {
+        return;
+    }
+    for (k = g_md.pend.len; k > 0 && p[k - 1] != ' '; k--) {
+    }
+    if (k > 0) md_stream_render(k);
+}
+
+void cli_md_stream_begin(void)
+{
+    if (g_md.open) cli_md_stream_end();
+    memset(&g_md, 0, sizeof(g_md));
+    strbuf_init(&g_md.pend);
+    g_md.color = display_use_color();
+    g_md.open = 1;
+    if (g_md.color) md_init(&g_md.st);
+}
+
+void cli_md_stream_feed(const char *text, size_t len)
+{
+    size_t i;
+    unsigned char c;
+
+    if (!g_md.open) cli_md_stream_begin();
+    if (!g_md.color) {
+        for (i = 0; i < len; i++) {
+            c = (unsigned char)text[i];
+            if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f)) {
+                putchar(c);
+            } else {
+                putchar('^');
+                putchar(c == 0x7f ? '?' : (int)(c + '@'));
+            }
+        }
+        fflush(stdout);
+        return;
+    }
+    /* Same filtering as cli_print_markdown, appended in runs. */
+    while (len > 0) {
+        for (i = 0; i < len; i++) {
+            c = (unsigned char)text[i];
+            if (!(c >= 0x20 || c == '\n' || c == '\t')) break;
+        }
+        strbuf_append(&g_md.pend, text, i);
+        if (i < len) i++;           /* drop the control character */
+        text += i;
+        len -= i;
+    }
+    md_stream_pump();
     fflush(stdout);
+}
+
+void cli_md_stream_end(void)
+{
+    if (!g_md.open) return;
+    if (g_md.color) {
+        md_stream_render(g_md.pend.len);
+        md_finish(&g_md.st);
+    } else {
+        printf("\n");
+        fflush(stdout);
+    }
+    strbuf_free(&g_md.pend);
+    g_md.open = 0;
+}
+
+int cli_md_stream_active(void)
+{
+    return g_md.open;
 }

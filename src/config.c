@@ -129,6 +129,7 @@ int config_load(config_t *config)
         if (f != NULL && strcmp(f, "0") == 0) config->fsync_mode = 0;
         else if (f != NULL && strcmp(f, "full") == 0) config->fsync_mode = 2;
     }
+    config->stream = env_int("CODEOSX_STREAM", 1, 0, 1);
 
     ca = getenv("CODEOSX_CA_FILE");
     if (ca == NULL || *ca == '\0') {

@@ -32,7 +32,8 @@ static void print_usage(const char *prog)
            "Environment:\n"
            "  ANTHROPIC_API_KEY (required), CODEOSX_MODEL, CODEOSX_MAX_TOKENS,\n"
            "  CODEOSX_MAX_ITERATIONS, CODEOSX_TIMEOUT, CODEOSX_BASH_TIMEOUT,\n"
-           "  CODEOSX_CA_FILE, CODEOSX_FALLBACKS (0 disables server-side fallback)\n",
+           "  CODEOSX_CA_FILE, CODEOSX_STREAM, CODEOSX_FSYNC,\n"
+           "  CODEOSX_FALLBACKS (0 disables server-side fallback)\n",
            prog);
 }
 

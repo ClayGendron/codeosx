@@ -99,8 +99,37 @@ static int read_line(reader_t *r, char *line, size_t size)
     return (int)n;
 }
 
-/* Append exactly len bytes to out. */
-static int read_exact(reader_t *r, strbuf_t *out, size_t len)
+/*
+ * Where body bytes go: either a bounded buffer, or a caller's sink that
+ * sees each decoded slice straight from the 4 KB read buffer (no copy).
+ */
+typedef struct {
+    strbuf_t buf;
+    size_t max;                 /* cap for buf (not applied to the sink) */
+    http_sink_fn sink;
+    void *sink_ctx;
+    int sink_rc;                /* non-zero once the sink asked to stop */
+} out_t;
+
+static int emit(reader_t *r, out_t *o, const char *data, size_t len)
+{
+    if (o->sink != NULL) {
+        o->sink_rc = o->sink(o->sink_ctx, data, len);
+        if (o->sink_rc != 0) {
+            r->code = NET_ERR;
+            return NET_ERR;
+        }
+        return 0;
+    }
+    if (o->buf.len + len > o->max || strbuf_append(&o->buf, data, len) != 0) {
+        r->code = NET_ERR;
+        return NET_ERR;
+    }
+    return 0;
+}
+
+/* Emit exactly len bytes. */
+static int read_exact(reader_t *r, out_t *out, size_t len)
 {
     size_t take;
     int f;
@@ -118,8 +147,7 @@ static int read_exact(reader_t *r, strbuf_t *out, size_t len)
         if (take > len) {
             take = len;
         }
-        if (strbuf_append(out, (const char *)r->buf + r->pos, take) != 0) {
-            r->code = NET_ERR;
+        if (emit(r, out, (const char *)r->buf + r->pos, take) != 0) {
             return NET_ERR;
         }
         r->pos += take;
@@ -197,7 +225,7 @@ static int parse_chunk_size(const char *line, size_t *out)
     return 0;
 }
 
-static int read_chunked(reader_t *r, strbuf_t *out, size_t max_body)
+static int read_chunked(reader_t *r, out_t *out)
 {
     char line[256];
     size_t size;
@@ -215,7 +243,7 @@ static int read_chunked(reader_t *r, strbuf_t *out, size_t max_body)
         if (size == 0) {
             break;
         }
-        if (size > max_body || out->len + size > max_body) {
+        if (out->sink == NULL && (size > out->max || out->buf.len + size > out->max)) {
             r->code = NET_ERR;
             return NET_ERR;
         }
@@ -244,7 +272,7 @@ static int read_chunked(reader_t *r, strbuf_t *out, size_t max_body)
     }
 }
 
-static int read_to_eof(reader_t *r, strbuf_t *out, size_t max_body)
+static int read_to_eof(reader_t *r, out_t *out)
 {
     int f;
     size_t take;
@@ -258,11 +286,7 @@ static int read_to_eof(reader_t *r, strbuf_t *out, size_t max_body)
             return 0;
         }
         take = r->len - r->pos;
-        if (out->len + take > max_body) {
-            r->code = NET_ERR;
-            return NET_ERR;
-        }
-        if (strbuf_append(out, (const char *)r->buf + r->pos, take) != 0) {
+        if (emit(r, out, (const char *)r->buf + r->pos, take) != 0) {
             return NET_ERR;
         }
         r->pos = r->len;
@@ -305,15 +329,16 @@ static void put_cached(const net_opts_t *opts, net_conn_t *c)
     g_conn_idle_since = util_now_ms();
 }
 
-int http_post(const net_opts_t *opts, const char *path,
-              const char *extra_headers,
-              const http_piece_t *body, int nbody, size_t max_body,
-              http_response_t *resp, char *err, size_t err_size)
+int http_post_stream(const net_opts_t *opts, const char *path,
+                     const char *extra_headers,
+                     const http_piece_t *body, int nbody,
+                     http_sink_fn sink, void *sink_ctx, size_t max_body,
+                     http_response_t *resp, char *err, size_t err_size)
 {
     net_conn_t *c;
     reader_t *r;
     strbuf_t req;
-    strbuf_t out;
+    out_t out;
     char *line;
     const char *v;
     long content_length;
@@ -352,7 +377,9 @@ int http_post(const net_opts_t *opts, const char *path,
         free(line);
         return NET_ERR;
     }
-    strbuf_init(&out);
+    memset(&out, 0, sizeof(out));
+    strbuf_init(&out.buf);
+    out.max = max_body;
 
     /*
      * A reused connection may have been closed by the server while idle.
@@ -454,6 +481,8 @@ int http_post(const net_opts_t *opts, const char *path,
                 resp->should_retry = strncasecmp(v, "true", 4) == 0 ? 1 : 0;
             } else if (header_is(line, "request-id", &v)) {
                 util_strncpy_safe(resp->request_id, v, sizeof(resp->request_id));
+            } else if (header_is(line, "Content-Type", &v)) {
+                util_strncpy_safe(resp->content_type, v, sizeof(resp->content_type));
             }
         }
         if (resp->status >= 200) {
@@ -464,31 +493,45 @@ int http_post(const net_opts_t *opts, const char *path,
         rc = read_line(r, line, LINE_MAX_LEN);
     }
 
+    /* Only a successful response goes to the sink; errors are buffered. */
+    if (resp->status >= 200 && resp->status < 300 && sink != NULL) {
+        out.sink = sink;
+        out.sink_ctx = sink_ctx;
+    }
     if (chunked) {
-        rc = read_chunked(r, &out, max_body);
+        rc = read_chunked(r, &out);
     } else if (content_length >= 0) {
-        if ((size_t)content_length > max_body) {
+        if (out.sink == NULL && (size_t)content_length > max_body) {
             snprintf(err, err_size, "response too large");
             rc = NET_ERR;
             goto fail;
         }
-        strbuf_reserve(&out, (size_t)content_length);
+        if (out.sink == NULL) {
+            strbuf_reserve(&out.buf, (size_t)content_length);
+        }
         rc = read_exact(r, &out, (size_t)content_length);
     } else {
         keep = 0;                       /* body ends at EOF */
-        rc = read_to_eof(r, &out, max_body);
+        rc = read_to_eof(r, &out);
+    }
+    if (out.sink_rc != 0) {
+        resp->sink_rc = out.sink_rc;
+        snprintf(err, err_size, "response stopped by consumer");
+        rc = NET_ERR;
+        goto fail;
     }
     if (rc < 0) {
         goto fail_read;
     }
-    if (out.oom) {
+    if (out.buf.oom) {
         snprintf(err, err_size, "out of memory");
         rc = NET_ERR;
         goto fail;
     }
 
-    resp->body_len = out.len;
-    resp->body = strbuf_detach(&out);
+    resp->body_len = out.buf.len;
+    resp->body = out.sink != NULL ? NULL : strbuf_detach(&out.buf);
+    strbuf_free(&out.buf);
     /* Bytes past the response would be a protocol error: do not reuse. */
     if (keep && r->pos == r->len) {
         put_cached(opts, c);
@@ -508,7 +551,7 @@ fail_read:
                     : rc == NET_INTERRUPTED ? "interrupted"
                     : "connection closed or malformed response"));
 fail:
-    strbuf_free(&out);
+    strbuf_free(&out.buf);
     free(line);
     free(r);
     net_close(c);
