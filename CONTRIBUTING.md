@@ -9,6 +9,7 @@ and is it reliable.
 ```sh
 make && make test           # must pass, with no compiler warnings
 make SANITIZE=1 && make test
+make fuzz-check             # fuzz seeds and regressions; parser changes: make fuzz-run (fuzz/README.md)
 make size                   # note the size change in your PR
 ```
 

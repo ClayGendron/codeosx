@@ -528,7 +528,7 @@ void cli_print_markdown(const char *text)
     if (clean == NULL) return;
     for (i = j = 0; text[i] != '\0'; i++) {
         unsigned char c = (unsigned char)text[i];
-        if (c >= 0x20 || c == '\n' || c == '\t') clean[j++] = (char)c;
+        if ((c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t') clean[j++] = (char)c;
     }
     clean[j] = '\0';
     md_render(clean);
@@ -650,6 +650,7 @@ static void md_render_part(md_state_t *st, const char *text, int len)
             } else {
                 printf("%s", ANSI_RESET);
             }
+            st->line_start = 0;
             i++;
             continue;
         }
@@ -948,6 +949,7 @@ static void md_render_part(md_state_t *st, const char *text, int len)
                 if (st->in_italic) printf("%s", ANSI_ITALIC);
                 if (st->in_inline_code) printf("%s", ANSI_CYAN);
             }
+            st->line_start = 0;
             i += 2;
             continue;
         }
@@ -963,6 +965,7 @@ static void md_render_part(md_state_t *st, const char *text, int len)
                 if (st->in_bold) printf("%s", ANSI_BOLD);
                 if (st->in_inline_code) printf("%s", ANSI_CYAN);
             }
+            st->line_start = 0;
             i++;
             continue;
         }
@@ -1153,7 +1156,7 @@ void cli_md_stream_feed(const char *text, size_t len)
     while (len > 0) {
         for (i = 0; i < len; i++) {
             c = (unsigned char)text[i];
-            if (!(c >= 0x20 || c == '\n' || c == '\t')) break;
+            if (!((c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t')) break;
         }
         strbuf_append(&g_md.pend, text, i);
         if (i < len) i++;           /* drop the control character */

@@ -1,0 +1,8 @@
+HTTP/1.1 429 Too Many Requests
+retry-after: 12
+x-should-retry: true
+request-id: req_x
+content-type: application/json
+content-length: 118
+
+{"type": "error", "error": {"type": "rate_limit_error", "message": "Number of requests has exceeded your rate limit"}}
