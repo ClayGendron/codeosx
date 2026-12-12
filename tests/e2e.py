@@ -139,8 +139,8 @@ THINK = {"type": "thinking", "thinking": "hmm", "signature": "sig-abc"}
 # --------------------------------------------------------------------------
 
 class Run:
-    def __init__(self, script, prompt="hi", args=("--yes",), env=None,
-                 stdin=None, timeout=30, keepalive=False):
+    def __init__(self, script, prompt="hi", args=("--yes",), env=None,  # prompt None: REPL
+                 stdin=None, timeout=30, keepalive=False, wrap=()):
         self.mock = Mock(script, keepalive)
         self.dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
         e = dict(os.environ)
@@ -157,7 +157,8 @@ class Run:
             e.update(env)
         e = {k: v for k, v in e.items() if v is not None}     # None: unset
         t0 = time.time()
-        p = subprocess.run([BINARY, "-p", prompt] + list(args), cwd=self.dir,
+        argv = list(wrap) + [BINARY] + (["-p", prompt] if prompt is not None else [])
+        p = subprocess.run(argv + list(args), cwd=self.dir,
                            env=e, input=stdin, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=timeout)
         self.elapsed = time.time() - t0
@@ -355,6 +356,33 @@ def write_then_edit():
         check(f.read() == "one\nTWO\n", "file edited", r)
     check(not r.results(2)[0].get("is_error"), "edit ok", r)
     r.cleanup()
+
+
+@test
+def fsync_mode_reaches_the_file_tools():
+    """CODEOSX_FSYNC=0 writes without fsync; the default syncs each write
+    (checked with strace where it is available)."""
+    if not shutil.which("strace") or subprocess.run(
+            ["strace", "-o", os.devnull, "true"]).returncode != 0:
+        return
+    counts = {}
+    for mode in ("0", "1"):
+        log = tempfile.mktemp(prefix="codeosx-strace-")
+        r = Run([msg([tool("write_file", {"filePath": "a.txt", "content": "one\n"})],
+                     "tool_use"),
+                 msg([tool("edit_file", {"filePath": "a.txt", "oldString": "one",
+                                         "newString": "two"})], "tool_use"),
+                 msg([text("ok")])],
+                # LeakSanitizer cannot run under ptrace (make SANITIZE=1)
+                env={"CODEOSX_FSYNC": mode, "ASAN_OPTIONS": "detect_leaks=0"},
+                wrap=("strace", "-f", "-e", "trace=fsync", "-o", log))
+        with open(r.path("a.txt")) as f:
+            check(f.read() == "two\n", "written and edited", r)
+        with open(log) as f:
+            counts[mode] = f.read().count("fsync(")
+        os.unlink(log)
+        r.cleanup()
+    check(counts == {"0": 0, "1": 2}, "fsync calls per mode: %r" % counts)
 
 
 @test
@@ -564,6 +592,27 @@ def keepalive_server_drop_is_transparent():
     r.cleanup()
 
 
+@test
+def clear_forgets_files_read():
+    def session(lines):
+        return Run([msg([tool("bash", {"command": "echo orig > c.txt"})], "tool_use"),
+                    msg([tool("read_file", {"filePath": "c.txt"})], "tool_use"),
+                    msg([text("read it")]),
+                    msg([tool("edit_file", {"filePath": "c.txt", "oldString": "orig",
+                                            "newString": "new"})], "tool_use"),
+                    msg([text("ok")])], prompt=None, stdin=lines)
+    r = session(b"first\nsecond\n")
+    check(not r.results(4)[0].get("is_error"), "same conversation: edit allowed", r)
+    r.cleanup()
+    r = session(b"first\n/clear\nsecond\n")
+    check("Conversation cleared" in r.out, "cleared", r)
+    check(len(r.requests[3][1]["messages"]) == 1, "new conversation starts empty", r)
+    res = r.results(4)[0]
+    check(res.get("is_error") and "not been read" in res["content"],
+          "after /clear the file must be read again", r)
+    r.cleanup()
+
+
 # --------------------------------------------------------------------------
 # Interactive (pseudo-terminal) tests
 # --------------------------------------------------------------------------
@@ -633,6 +682,81 @@ def pty_approval_no_does_not_run_and_escapes_control_chars():
     check("\x1b[2K" not in out and "^[[2K" in out, "ESC shown as ^[:\n" + repr(out))
     check(len(reqs) == 1, "stopped after denial")
     shutil.rmtree(d, ignore_errors=True)
+
+
+def run_pty_keys(script, keys, env_extra):
+    """Run under a pty; keys is a list of (marker, bytes): send the bytes
+    once the marker has appeared in the output (in order)."""
+    import pty
+    import select
+    mock = Mock(script)
+    d = tempfile.mkdtemp(prefix="codeosx-pty-")
+    env = dict(os.environ, ANTHROPIC_API_KEY="sk-test-0123456789",
+               CODEOSX_USE_HTTPS="0", CODEOSX_API_HOST="127.0.0.1",
+               CODEOSX_API_PORT=str(mock.port), LC_ALL=None, LC_CTYPE=None, LANG=None)
+    env.update(env_extra)
+    env = {k: v for k, v in env.items() if v is not None}
+    master, slave = pty.openpty()
+    p = subprocess.Popen([BINARY, "-p", "hi"], cwd=d, env=env,
+                         stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    out = b""
+    keys = list(keys)
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if r:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            out += data
+            if keys and keys[0][0] in out:
+                os.write(master, keys.pop(0)[1])
+        elif p.poll() is not None:
+            break
+    p.wait(timeout=10)
+    os.close(master)
+    mock.close()
+    shutil.rmtree(d, ignore_errors=True)
+    return out.decode("utf-8", "replace"), mock.requests
+
+
+ASK = {"questions": [{"question": "Which \x1b[2Kone?", "header": "Pick",
+                      "multiSelect": False,
+                      "options": [{"label": "Alpha", "description": "first"},
+                                  {"label": "Beta", "description": "second"}]}]}
+
+
+def ask_user_session(env):
+    script = [msg([tool("ask_user", ASK)], "tool_use"), msg([text("ok")])]
+    keys = [(b"Esc: Cancel", b"\r"), (b"Review Your Answers", b"\r")]
+    out, reqs = run_pty_keys(script, keys, env)
+    check(len(reqs) == 2, "answered:\n" + out)
+    res = [b for b in reqs[1][1]["messages"][-1]["content"] if b["type"] == "tool_result"]
+    check("-> Alpha" in res[0]["content"], "first option chosen:\n" + repr(res))
+    check("\x1b[2K" not in out.replace("\r\x1b[2K", "") and "^[[2K" in out,
+          "model text printed safely:\n" + repr(out))
+    return out
+
+
+@test
+def pty_ask_user_ascii_without_color():
+    for env in ({"TERM": "xterm", "NO_COLOR": "1", "LANG": "C"},
+                {"TERM": "dumb", "NO_COLOR": None, "LANG": "en_US.UTF-8"}):
+        out = ask_user_session(env)
+        check("\x1b[1m" not in out and "\x1b[0m" not in out, "no colour:\n" + repr(out))
+        check(all(ord(c) < 128 for c in out), "ASCII only:\n" + repr(out))
+        check("> " in out and "Up/Down: Navigate" in out, "ASCII glyphs:\n" + repr(out))
+
+
+@test
+def pty_ask_user_unicode_with_color():
+    out = ask_user_session({"TERM": "xterm", "NO_COLOR": None, "LC_CTYPE": "en_US.UTF-8"})
+    check("\x1b[1m" in out, "colour on:\n" + repr(out))
+    check("\u276f" in out and "\u2191\u2193" in out, "Unicode glyphs:\n" + repr(out))
 
 
 # --------------------------------------------------------------------------

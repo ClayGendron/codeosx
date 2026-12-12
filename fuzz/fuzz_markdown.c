@@ -1,23 +1,23 @@
 /*
  * fuzz_markdown.c - Model text on its way to the terminal
  *
- * Covers cli_print_markdown(), the streaming renderer (cli_md_stream_*),
- * the syntax highlighter behind fenced code (syntax.c) and display_safe().
+ * Covers md_print(), the streaming renderer (md_stream_*),
+ * the syntax highlighter behind fenced code (syntax.c) and term_safe().
  * The input is the model's text; stdout is captured in a temporary file.
  *
  * Built twice:
- *   fuzz_markdown       colour terminal: display_use_color() is made to
+ *   fuzz_markdown       colour terminal: term_color() is made to
  *                       answer 1 by showing it a pty on fd 1 once at start
  *                       (it caches the answer), so the Markdown renderer runs;
  *   fuzz_markdown_plain no colour (-DFUZZ_MD_PLAIN): the escaping printers.
  *
- * Oracles (CONTRIBUTING.md: untrusted text goes through display_safe() or
+ * Oracles (CONTRIBUTING.md: untrusted text goes through term_safe() or
  * the Markdown renderer, "which strip control characters"):
  *   - no C0 control byte except LF and TAB, and no DEL, reaches stdout;
  *   - ESC appears only as the renderer's own SGR sequences ESC [ 0-9; m
  *     (none at all without colour);
  *   - the streamed render (text cut at random points) prints exactly what
- *     cli_print_markdown prints for the whole text, as cli.h promises
+ *     md_print prints for the whole text, as markdown.h promises
  *     (FUZZ_MD_NO_DIFF=1 skips this; FUZZ_MD_DUMP=prefix saves both renders
  *     when they differ).
  */
@@ -27,8 +27,8 @@
 #endif
 
 #include "fuzz.h"
-#include "cli.h"
-#include "tool_display.h"
+#include "markdown.h"
+#include "term.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -84,7 +84,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv)
         if (s >= 0 && saved >= 0) {
             fflush(stdout);
             dup2(s, 1);
-            g_color = display_use_color();      /* cached from here on */
+            g_color = term_color();      /* cached from here on */
             dup2(saved, 1);
         }
         if (s >= 0) close(s);
@@ -107,7 +107,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv)
     if (g_rd < 0 || dup2(fd, 1) < 0) fuzz_fail("markdown: cannot redirect stdout");
     close(fd);
 #ifdef FUZZ_MD_PLAIN
-    g_color = display_use_color();          /* stdout is a file now: 0 */
+    g_color = term_color();          /* stdout is a file now: 0 */
     FUZZ_ASSERT(!g_color);
 #endif
     /* Fully buffered: one write per run instead of one per putchar. */
@@ -189,24 +189,24 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
     text[j] = '\0';
 
     capture_reset();
-    cli_print_markdown(text);
+    md_print(text);
     capture_take(&whole);
-    check_terminal_safe(&whole, g_color, "cli_print_markdown");
+    check_terminal_safe(&whole, g_color, "md_print");
 
     capture_reset();
-    cli_md_stream_begin();
+    md_stream_begin();
     fuzz_split_init(&sp, FUZZ_SPLIT_BYTES + (int)((h >> 8) & 1), h);
     for (off = 0; off < size; off += n) {
         n = fuzz_split_next(&sp, size - off);
         if (n == 0) continue;
         piece = (char *)fuzz_dup(data + off, n);
-        cli_md_stream_feed(piece, n);
+        md_stream_feed(piece, n);
         free(piece);
     }
-    cli_md_stream_end();
-    FUZZ_ASSERT(!cli_md_stream_active());
+    md_stream_end();
+    FUZZ_ASSERT(!md_stream_active());
     capture_take(&streamed);
-    check_terminal_safe(&streamed, g_color, "cli_md_stream");
+    check_terminal_safe(&streamed, g_color, "md_stream");
 
     /* Without colour a NUL is shown as ^@ when streamed but ends the C string. */
     if ((g_color || memchr(data, '\0', size) == NULL)
@@ -223,9 +223,9 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
 
     max = (h & 0x30) == 0 ? (size_t)(h >> 12) % 32 : 0;
     capture_reset();
-    display_safe(text, max);
+    term_safe(text, max);
     capture_take(&safe);
-    check_terminal_safe(&safe, 0, "display_safe");
+    check_terminal_safe(&safe, 0, "term_safe");
 
     fuzz_buf_free(&whole);
     fuzz_buf_free(&streamed);

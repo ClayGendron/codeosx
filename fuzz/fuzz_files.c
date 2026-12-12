@@ -37,6 +37,8 @@ static void cleanup(void)
     rmdir(g_dir);
 }
 
+static config_t g_config;     /* zeroed: no fsync */
+
 int LLVMFuzzerInitialize(int *argc, char ***argv)
 {
     const char *t = getenv("TMPDIR");
@@ -48,7 +50,7 @@ int LLVMFuzzerInitialize(int *argc, char ***argv)
     if (mkdtemp(g_dir) == NULL) fuzz_fail("files: mkdtemp failed");
     sprintf(g_path, "%s/f.txt", g_dir);
     atexit(cleanup);
-    files_set_sync_mode(FILES_SYNC_NONE);
+    g_config.fsync_mode = FILES_SYNC_NONE;
     return 0;
 }
 
@@ -215,7 +217,7 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
     cJSON_AddNumberToObject(in, "offset", (double)offset);
     cJSON_AddNumberToObject(in, "limit", (double)limit);
     tool_result_init(&res);
-    tool_read_file(in, NULL, &res);
+    TOOL_READ_FILE.handler(in, &g_config, &res);
     cJSON_Delete(in);
     eoff = offset < 1 ? 1 : offset;
     elim = limit < 1 ? 2000 : limit;
@@ -239,7 +241,7 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
     cJSON_AddStringToObject(in, "newString", new_s);
     cJSON_AddBoolToObject(in, "replaceAll", replace_all);
     tool_result_init(&res);
-    tool_edit_file(in, NULL, &res);
+    TOOL_EDIT_FILE.handler(in, &g_config, &res);
     cJSON_Delete(in);
     count = reference_replace(content, clen, old_s, new_s, &want);
     slurp(&after);

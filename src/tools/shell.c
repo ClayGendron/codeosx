@@ -34,7 +34,7 @@
 #define EXIT_DRAIN_MS     250L
 #define KILL_GRACE_MS     1000L
 
-const char *BASH_DESC =
+static const char BASH_DESC[] =
     "Run a shell command and return its combined stdout and stderr plus the exit code. "
     "Each call starts a fresh shell in the current directory: cd and variables do not "
     "persist, so chain with && when needed. stdin is /dev/null, so interactive commands "
@@ -42,17 +42,11 @@ const char *BASH_DESC =
     "output keeps the beginning and end. Redirect output of background jobs to a file. "
     "This may be an old Mac OS X with BSD tools: avoid GNU-only flags.";
 
-const char *BASH_SCHEMA =
+static const char BASH_SCHEMA[] =
     "{\"type\":\"object\",\"properties\":{"
     "\"command\":{\"type\":\"string\",\"description\":\"The command to run\"},"
     "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"}"
     "},\"required\":[\"command\"]}";
-
-static void (*g_tick)(void) = NULL;
-
-void shell_set_tick(void (*tick)(void)) {
-    g_tick = tick;
-}
 
 /* ------------------------------------------------------------------ */
 /* Head + tail capture                                                 */
@@ -264,7 +258,7 @@ static int wait_exit(pid_t pid, int *status, long ms) {
 #define END_TIMEOUT     1
 #define END_INTERRUPTED 2
 
-void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
+static void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     const char *command;
     long timeout_s;
     int fds[2];
@@ -288,12 +282,12 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     char summary[160];
     size_t i;
 
-    command = tool_arg_str(input, "command");
+    command = json_str(input, "command");
     if (command == NULL || *command == '\0') {
         tool_error(out, "Missing required parameter: command");
         return;
     }
-    timeout_s = tool_arg_long(input, "timeout", (long)config->bash_timeout_s);
+    timeout_s = json_long(input, "timeout", (long)config->bash_timeout_s);
     if (timeout_s < 1) timeout_s = 1;
     if (timeout_s > MAX_TIMEOUT_S) timeout_s = MAX_TIMEOUT_S;
 
@@ -404,7 +398,7 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
         tv.tv_sec = 0;
         tv.tv_usec = reaped ? 50000 : 100000;
         r = select(maxfd + 1, &rd, NULL, NULL, &tv);
-        if (g_tick) g_tick();
+        util_tick();
         if (r < 0) {
             check_wait = 1;
             if (errno == EINTR) continue;
@@ -489,3 +483,7 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
         out->is_error = was_error;
     }
 }
+
+const tool_t TOOL_BASH = {
+    "bash", BASH_DESC, BASH_SCHEMA, 0, tool_bash
+};

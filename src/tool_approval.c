@@ -5,7 +5,7 @@
  */
 
 #include "tool_approval.h"
-#include "tool_display.h"
+#include "term.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -65,58 +65,58 @@ static void print_lines(const char *text, const char *prefix, const char *color,
         if (line == NULL) return;
         memcpy(line, p, len);
         line[len] = '\0';
-        printf("  %s%s", display_c(color), prefix);
-        display_safe(line, 0);
-        printf("%s\n", display_c(C_RESET));
+        printf("  %s%s", term_c(color), prefix);
+        term_safe(line, 0);
+        printf("%s\n", term_c(C_RESET));
         free(line);
         p += len;
         if (*p == '\n') p++;
         shown++;
     }
     if (total > shown) {
-        printf("  %s... %d more lines%s\n", display_c(C_DIM), total - shown,
-               display_c(C_RESET));
+        printf("  %s... %d more lines%s\n", term_c(C_DIM), total - shown,
+               term_c(C_RESET));
     }
 }
 
 static void show_preview(const tool_t *tool, const cJSON *input)
 {
-    const char *path = tool_arg_str(input, "filePath");
+    const char *path = json_str(input, "filePath");
 
     printf("\n");
     if (strcmp(tool->name, "bash") == 0) {
-        const char *cmd = tool_arg_str(input, "command");
-        printf("  %sRun command:%s\n", display_c(C_BOLD), display_c(C_RESET));
+        const char *cmd = json_str(input, "command");
+        printf("  %sRun command:%s\n", term_c(C_BOLD), term_c(C_RESET));
         /* The whole command, always: approval must show what will run. */
         print_lines(cmd ? cmd : "", "$ ", C_YELLOW, 1 << 30);
         if (cJSON_GetObjectItem(input, "timeout") != NULL) {
-            printf("  %s(timeout %ld s)%s\n", display_c(C_DIM),
-                   tool_arg_long(input, "timeout", 0), display_c(C_RESET));
+            printf("  %s(timeout %ld s)%s\n", term_c(C_DIM),
+                   json_long(input, "timeout", 0), term_c(C_RESET));
         }
     } else if (strcmp(tool->name, "write_file") == 0) {
-        const char *content = tool_arg_str(input, "content");
+        const char *content = json_str(input, "content");
         if (content == NULL) content = "";
-        printf("  %s%s file:%s ", display_c(C_BOLD),
+        printf("  %s%s file:%s ", term_c(C_BOLD),
                (path && access(path, F_OK) == 0) ? "Overwrite" : "Create",
-               display_c(C_RESET));
-        display_safe(path ? path : "(none)", 0);
-        printf(" %s(%lu bytes, %d lines)%s\n", display_c(C_DIM),
-               (unsigned long)strlen(content), count_lines(content), display_c(C_RESET));
+               term_c(C_RESET));
+        term_safe(path ? path : "(none)", 0);
+        printf(" %s(%lu bytes, %d lines)%s\n", term_c(C_DIM),
+               (unsigned long)strlen(content), count_lines(content), term_c(C_RESET));
         print_lines(content, "+ ", C_GREEN, PREVIEW_LINES);
     } else if (strcmp(tool->name, "edit_file") == 0) {
-        const char *o = tool_arg_str(input, "oldString");
-        const char *n = tool_arg_str(input, "newString");
-        printf("  %sEdit file:%s ", display_c(C_BOLD), display_c(C_RESET));
-        display_safe(path ? path : "(none)", 0);
-        if (tool_arg_bool(input, "replaceAll", 0)) {
-            printf(" %s(all occurrences)%s", display_c(C_DIM), display_c(C_RESET));
+        const char *o = json_str(input, "oldString");
+        const char *n = json_str(input, "newString");
+        printf("  %sEdit file:%s ", term_c(C_BOLD), term_c(C_RESET));
+        term_safe(path ? path : "(none)", 0);
+        if (json_bool(input, "replaceAll", 0)) {
+            printf(" %s(all occurrences)%s", term_c(C_DIM), term_c(C_RESET));
         }
         printf("\n");
         print_lines(o ? o : "", "- ", C_RED, PREVIEW_LINES);
         print_lines(n ? n : "", "+ ", C_GREEN, PREVIEW_LINES);
     } else {
         char *json = cJSON_Print(input);
-        printf("  %sInput:%s\n", display_c(C_BOLD), display_c(C_RESET));
+        printf("  %sInput:%s\n", term_c(C_BOLD), term_c(C_RESET));
         print_lines(json ? json : "", "", "", PREVIEW_LINES);
         free(json);
     }
@@ -135,14 +135,14 @@ int approval_check(approval_t *a, const tool_t *tool, const cJSON *input,
         *why = "Not run: this tool needs approval and there is no terminal to ask. "
                "The user can rerun codeosx with --yes to allow tools.";
         printf("  %sDenied: no terminal to ask (use --yes to allow tools)%s\n",
-               display_c(C_RED), display_c(C_RESET));
+               term_c(C_RED), term_c(C_RESET));
         return APPROVE_NO;
     }
 
     show_preview(tool, input);
     for (;;) {
         printf("\n  Allow? %s[y]es [n]o [a]lways for %s this session%s ",
-               display_c(C_DIM), tool->name, display_c(C_RESET));
+               term_c(C_DIM), tool->name, term_c(C_RESET));
         fflush(stdout);
         if (fgets(line, sizeof(line), stdin) == NULL) {
             clearerr(stdin);

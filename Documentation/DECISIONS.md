@@ -97,7 +97,7 @@ the UI widget framework are superseded by the entries above._
 - Top-down approach (agent system first, stub tools)
 **Trade-offs**: Phased approach requires more upfront planning but reduces integration risk
 **Testing**: Each phase has defined deliverables and success criteria
-**Status**: Active
+**Status**: Superseded (2026-12-12: the phased plan is done; scope is set by "Scope and direction for 0.1")
 
 ---
 
@@ -113,7 +113,7 @@ the UI widget framework are superseded by the entries above._
 - GitHub Issues/Projects
 **Trade-offs**: Multiple files require discipline to maintain, but provide better organization
 **Testing**: Files created and templates established
-**Status**: Active
+**Status**: Superseded (2026-12-12: PROGRESS.md and todos.json are gone; ROADMAP.md, CHANGELOG.md and this file remain)
 
 ---
 
@@ -191,7 +191,7 @@ the UI widget framework are superseded by the entries above._
 - Successfully compiled with -std=gnu89
 - In-memory database test passed (test_sqlite.c)
 - Library created: build/libsqlite3.a (1.4MB)
-**Status**: Active
+**Status**: Superseded (2026-12-12: SQLite and session persistence were dropped; see "Scope and direction for 0.1")
 
 ---
 
@@ -219,5 +219,5 @@ the UI widget framework are superseded by the entries above._
 - Binary compiles and links successfully
 - Session database initialization works
 - Sessions created and messages saved successfully
-**Status**: Active
+**Status**: Superseded (2026-12-12: without SQLite the binary is about 160 KB)
 **Impact**: Low - Storage is not a constraint on target systems

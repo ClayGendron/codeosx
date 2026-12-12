@@ -4,7 +4,7 @@
  * Every blocking wait goes through one select() loop that:
  *   - enforces an idle timeout (no bytes in either direction for N ms),
  *   - returns promptly when Ctrl-C sets the interrupt flag,
- *   - calls an optional tick callback about every 100 ms (spinner).
+ *   - calls util_tick() about every 100 ms (spinner).
  *
  * TLS uses BearSSL with a deliberately small client profile: TLS 1.2 only,
  * ECDHE key exchange, AES-GCM or ChaCha20-Poly1305, RSA or ECDSA certificates.
@@ -33,9 +33,6 @@ typedef struct {
     long idle_timeout_ms;       /* <= 0 means 300 s */
 } net_opts_t;
 
-/* Called roughly every 100 ms while waiting (may be NULL). */
-void net_set_tick(void (*tick)(void));
-
 /*
  * Prepare TLS: load trust anchors (embedded + optional PEM bundle).
  * Returns 0 on success; on failure err describes the problem.
@@ -50,9 +47,6 @@ void net_cleanup(void);
 net_conn_t *net_connect(const net_opts_t *opts, int *code,
                         char *err, size_t err_size);
 
-/* Write all bytes and flush. Returns 0, or a NET_* code. */
-int net_write_all(net_conn_t *c, const void *data, size_t len);
-
 /*
  * Buffered write: small pieces are gathered (TLS: into the record buffer;
  * TCP: into a staging buffer) and large ones written through. Call
@@ -63,9 +57,6 @@ int net_flush(net_conn_t *c);
 
 /* 1 if an idle connection looks able to carry another request. */
 int net_reusable(net_conn_t *c);
-
-/* 1 if this connection's TLS handshake resumed a cached session. */
-int net_resumed(net_conn_t *c);
 
 /* Read up to len bytes. Returns > 0 bytes, 0 at clean EOF, or a NET_* code. */
 int net_read(net_conn_t *c, void *buf, size_t len);

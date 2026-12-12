@@ -9,7 +9,7 @@ what the model writes. They are test code: none of it is linked into `build/code
 | `fuzz_msgstream` | `src/msgstream.c` (+ `sse.c`, `cJSON.c`) | SSE stream or plain JSON body | same message, state, error and callbacks for every chunking; message serialises and parses back |
 | `fuzz_http` | `src/http.c` | everything the server sends: status, headers, chunked / Content-Length / until-EOF body | same status, headers and body for every chunking |
 | `fuzz_json` | `src/cJSON.c` | JSON text (no NUL after it) | print parses back; printing is idempotent; duplicate prints the same |
-| `fuzz_markdown` | `cli_print_markdown`, `cli_md_stream_*`, `syntax.c`, `display_safe` (colour terminal) | model text | no control byte but LF/TAB, no DEL, ESC only in our own SGR sequences; streamed render equals whole render |
+| `fuzz_markdown` | `md_print`, `md_stream_*`, `syntax.c`, `term_safe` (colour terminal) | model text | no control byte but LF/TAB, no DEL, ESC only in our own SGR sequences; streamed render equals whole render |
 | `fuzz_markdown_plain` | the same without colour | model text | no ESC or control bytes at all |
 | `fuzz_utf8` | `tool_utf8_sanitize` (`tools/registry.c`) | tool output | equals a byte-by-byte reference at every alignment; result is valid UTF-8 without NUL |
 | `fuzz_files` | `read_file` line logic, `edit_file` matching (`tools/files.c`), in a temp directory | flags, content, old/new string | output and edited file equal a reference implementation |
@@ -66,9 +66,9 @@ When you fix a bug a fuzzer found, add the (minimised) input as
   so a re-serialised message (tool input from the model) said `null` or was rejected.
   `print_number` now falls back to 17 digits when the short form overflows.
   (`regress-dbl-max-print`)
-- `cli.c`: DEL (0x7f) from the model reached the terminal in colour mode. It is now
+- `cli.c` (now `markdown.c`): DEL (0x7f) from the model reached the terminal in colour mode. It is now
   dropped like the other control characters. (`regress-del-byte`)
-- `cli.c`: `*`, `**` or a backtick at the start of a line left the renderer at "line
+- `cli.c` (now `markdown.c`): `*`, `**` or a backtick at the start of a line left the renderer at "line
   start", so a following `|` or ```` ``` ```` opened a table or a code block in the whole
   render but not in the streamed one, which broke the promise that both look the same.
   (`regress-toggle-then-table`, `regress-toggle-then-fence`)

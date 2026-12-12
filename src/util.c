@@ -6,6 +6,7 @@
 
 #include "util.h"
 #include "compat.h"
+#include "cJSON.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +15,6 @@
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>
-#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 
@@ -66,6 +66,20 @@ double util_now_ms(void)
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
+}
+
+static void (*g_tick)(void) = NULL;
+
+void util_set_tick(void (*tick)(void))
+{
+    g_tick = tick;
+}
+
+void util_tick(void)
+{
+    if (g_tick != NULL) {
+        g_tick();
+    }
 }
 
 int util_sleep_ms(long ms)
@@ -219,6 +233,46 @@ void strbuf_free(strbuf_t *sb)
 }
 
 /* ------------------------------------------------------------------ */
+/* JSON accessors                                                      */
+/* ------------------------------------------------------------------ */
+
+const char *json_str(const cJSON *obj, const char *name)
+{
+    const cJSON *v;
+
+    v = cJSON_GetObjectItemCaseSensitive(obj, name);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+long json_long(const cJSON *obj, const char *name, long def)
+{
+    const cJSON *v;
+
+    v = cJSON_GetObjectItemCaseSensitive(obj, name);
+    if (!cJSON_IsNumber(v)) {
+        return def;
+    }
+    if (v->valuedouble > 2147483647.0) {
+        return 2147483647L;
+    }
+    if (v->valuedouble < -2147483647.0) {
+        return -2147483647L;
+    }
+    return (long)v->valuedouble;
+}
+
+int json_bool(const cJSON *obj, const char *name, int def)
+{
+    const cJSON *v;
+
+    v = cJSON_GetObjectItemCaseSensitive(obj, name);
+    if (cJSON_IsBool(v)) {
+        return cJSON_IsTrue(v) ? 1 : 0;
+    }
+    return def;
+}
+
+/* ------------------------------------------------------------------ */
 /* Strings and files                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -253,20 +307,6 @@ int util_is_absolute_path(const char *path)
     return path != NULL && path[0] == '/';
 }
 
-int util_mkdir_p(const char *path)
-{
-    struct stat st;
-
-    if (stat(path, &st) == 0) {
-        if (S_ISDIR(st.st_mode)) {
-            return 0;
-        }
-        errno = ENOTDIR;
-        return -1;
-    }
-    return mkdir(path, 0755) == 0 ? 0 : -1;
-}
-
 int util_write_all(int fd, const char *buf, size_t len)
 {
     ssize_t n;
@@ -283,13 +323,4 @@ int util_write_all(int fd, const char *buf, size_t len)
         len -= (size_t)n;
     }
     return 0;
-}
-
-void util_term_write(const char *s)
-{
-    fflush(stdout);
-    if (util_write_all(STDOUT_FILENO, s, strlen(s)) != 0) {
-        /* Nothing sensible to do if the terminal is gone. */
-        return;
-    }
 }

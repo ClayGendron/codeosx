@@ -7,19 +7,20 @@
  */
 
 #include "syntax.h"
+#include "term.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 
-/* ANSI color codes (8-color compatible) */
-#define COLOR_KEYWORD      "\033[34m"  /* Blue */
-#define COLOR_TYPE         "\033[36m"  /* Cyan */
-#define COLOR_STRING       "\033[32m"  /* Green */
-#define COLOR_NUMBER       "\033[33m"  /* Yellow */
-#define COLOR_COMMENT      "\033[2m"   /* Dim */
-#define COLOR_PREPROCESSOR "\033[33m"  /* Yellow */
-#define COLOR_CONSTANT     "\033[35m"  /* Magenta */
-#define COLOR_RESET        "\033[0m"
+/* Colours by role (8-colour compatible) */
+#define COLOR_KEYWORD      C_BLUE
+#define COLOR_TYPE         C_CYAN
+#define COLOR_STRING       C_GREEN
+#define COLOR_NUMBER       C_YELLOW
+#define COLOR_COMMENT      C_DIM
+#define COLOR_PREPROCESSOR C_YELLOW
+#define COLOR_CONSTANT     C_MAGENTA
+#define COLOR_RESET        C_RESET
 
 /* Lexer states */
 typedef enum {
@@ -144,16 +145,6 @@ static const char SQL_KEYWORDS[] =
     "CONSTRAINT\0" "DEFAULT\0" "AUTO_INCREMENT\0" "UNIQUE\0" "CHECK\0";
 
 /* ======================== Helper Functions ======================== */
-
-int syntax_init(void)
-{
-    return 0;  /* Nothing to initialize for now */
-}
-
-void syntax_cleanup(void)
-{
-    /* Nothing to cleanup for now */
-}
 
 language_id_t syntax_detect_language(const char *fence_info)
 {

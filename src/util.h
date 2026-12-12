@@ -33,6 +33,13 @@ void util_clear_interrupt(void);
 double util_now_ms(void);
 
 /*
+ * The tick: called about every 100 ms by every loop that waits (network,
+ * child processes), to keep the spinner moving. Set once, in main.
+ */
+void util_set_tick(void (*tick)(void));
+void util_tick(void);
+
+/*
  * Sleep for up to ms milliseconds, waking early on interrupt.
  * Returns 0 if the full time elapsed, -1 if interrupted.
  */
@@ -61,21 +68,31 @@ char *strbuf_detach(strbuf_t *sb);
 void strbuf_free(strbuf_t *sb);
 
 /* ------------------------------------------------------------------ */
+/* JSON accessors                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A member of a cJSON object (case-sensitive name), or NULL / def if obj
+ * is not an object, the member is missing or has another type. json_long
+ * clamps to +-2147483647.
+ */
+struct cJSON;
+const char *json_str(const struct cJSON *obj, const char *name);
+long json_long(const struct cJSON *obj, const char *name, long def);
+int json_bool(const struct cJSON *obj, const char *name, int def);
+
+/* ------------------------------------------------------------------ */
 /* Strings and files                                                   */
 /* ------------------------------------------------------------------ */
 
 char *util_strncpy_safe(char *dest, const char *src, size_t size);
 char *util_strdup(const char *s);
 int util_is_absolute_path(const char *path);
-int util_mkdir_p(const char *path);
 
 /*
  * Write all bytes to fd, retrying on EINTR / short writes.
  * Returns 0 on success, -1 on error.
  */
 int util_write_all(int fd, const char *buf, size_t len);
-
-/* Write a NUL-terminated string to stdout (unbuffered fd 1). */
-void util_term_write(const char *s);
 
 #endif /* UTIL_H */

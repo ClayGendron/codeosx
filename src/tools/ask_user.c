@@ -11,12 +11,12 @@
 #include <stdio.h>
 #include <unistd.h>
 
-const char *ASK_USER_DESC =
+static const char ASK_USER_DESC[] =
     "Ask the user 1-4 multiple-choice questions when a decision is genuinely "
     "theirs to make and cannot be resolved from the request or the code. "
     "Each question has 2-4 options; the user can also type their own answer.";
 
-const char *ASK_USER_SCHEMA =
+static const char ASK_USER_SCHEMA[] =
     "{"
     "\"type\":\"object\","
     "\"properties\":{"
@@ -69,8 +69,8 @@ const char *ASK_USER_SCHEMA =
     "\"required\":[\"questions\"]"
     "}";
 
-void tool_ask_user(const cJSON *input, const config_t *config, tool_result_t *out) {
-    ui_state_t state;
+static void tool_ask_user(const cJSON *input, const config_t *config, tool_result_t *out) {
+    ask_state_t state;
     char *text;
 
     COMPAT_UNUSED(config);
@@ -79,22 +79,26 @@ void tool_ask_user(const cJSON *input, const config_t *config, tool_result_t *ou
                         "Proceed with your best judgment and state your assumptions.");
         return;
     }
-    if (parse_questions(input, &state) != 0) {
+    if (ask_parse(input, &state) != 0) {
         tool_error(out, "Invalid input: expected {\"questions\": [{\"question\", "
                         "\"header\", \"options\": [{\"label\", \"description\"}], "
                         "\"multiSelect\"}]}");
         return;
     }
-    if (run_interactive_ui(&state) != 0) {
-        free_ui_state(&state);
+    if (ask_run(&state) != 0) {
+        ask_free(&state);
         tool_error(out, "The user declined to answer. Ask what they would like to do instead.");
         return;
     }
-    text = build_answers_text(&state);
-    free_ui_state(&state);
+    text = ask_answers_text(&state);
+    ask_free(&state);
     if (text == NULL) {
         tool_error(out, "Out of memory");
         return;
     }
     tool_ok(out, text, "Answered");
 }
+
+const tool_t TOOL_ASK_USER = {
+    "ask_user", ASK_USER_DESC, ASK_USER_SCHEMA, TOOL_READ_ONLY | TOOL_INTERACTIVE, tool_ask_user
+};

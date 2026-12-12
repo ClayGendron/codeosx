@@ -103,11 +103,11 @@ LDFLAGS_ALL  := $(GC_LD) $(SANLD) $(LDFLAGS) $(SYSLIBS)
 
 SOURCES := src/main.c src/config.c src/apikey.c src/util.c src/cJSON.c \
            src/net.c src/http.c src/certs.c src/api.c src/sse.c src/msgstream.c \
-           src/agent.c src/cli.c src/syntax.c src/terminal.c \
+           src/agent.c src/repl.c src/spinner.c src/markdown.c src/syntax.c src/term.c \
            src/tool_approval.c src/tool_display.c \
            src/tools/registry.c src/tools/files.c src/tools/shell.c \
            src/tools/ask_user.c src/tools/ask_user_ui.c \
-           src/ui/ui_caps.c src/ui/ui_logo.c src/ui/ui_viewport.c
+           src/ui/ui_logo.c src/ui/ui_viewport.c
 OBJECTS := $(SOURCES:%.c=build/obj/%.o)
 
 BEARSSL_SRC := $(wildcard src/bearssl/src/*.c src/bearssl/src/*/*.c)

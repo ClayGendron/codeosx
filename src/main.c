@@ -12,13 +12,8 @@
 #include "apikey.h"
 #include "util.h"
 #include "api.h"
-#include "cli.h"
-#include "syntax.h"
-#include "tools/registry.h"
-#include "tools/files.h"
-#include "tools/shell.h"
-#include "tools/ask_user.h"
-#include "tools/ask_user_ui.h"
+#include "repl.h"
+#include "spinner.h"
 
 static void print_usage(const char *prog)
 {
@@ -39,25 +34,9 @@ static void print_usage(const char *prog)
            prog);
 }
 
-static void register_tools(tool_registry_t *reg)
-{
-    registry_init(reg);
-    registry_register(reg, "read_file", READ_FILE_DESC, READ_FILE_SCHEMA,
-                      TOOL_READ_ONLY, tool_read_file);
-    registry_register(reg, "write_file", WRITE_FILE_DESC, WRITE_FILE_SCHEMA,
-                      0, tool_write_file);
-    registry_register(reg, "edit_file", EDIT_FILE_DESC, EDIT_FILE_SCHEMA,
-                      0, tool_edit_file);
-    registry_register(reg, "bash", BASH_DESC, BASH_SCHEMA,
-                      0, tool_bash);
-    registry_register(reg, "ask_user", ASK_USER_DESC, ASK_USER_SCHEMA,
-                      TOOL_READ_ONLY | TOOL_INTERACTIVE, tool_ask_user);
-}
-
 int main(int argc, char *argv[])
 {
     config_t config;
-    tool_registry_t registry;
     const char *prompt = NULL;
     int yes = 0;
     int debug = 0;
@@ -92,24 +71,19 @@ int main(int argc, char *argv[])
     }
     config.auto_approve = yes;
     config.debug = debug;
-    if (debug) ask_user_ui_set_debug(1);
 
     util_install_signals();
+    util_set_tick(spinner_tick);    /* every wait loop keeps the spinner moving */
     if (api_init(&config) != 0) {
         return 1;
     }
-    syntax_init();
-    shell_set_tick(cli_spinner_tick);
-    files_set_sync_mode(config.fsync_mode);
-    register_tools(&registry);
 
     if (prompt != NULL) {
-        rc = cli_run_once(&config, &registry, prompt);
+        rc = repl_run_once(&config, prompt);
     } else {
-        rc = cli_run_interactive(&config, &registry);
+        rc = repl_run_interactive(&config);
     }
 
-    syntax_cleanup();
     api_cleanup();
     return rc;
 }

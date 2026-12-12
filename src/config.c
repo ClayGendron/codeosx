@@ -154,9 +154,9 @@ int config_load(config_t *config)
     config->fallbacks = env_int("CODEOSX_FALLBACKS", 1, 0, 1);
     {
         const char *f = getenv("CODEOSX_FSYNC");
-        config->fsync_mode = 1;
-        if (f != NULL && strcmp(f, "0") == 0) config->fsync_mode = 0;
-        else if (f != NULL && strcmp(f, "full") == 0) config->fsync_mode = 2;
+        config->fsync_mode = FILES_SYNC_FSYNC;
+        if (f != NULL && strcmp(f, "0") == 0) config->fsync_mode = FILES_SYNC_NONE;
+        else if (f != NULL && strcmp(f, "full") == 0) config->fsync_mode = FILES_SYNC_FULL;
     }
     config->compact_at = env_int("CODEOSX_COMPACT_AT", DEFAULT_COMPACT_AT, 0, 100000000);
     if (config->compact_at > 0 && config->compact_at < 50000) {

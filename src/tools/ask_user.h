@@ -9,9 +9,6 @@
 
 #include "registry.h"
 
-extern const char *ASK_USER_DESC;
-extern const char *ASK_USER_SCHEMA;
-
-void tool_ask_user(const cJSON *input, const config_t *config, tool_result_t *out);
+extern const tool_t TOOL_ASK_USER;
 
 #endif /* TOOLS_ASK_USER_H */

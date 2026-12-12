@@ -63,24 +63,7 @@ void ui_logo_init(ui_logo_t *logo)
     logo->frame = 0;
     logo->total_frames = UI_LOGO_DEFAULT_DURATION_MS / UI_LOGO_DEFAULT_FRAME_DELAY_MS;
     logo->animation_delay_ms = UI_LOGO_DEFAULT_FRAME_DELAY_MS;
-    logo->running = 0;
     logo->seed = (unsigned int)time(NULL);
-}
-
-/*
- * Configure animation timing
- */
-void ui_logo_set_duration(ui_logo_t *logo, int duration_ms, int frame_delay_ms)
-{
-    if (logo == NULL || duration_ms <= 0 || frame_delay_ms <= 0) {
-        return;
-    }
-
-    logo->animation_delay_ms = frame_delay_ms;
-    logo->total_frames = duration_ms / frame_delay_ms;
-    if (logo->total_frames < 1) {
-        logo->total_frames = 1;
-    }
 }
 
 /*
@@ -94,7 +77,6 @@ void ui_logo_start(ui_logo_t *logo)
 
     ui_viewport_begin(&logo->viewport);
     logo->frame = 0;
-    logo->running = 1;
 }
 
 /*
@@ -207,8 +189,6 @@ void ui_logo_finish(ui_logo_t *logo)
 
     /* End viewport (move cursor past it) */
     ui_viewport_end(&logo->viewport);
-
-    logo->running = 0;
 }
 
 /*

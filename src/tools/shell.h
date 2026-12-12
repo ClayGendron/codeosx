@@ -9,12 +9,6 @@
 
 #include "registry.h"
 
-extern const char *BASH_DESC;
-extern const char *BASH_SCHEMA;
-
-void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out);
-
-/* Called about every 100 ms while a command runs (spinner). */
-void shell_set_tick(void (*tick)(void));
+extern const tool_t TOOL_BASH;
 
 #endif /* TOOLS_SHELL_H */
