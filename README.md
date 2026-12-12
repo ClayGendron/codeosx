@@ -146,14 +146,25 @@ A downloaded binary on modern macOS may be quarantined by Gatekeeper:
 
 ```
 main.c          flags, setup
-cli.c           prompt, spinner, Markdown + syntax highlighting (syntax.c), logo (ui/)
+cli.c           prompt and slash commands, spinner, Markdown output
+syntax.c        syntax highlighting for fenced code blocks
+ui/             logo animation (ui_logo.c, ui_viewport.c), dumb-terminal check (ui_caps.c)
+terminal.c      raw mode and arrow keys (for ask_user)
+tool_display.c  tool call lines, colour on/off (NO_COLOR), safe printing of untrusted text
+tool_approval.c approval prompts with the full command, content or diff
 agent.c         conversation loop: request -> text / tool calls -> results -> repeat
 api.c           Messages API: headers, retries with backoff, error messages
+msgstream.c     rebuilds the whole message from streamed (SSE) events, passes text on as it arrives
+sse.c           server-sent events parser
 http.c          HTTP/1.1 POST: chunked and Content-Length bodies, strict parsing
 net.c           sockets with idle timeouts and Ctrl-C, BearSSL TLS 1.2
 certs.c         embedded trust anchors (certs_data.h, from scripts/gen_certs.py)
-tools/          read/write/edit (files.c), bash (shell.c), ask_user
-tool_approval.c approval prompts; tool_display.c tool call lines
+apikey.c        API key: environment, Keychain or 0600 file, asking once
+config.c        environment variables
+util.c          Ctrl-C flag, time, strbuf_t growable buffer, small string helpers
+compat.h        portability rules and shims for Mac OS X 10.0
+tools/          registry.c (tool table, UTF-8 cleanup), read/write/edit (files.c),
+                bash (shell.c), ask_user (ask_user.c, arrow-key UI in ask_user_ui.c)
 ```
 
 The conversation is stored exactly as the API returned it (including thinking blocks) and sent
