@@ -7,10 +7,9 @@
 #include "repl.h"
 #include "agent.h"
 #include "apikey.h"
-#include "tool_display.h"
+#include "term.h"
 #include "util.h"
 #include "tools/files.h"
-#include "ui/ui_caps.h"
 #include "ui/ui_logo.h"
 
 #include <stdio.h>
@@ -25,7 +24,7 @@ static void print_banner(void)
 {
     ui_logo_t logo;
 
-    if (ui_caps_is_dumb() || !isatty(STDOUT_FILENO)) {
+    if (term_is_dumb() || !isatty(STDOUT_FILENO)) {
         ui_logo_render_static();
         return;
     }
@@ -41,15 +40,15 @@ static void print_banner(void)
 
 static void print_status_line(const config_t *config)
 {
-    printf("%scodeosx %s  model %s", display_c(C_DIM), CODEOSX_VERSION, config->model);
+    printf("%scodeosx %s  model %s", term_c(C_DIM), CODEOSX_VERSION, config->model);
     if (config->fallbacks) printf("  (server-side fallback on; CODEOSX_FALLBACKS=0 disables)");
-    printf("%s\n", display_c(C_RESET));
+    printf("%s\n", term_c(C_RESET));
     if (config->auto_approve) {
-        printf("%sTools run without asking (--yes).%s\n", display_c(C_YELLOW),
-               display_c(C_RESET));
+        printf("%sTools run without asking (--yes).%s\n", term_c(C_YELLOW),
+               term_c(C_RESET));
     }
     printf("%sType /help for commands. Ctrl-C interrupts; Ctrl-D exits.%s\n",
-           display_c(C_DIM), display_c(C_RESET));
+           term_c(C_DIM), term_c(C_RESET));
 }
 
 /* ------------------------------------------------------------------ */
@@ -136,9 +135,9 @@ static int handle_command(agent_t *ag, const char *cmd)
 static void report(agent_t *ag, int rc)
 {
     if (rc == AGENT_INTERRUPTED) {
-        printf("\n%s[interrupted]%s\n", display_c(C_YELLOW), display_c(C_RESET));
+        printf("\n%s[interrupted]%s\n", term_c(C_YELLOW), term_c(C_RESET));
     } else if (rc != AGENT_OK) {
-        fprintf(stderr, "\n%sError:%s %s\n", display_c(C_RED), display_c(C_RESET),
+        fprintf(stderr, "\n%sError:%s %s\n", term_c(C_RED), term_c(C_RESET),
                 agent_error(ag));
         if (strstr(agent_error(ag), "API error 401") != NULL
             && ag->config->api_key_source >= KEY_FROM_SAVED) {
@@ -168,7 +167,7 @@ int repl_run_interactive(config_t *config, tool_registry_t *registry)
     print_status_line(config);
 
     for (;;) {
-        printf("\n%s>%s ", display_c(C_BOLD), display_c(C_RESET));
+        printf("\n%s>%s ", term_c(C_BOLD), term_c(C_RESET));
         fflush(stdout);
         r = read_input(&line);
         if (r == READ_EOF) {
@@ -184,8 +183,8 @@ int repl_run_interactive(config_t *config, tool_registry_t *registry)
                 break;
             }
             ctrl_c = 1;
-            printf("\n%s(Ctrl-C again or /quit to exit)%s", display_c(C_DIM),
-                   display_c(C_RESET));
+            printf("\n%s(Ctrl-C again or /quit to exit)%s", term_c(C_DIM),
+                   term_c(C_RESET));
             continue;
         }
         ctrl_c = 0;

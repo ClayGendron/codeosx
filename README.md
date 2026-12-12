@@ -150,9 +150,10 @@ repl.c          prompt, slash commands, one-shot mode (-p)
 spinner.c       spinner while waiting
 markdown.c      Markdown output, whole or streamed as it arrives
 syntax.c        syntax highlighting for fenced code blocks
-ui/             logo animation (ui_logo.c, ui_viewport.c), dumb-terminal check (ui_caps.c)
-terminal.c      raw mode and arrow keys (for ask_user)
-tool_display.c  tool call lines, colour on/off (NO_COLOR), safe printing of untrusted text
+ui/             logo animation (ui_logo.c, ui_viewport.c)
+term.c          the terminal: colour on/off (NO_COLOR, TERM=dumb), width, raw keys,
+                safe printing of untrusted text
+tool_display.c  tool call lines
 tool_approval.c approval prompts with the full command, content or diff
 agent.c         conversation loop: request -> text / tool calls -> results -> repeat
 api.c           Messages API: headers, retries with backoff, error messages

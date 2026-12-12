@@ -8,6 +8,7 @@
 #include "api.h"
 #include "markdown.h"
 #include "spinner.h"
+#include "term.h"
 #include "tool_display.h"
 #include "util.h"
 
@@ -435,7 +436,7 @@ static void note_usage(agent_t *ag, const cJSON *resp)
                 in += num_of(e, "input_tokens");
                 out += num_of(e, "output_tokens");
                 printf("%s[context compacted: %ld input tokens summarised]%s\n",
-                       display_c(C_DIM), num_of(e, "input_tokens"), display_c(C_RESET));
+                       term_c(C_DIM), num_of(e, "input_tokens"), term_c(C_RESET));
             }
         }
     }
@@ -449,8 +450,8 @@ static void note_usage(agent_t *ag, const cJSON *resp)
     /* Tell the user when a fallback model answered. */
     if (cJSON_IsString(m) && strncmp(m->valuestring, ag->config->model,
                                      strlen(ag->config->model)) != 0) {
-        printf("%s[answered by %s (server-side fallback)]%s\n", display_c(C_DIM),
-               m->valuestring, display_c(C_RESET));
+        printf("%s[answered by %s (server-side fallback)]%s\n", term_c(C_DIM),
+               m->valuestring, term_c(C_RESET));
     }
 }
 
@@ -702,7 +703,7 @@ int agent_run(agent_t *ag, const char *user_text)
                 cJSON_Delete(content);
                 printf("%s[response cut off: max_tokens (%d) reached; "
                        "set CODEOSX_MAX_TOKENS to raise it]%s\n",
-                       display_c(C_YELLOW), ag->config->max_tokens, display_c(C_RESET));
+                       term_c(C_YELLOW), ag->config->max_tokens, term_c(C_RESET));
                 return AGENT_OK;
             }
             /* The last tool call may be incomplete: answer all without running. */
@@ -729,7 +730,7 @@ int agent_run(agent_t *ag, const char *user_text)
                 }
             }
             printf("%s[response cut off at max_tokens; asking the model to retry "
-                   "in smaller steps]%s\n", display_c(C_YELLOW), display_c(C_RESET));
+                   "in smaller steps]%s\n", term_c(C_YELLOW), term_c(C_RESET));
             continue;
         }
 

@@ -7,7 +7,7 @@
  */
 
 #include "ask_user_ui.h"
-#include "../terminal.h"
+#include "../term.h"
 #include "../cJSON.h"
 #include "../util.h"
 #include <stdio.h>
@@ -217,14 +217,14 @@ static void render_question_inline(ui_state_t *state) {
     question_t *q;
     int i;
     option_t *opt;
-    int term_width;
+    int width;
     int max_desc_len;
 
     q = &state->questions[state->current_question];
-    term_width = terminal_get_width();
+    width = term_width();
 
     /* Reserve space for description indentation and formatting */
-    max_desc_len = (term_width > 70) ? (term_width - 10) : 60;
+    max_desc_len = (width > 70) ? (width - 10) : 60;
 
     /* Question header with progress */
     printf("\r\033[1m[Question %d/%d", state->current_question + 1, state->num_questions);
@@ -384,15 +384,15 @@ static int count_render_lines(ui_state_t *state) {
     question_t *q;
     int lines;
     int i;
-    int term_width;
+    int width;
     int max_desc_len;
     int total;
 
     q = &state->questions[state->current_question];
-    term_width = terminal_get_width();
+    width = term_width();
 
     /* Use same logic as render function */
-    max_desc_len = (term_width > 70) ? (term_width - 10) : 60;
+    max_desc_len = (width > 70) ? (width - 10) : 60;
 
     /* Header section: header + blank + question + blank = 4 lines */
     lines = 4;
@@ -409,18 +409,18 @@ static int count_render_lines(ui_state_t *state) {
     /* Blank line + instructions line = 2 lines */
     total = lines + 2;
     debug_log_int3("[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
-            term_width, max_desc_len, total);
+            width, max_desc_len, total);
     return total;
 }
 
 /*
  * Handle custom text input (restores line buffering temporarily)
  */
-static int handle_custom_input(question_t *q, terminal_state_t *term_state) {
+static int handle_custom_input(question_t *q) {
     char buffer[1024];
 
     /* Restore normal mode for text input */
-    terminal_restore_mode(term_state);
+    term_raw_off();
 
     printf("\nEnter your answer: ");
     fflush(stdout);
@@ -431,13 +431,13 @@ static int handle_custom_input(question_t *q, terminal_state_t *term_state) {
             q->custom_answer = strdup(buffer);
 
             /* Re-enable raw mode */
-            terminal_enable_raw_mode(term_state);
+            term_raw_on();
             return 0;
         }
     }
 
     /* Re-enable raw mode */
-    terminal_enable_raw_mode(term_state);
+    term_raw_on();
     return -1;
 }
 
@@ -445,7 +445,6 @@ static int handle_custom_input(question_t *q, terminal_state_t *term_state) {
  * Run interactive UI (inline, non-invasive)
  */
 int run_interactive_ui(ui_state_t *state) {
-    terminal_state_t term_state;
     int key;
     question_t *q;
     int done;
@@ -454,7 +453,7 @@ int run_interactive_ui(ui_state_t *state) {
     if (!state || state->num_questions == 0) return -1;
 
     /* Enable raw mode */
-    if (terminal_enable_raw_mode(&term_state) != 0) {
+    if (term_raw_on() != 0) {
         return -1;
     }
 
@@ -468,7 +467,7 @@ int run_interactive_ui(ui_state_t *state) {
     lines_rendered = count_render_lines(state);
 
     while (!done) {
-        key = terminal_read_key();
+        key = term_read_key();
 
         /* Handle confirmation screen separately */
         if (state->in_review) {
@@ -532,7 +531,7 @@ int run_interactive_ui(ui_state_t *state) {
             case KEY_ENTER:
                 /* Handle custom text input first */
                 if (q->has_custom_option && q->current_selection == q->num_options - 1) {
-                    if (handle_custom_input(q, &term_state) != 0) {
+                    if (handle_custom_input(q) != 0) {
                         break;
                     }
                     /* After custom input, advance to next question */
@@ -626,7 +625,7 @@ int run_interactive_ui(ui_state_t *state) {
         clear_ui_lines(lines_rendered);
     }
 
-    terminal_restore_mode(&term_state);
+    term_raw_off();
 
     return state->submitted ? 0 : -1;
 }

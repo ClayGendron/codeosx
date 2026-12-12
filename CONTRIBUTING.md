@@ -23,7 +23,9 @@ exact requests sent.
 - No API newer than Mac OS X 10.0. `src/compat.h` lists what is banned (`poll`, `%zu`,
   `getline`, `strndup`, `clock_gettime`, `*at()` functions, ...) and holds every shim.
 - No new dependencies. BearSSL and cJSON are vendored; do not edit them.
-- Text from the model or from files is untrusted: print it through `display_safe()` or the
+- Colours come from `term.h` (`term_c(C_BOLD)`), never raw `\033[` codes, so `NO_COLOR` and
+  dumb terminals work everywhere.
+- Text from the model or from files is untrusted: print it through `term_safe()` or the
   Markdown renderer (which strip control characters), never with raw `printf("%s")`.
 - Everything that waits (network, child processes, prompts) must honour Ctrl-C via
   `util_interrupted()` and have a timeout.

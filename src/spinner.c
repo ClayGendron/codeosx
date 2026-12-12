@@ -5,9 +5,8 @@
  */
 
 #include "spinner.h"
-#include "tool_display.h"
+#include "term.h"
 #include "util.h"
-#include "ui/ui_caps.h"
 
 #include <stdio.h>
 #include <time.h>
@@ -34,16 +33,16 @@ static int g_spin_frame = 0;
 static void spinner_draw(void)
 {
     long secs = (long)((util_now_ms() - g_spin_t0) / 1000.0);
-    printf("\r  %s%s %c%s", display_c(C_DIM), g_spin_label,
-           SPIN_FRAMES[g_spin_frame & 3], display_c(C_RESET));
-    if (secs >= 2) printf(" %s%lds%s", display_c(C_DIM), secs, display_c(C_RESET));
+    printf("\r  %s%s %c%s", term_c(C_DIM), g_spin_label,
+           SPIN_FRAMES[g_spin_frame & 3], term_c(C_RESET));
+    if (secs >= 2) printf(" %s%lds%s", term_c(C_DIM), secs, term_c(C_RESET));
     printf("\033[K");
     fflush(stdout);
 }
 
 void spinner_start(const char *label)
 {
-    if (g_spin_on || !isatty(1) || ui_caps_is_dumb()) return;
+    if (g_spin_on || !isatty(1) || term_is_dumb()) return;
     if (label == NULL) {
         label = ACTIONS[(unsigned long)time(NULL) % (unsigned long)NUM_ACTIONS];
     }
