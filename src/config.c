@@ -5,7 +5,9 @@
  *   ANTHROPIC_API_KEY        used first; otherwise a saved key, or ask (apikey.c)
  *   CODEOSX_KEY_FILE         save the key in this file instead of the default store
  *   CODEOSX_MODEL            default claude-opus-5-5
- *   CODEOSX_MAX_TOKENS       default 16000
+ *   CODEOSX_MAX_TOKENS       default 64000 (16000 with CODEOSX_STREAM=0)
+ *   CODEOSX_EFFORT           default high: low, medium, high, xhigh, max, or
+ *                            "default" to leave it to the API
  *   CODEOSX_MAX_ITERATIONS   default 50 (tool-use rounds per message)
  *   CODEOSX_MAX_RETRIES      default 4
  *   CODEOSX_TIMEOUT          default 600 (seconds of server silence before giving up)
@@ -87,6 +89,22 @@ static int env_str(const char *name, const char *def, char *out, size_t size,
     return 0;
 }
 
+/* An effort level the API knows; "default" becomes "" (send none). */
+static int valid_effort(char *e)
+{
+    static const char *const LEVELS[] = { "low", "medium", "high", "xhigh", "max", NULL };
+    int i;
+
+    if (strcmp(e, "default") == 0) {
+        e[0] = '\0';
+        return 1;
+    }
+    for (i = 0; LEVELS[i] != NULL; i++) {
+        if (strcmp(e, LEVELS[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 int config_load(config_t *config)
 {
     const char *api_key;
@@ -117,7 +135,15 @@ int config_load(config_t *config)
                 sizeof(config->model), 1) != 0) {
         return -1;
     }
-    config->max_tokens = env_int("CODEOSX_MAX_TOKENS", DEFAULT_MAX_TOKENS, 1, 128000);
+    config->stream = env_int("CODEOSX_STREAM", 1, 0, 1);
+    config->max_tokens = env_int("CODEOSX_MAX_TOKENS", config->stream ? DEFAULT_MAX_TOKENS
+                                 : DEFAULT_MAX_TOKENS_JSON, 1, 128000);
+    if (env_str("CODEOSX_EFFORT", DEFAULT_EFFORT, config->effort,
+                sizeof(config->effort), 1) != 0 || !valid_effort(config->effort)) {
+        fprintf(stderr, "Error: CODEOSX_EFFORT must be low, medium, high, xhigh, max "
+                        "or default.\n");
+        return -1;
+    }
     config->max_iterations = env_int("CODEOSX_MAX_ITERATIONS",
                                      DEFAULT_MAX_ITERATIONS, 1, 10000);
     config->max_retries = env_int("CODEOSX_MAX_RETRIES", DEFAULT_MAX_RETRIES, 0, 20);
@@ -132,7 +158,6 @@ int config_load(config_t *config)
         if (f != NULL && strcmp(f, "0") == 0) config->fsync_mode = 0;
         else if (f != NULL && strcmp(f, "full") == 0) config->fsync_mode = 2;
     }
-    config->stream = env_int("CODEOSX_STREAM", 1, 0, 1);
     config->compact_at = env_int("CODEOSX_COMPACT_AT", DEFAULT_COMPACT_AT, 0, 100000000);
     if (config->compact_at > 0 && config->compact_at < 50000) {
         config->compact_at = 50000;             /* the API's minimum trigger */

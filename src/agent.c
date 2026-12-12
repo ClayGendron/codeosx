@@ -17,20 +17,27 @@
 #include <unistd.h>
 #include <sys/utsname.h>
 
-/* Models that accept server-side fallback (beta). */
+/* Models that accept server-side fallback after a refusal (beta). */
 static const char *FALLBACK_MODELS[] = {
-    "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1",
-    "claude-opus-5", "claude-sonnet-5-5", NULL
+    "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5-1",
+    "claude-mythos-5-1", "claude-opus-5", "claude-sonnet-5-5", NULL
 };
 #define FALLBACK_BETA "server-side-fallback-2026-07-01"
 
 /* Models that accept server-side compaction at a token threshold (beta). */
 static const char *COMPACT_MODELS[] = {
     "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1",
-    "claude-fable-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+    "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1", "claude-mythos-5",
+    "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
     "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", NULL
 };
 #define COMPACT_BETA "compact-2026-01-12"
+
+/* Models that reject output_config.effort (prefixes; every newer model takes it). */
+static const char *NO_EFFORT_MODELS[] = {
+    "claude-3", "claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-1",
+    "claude-opus-4-0", "claude-sonnet-4-0", "claude-opus-4-2", "claude-sonnet-4-2", NULL
+};
 
 /* ------------------------------------------------------------------ */
 /* System prompt                                                       */
@@ -222,6 +229,15 @@ static int model_in(const char *model, const char *const *list)
     return 0;
 }
 
+static int model_prefixed(const char *model, const char *const *list)
+{
+    int i;
+    for (i = 0; list[i] != NULL; i++) {
+        if (strncmp(model, list[i], strlen(list[i])) == 0) return 1;
+    }
+    return 0;
+}
+
 static void add_beta(agent_t *ag, const char *name)
 {
     if (ag->beta[0] != '\0') strcat(ag->beta, ",");
@@ -252,8 +268,19 @@ static int build_frame(agent_t *ag)
         cJSON_Delete(o);
         return -1;
     }
+    /* Streamed tool input arrives as it is written; each tool checks its own
+     * arguments and a cut-off input is never run (see agent_run). */
+    if (ag->config->stream) {
+        cJSON *t;
+        cJSON_ArrayForEach(t, tools) cJSON_AddTrueToObject(t, "eager_input_streaming");
+    }
     cJSON_AddStringToObject(o, "model", ag->config->model);
     cJSON_AddNumberToObject(o, "max_tokens", ag->config->max_tokens);
+    if (ag->config->effort[0] != '\0'
+        && !model_prefixed(ag->config->model, NO_EFFORT_MODELS)) {
+        cJSON *oc = cJSON_AddObjectToObject(o, "output_config");
+        if (oc != NULL) cJSON_AddStringToObject(oc, "effort", ag->config->effort);
+    }
     cJSON_AddStringToObject(o, "system", ag->system_prompt);
     cJSON_AddItemToObject(o, "tools", tools);
     p = cJSON_PrintUnformatted(o);
@@ -659,10 +686,18 @@ int agent_run(agent_t *ag, const char *user_text)
 
         if (strcmp(stop_reason, "refusal") == 0) {
             /* Never run tools from a refused turn, and keep it out of history. */
+            const char *cat = tool_arg_str(cJSON_GetObjectItem(resp, "stop_details"),
+                                           "category");
             if (!ag->streamed) print_text_blocks(cJSON_GetObjectItem(resp, "content"));
+            if (cat != NULL && cat[0] != '\0' && strlen(cat) < 40
+                && strspn(cat, "abcdefghijklmnopqrstuvwxyz_") == strlen(cat)) {
+                snprintf(ag->error, sizeof(ag->error), "The model declined to continue "
+                         "with this request (safety category: %s).", cat);
+            } else {
+                util_strncpy_safe(ag->error, "The model declined to continue with this "
+                                  "request.", sizeof(ag->error));
+            }
             cJSON_Delete(resp);
-            util_strncpy_safe(ag->error, "The model declined to continue with this request.",
-                              sizeof(ag->error));
             rc = AGENT_ERR;
             goto fail;
         }

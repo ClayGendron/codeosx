@@ -98,21 +98,29 @@ All configuration is through environment variables.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (saved key) | Used first, and never saved; see [API key](#api-key) |
 | `CODEOSX_MODEL` | `claude-opus-5-5` | |
-| `CODEOSX_MAX_TOKENS` | 16000 | Output tokens per response |
+| `CODEOSX_MAX_TOKENS` | 64000 | Output tokens per response (16000 with `CODEOSX_STREAM=0`) |
+| `CODEOSX_EFFORT` | `high` | How hard the model works: `low`, `medium`, `high`, `xhigh`, `max`, or `default` to let the API choose |
 | `CODEOSX_MAX_ITERATIONS` | 50 | Tool rounds per message before stopping |
 | `CODEOSX_MAX_RETRIES` | 4 | Retries for overload, rate limit and network errors |
 | `CODEOSX_TIMEOUT` | 600 | Seconds of server silence before giving up |
 | `CODEOSX_BASH_TIMEOUT` | 120 | Default seconds per command (the model can ask for up to 600) |
 | `CODEOSX_STREAM` | 1 | Show the reply as it is generated; `0` waits for the whole reply |
 | `CODEOSX_FSYNC` | 1 | `1`: fsync each written file; `0`: skip (faster); `full`: also flush the drive cache |
-| `CODEOSX_FALLBACKS` | 1 | Server-side model fallback when the model is overloaded; `0` disables |
+| `CODEOSX_FALLBACKS` | 1 | Server-side model fallback when the model declines a request; `0` disables |
 | `CODEOSX_COMPACT_AT` | 500000 | Input tokens at which the API summarises older turns (it counts, CodeOSX doesn't); `0` disables, minimum 50000 |
 | `CODEOSX_CA_FILE` | | Extra PEM trust anchors (falls back to `SSL_CERT_FILE`); needed behind a TLS-intercepting proxy |
 | `NO_COLOR` | | Any value turns off colour |
 
-**Server-side fallback is on by default.** For supported models, the API may answer with another
-model when the requested one is overloaded; CodeOSX prints `[answered by …]` when that happens.
-Set `CODEOSX_FALLBACKS=0` to always get the requested model, or an error.
+**Server-side fallback is on by default.** For supported models, when the model's safety
+classifiers decline a request, the API may answer with another model instead; CodeOSX prints
+`[answered by …]` when that happens. Set `CODEOSX_FALLBACKS=0` to always get the requested
+model, or an error that names the category it declined.
+
+**API version.** CodeOSX speaks `anthropic-version: 2026-10-21` and works with every current
+model (`claude-opus-5-5` by default; `claude-fable-5-2`, `claude-mythos-5-2`, `claude-sonnet-5-5`,
+`claude-haiku-5-5` and older ones through `CODEOSX_MODEL`). It sets `effort` explicitly
+(Opus 5.5 would otherwise default to `medium`), never sends sampling parameters, lets the model
+think adaptively, and streams tool input as it is written.
 
 ## Building
 

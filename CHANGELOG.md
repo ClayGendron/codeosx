@@ -21,7 +21,10 @@ Nothing has been released yet. This is the state of the tree.
 - `max_tokens`, `pause_turn` and `refusal` stop reasons handled; failed turns rolled back.
 - Retries with jittered backoff honoring `retry-after` / `x-should-retry`.
 - System prompt with OS, working directory and date; prompt caching; server-side model fallback
-  (`CODEOSX_FALLBACKS=0` disables).
+  after a refusal (`CODEOSX_FALLBACKS=0` disables); a refusal names its category.
+- API version 2026-10-21 and the current models (Opus 5.5, Fable 5.2, Mythos 5.2, Sonnet 5.5,
+  Haiku 5.5): `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
+  streaming, `eager_input_streaming` on every tool, no sampling parameters.
 - `-p` one-shot mode, `--yes`, `/clear`, `/auto`, `/usage`; Ctrl-C interrupts a turn.
 - API key: `ANTHROPIC_API_KEY` first (never saved), then a saved key, else asked once at
   startup (hidden input) and saved in the macOS Keychain (10.6+) or a 0600 key file

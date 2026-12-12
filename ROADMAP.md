@@ -6,7 +6,7 @@
 |---|---|
 | M0 Truth and hygiene | **Done.** Dead code, SQLite, `src.old/`, unused UI widgets and stale docs deleted (history kept, per decision 5). BearSSL trimmed to `src/` + `inc/`. README rewritten. CI added. |
 | M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, allowlist approval with full previews, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, CA bundle support, clock check. |
-| M2 Testable offline | **Mostly done.** `tests/e2e.py` (30 tests: chunk splits, truncation, 529 retry, max_tokens, pause_turn, refusal, idle timeout, keep-alive, pty approval) and `tests/test_stream.py` (41 SSE tests), all also run under ASan/UBSan. Fuzz targets still to do. |
+| M2 Testable offline | **Done.** `tests/e2e.py` (44 tests: chunk splits, truncation, 529 retry, max_tokens, pause_turn, refusal, idle timeout, keep-alive, pty approval, API key, compaction, request shape) and `tests/test_stream.py` (55 SSE tests), all also run under ASan/UBSan; 8 fuzz targets in `fuzz/` (libFuzzer in CI, portable driver with `make fuzz-check`). |
 | M3 Get small | **Done for now.** 5 tools, minimal BearSSL profile, probed size flags (`-Oz`, no unwind tables), lazy trust store, packed keyword tables: **162 KB** stripped on x86_64 Linux (from 305 KB); 150 KB with `LTO=1 TLS_SMALL=1`. The 130 KB target below would need dropping the logo or syntax tables, which decision 2 keeps. |
 | M4 Modern API client | **Done.** Retries, caching, server-side fallback, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
 | M5 / M6 | Not started. |

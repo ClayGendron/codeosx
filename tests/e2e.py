@@ -745,6 +745,60 @@ def pty_keychain_round_trip_on_macos():
     shutil.rmtree(wd2, ignore_errors=True)
 
 
+@test
+def latest_api_request_shape():
+    r = Run([msg([text("ok")])])
+    check(r.code == 0, "exit 0", r)
+    h, body = r.requests[0]
+    check(h.get("anthropic-version") == "2026-10-21", "latest API version", r)
+    check(body.get("output_config") == {"effort": "high"}, "effort set explicitly", r)
+    check(body["max_tokens"] == 64000, "64K output budget when streaming", r)
+    check(all(t.get("eager_input_streaming") is True for t in body["tools"]),
+          "tool input streams eagerly", r)
+    check(not any(k in body for k in ("temperature", "top_p", "top_k", "thinking")),
+          "no sampling params, thinking left to the model", r)
+    r.cleanup()
+
+
+@test
+def effort_and_output_budget_settings():
+    r = Run([msg([text("ok")])], env={"CODEOSX_EFFORT": "xhigh"})
+    check(r.requests[0][1].get("output_config") == {"effort": "xhigh"}, "xhigh", r)
+    r.cleanup()
+    r = Run([msg([text("ok")])], env={"CODEOSX_EFFORT": "default"})
+    check("output_config" not in r.requests[0][1], "default: left to the API", r)
+    r.cleanup()
+    r = Run([msg([text("ok")])], env={"CODEOSX_EFFORT": "extreme"})
+    check(r.code != 0 and not r.requests and "CODEOSX_EFFORT" in r.err, "bad level refused", r)
+    r.cleanup()
+    r = Run([msg([text("ok")])], env={"CODEOSX_MODEL": "claude-haiku-4-5"})
+    check("output_config" not in r.requests[0][1], "not sent to a model without effort", r)
+    r.cleanup()
+    r = Run([msg([text("ok")])], env={"CODEOSX_STREAM": "0"})
+    body = r.requests[0][1]
+    check(body["max_tokens"] == 16000 and "stream" not in body, "16K without streaming", r)
+    check(not any("eager_input_streaming" in t for t in body["tools"]), "no eager field", r)
+    r.cleanup()
+
+
+@test
+def fallbacks_and_compaction_for_mythos():
+    r = Run([msg([text("ok")], model="claude-mythos-5-2")],
+            env={"CODEOSX_MODEL": "claude-mythos-5-2"})
+    h, body = r.requests[0]
+    check(body.get("fallbacks") == "default" and "context_management" in body, "both on", r)
+    r.cleanup()
+
+
+@test
+def refusal_names_its_category():
+    m = msg([], "refusal")
+    m["json"]["stop_details"] = {"type": "refusal", "category": "cyber"}
+    r = Run([m])
+    check(r.code != 0 and "cyber" in r.err + r.out, "category shown", r)
+    r.cleanup()
+
+
 def main():
     global BINARY
     args = sys.argv[1:]

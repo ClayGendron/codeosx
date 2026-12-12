@@ -15,7 +15,9 @@
 #define MAX_PATH_LEN 1024
 
 #define DEFAULT_MODEL           "claude-opus-5-5"
-#define DEFAULT_MAX_TOKENS      16000
+#define DEFAULT_MAX_TOKENS      64000   /* streamed: long replies are fine */
+#define DEFAULT_MAX_TOKENS_JSON 16000   /* CODEOSX_STREAM=0: one blocking read */
+#define DEFAULT_EFFORT          "high"
 #define DEFAULT_MAX_ITERATIONS  50
 #define DEFAULT_MAX_RETRIES     4
 #define DEFAULT_TIMEOUT_S       600     /* idle: no bytes from the server for this long */
@@ -35,6 +37,7 @@ typedef struct {
     int use_https;
     char model[MAX_MODEL_LEN];
     int max_tokens;
+    char effort[8];         /* output_config.effort; "" lets the API choose */
     int max_iterations;
     int max_retries;
     int timeout_s;

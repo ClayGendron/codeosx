@@ -69,7 +69,8 @@ def message_events(msg, opt):
     dmin = opt.get("delta_min", 1)
     jmax = opt.get("json_delta", 10)
     head = {k: v for k, v in msg.items() if k not in ("content", "stop_reason",
-                                                       "stop_sequence", "usage")}
+                                                       "stop_sequence", "stop_details",
+                                                       "usage")}
     head["content"] = []
     head["stop_reason"] = None
     head["stop_sequence"] = None
@@ -121,9 +122,12 @@ def message_events(msg, opt):
             ev.append(("content_block_start", {"type": "content_block_start", "index": i,
                                                "content_block": b}))
         ev.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
+    delta = {"stop_reason": msg.get("stop_reason"),
+             "stop_sequence": msg.get("stop_sequence")}
+    if "stop_details" in msg:
+        delta["stop_details"] = msg["stop_details"]
     ev.append(("message_delta", {"type": "message_delta",
-                                 "delta": {"stop_reason": msg.get("stop_reason"),
-                                           "stop_sequence": msg.get("stop_sequence")},
+                                 "delta": delta,
                                  "usage": {"output_tokens": out_tokens}}))
     ev.append(("message_stop", {"type": "message_stop"}))
     every = opt.get("ping_every", 0)
