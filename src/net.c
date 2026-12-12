@@ -66,9 +66,29 @@ void net_set_tick(void (*tick)(void))
     g_tick = tick;
 }
 
+static const char *g_ca_file = NULL;
+static int g_certs_ready = 0;
+
+/*
+ * The trust store is built on the first TLS connection, so the prompt and
+ * plain-HTTP runs never wait for a CA bundle to be parsed. A bundle that
+ * cannot be opened still fails here, at startup.
+ */
 int net_init(const char *ca_file, char *err, size_t err_size)
 {
-    return certs_init(ca_file, err, err_size);
+    FILE *fp;
+
+    g_ca_file = ca_file;
+    g_certs_ready = 0;
+    if (ca_file != NULL && ca_file[0] != '\0') {
+        fp = fopen(ca_file, "rb");
+        if (fp == NULL) {
+            snprintf(err, err_size, "cannot open CA file %s", ca_file);
+            return -1;
+        }
+        fclose(fp);
+    }
+    return 0;
 }
 
 void net_cleanup(void)
@@ -76,6 +96,7 @@ void net_cleanup(void)
     memset(&g_sess, 0, sizeof(g_sess));
     g_sess_valid = 0;
     certs_cleanup();
+    g_certs_ready = 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -278,69 +299,192 @@ const char *net_error(net_conn_t *c)
 /* Minimal BearSSL client profile                                      */
 /* ------------------------------------------------------------------ */
 
-static const uint16_t SUITES[] = {
-    BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-    BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-    BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-    BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-    BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-    BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-};
+/*
+ * Each knob selects one BearSSL implementation instead of the
+ * runtime-dispatched defaults, so the linker pulls in only that code
+ * (sizes: spikes/mem/tlsknobs.sh). The defaults below cost no handshake
+ * time; CODEOSX_TLS_EC=1 (make TLS_SMALL=1) saves ~10 KB more for ~1.5 ms
+ * per handshake on a modern x86-64.
+ *   CODEOSX_TLS_EC     0 BearSSL default (P-256 m31 + X25519 m31 + generic i31)
+ *                      1 X25519 m31 + generic i31 for all NIST curves
+ *                      2 generic i31 only (no X25519)
+ *                      3 X25519 i31 + generic i31
+ *   CODEOSX_TLS_AES    0 BearSSL default (AES-NI/POWER8 when present)
+ *                      1 portable constant-time only (default here)
+ *                      2 no AES-GCM suites at all
+ *   CODEOSX_TLS_CHAPOL 0 BearSSL default (SSE2 / ctmulq dispatch)
+ *                      1 portable ChaCha20 + Poly1305 only (default here)
+ *                      2 no ChaCha20-Poly1305 suites
+ *   CODEOSX_TLS_RSA    0 BearSSL default (i62 on 64-bit), 1 i31 (larger)
+ *   CODEOSX_TLS_RSAPUB 1 also register RSA key exchange (unused by the
+ *                      ECDHE-only suite list, so 0 by default)
+ */
+#ifndef CODEOSX_TLS_EC
+#define CODEOSX_TLS_EC 0
+#endif
+#ifndef CODEOSX_TLS_AES
+#define CODEOSX_TLS_AES 1
+#endif
+#ifndef CODEOSX_TLS_CHAPOL
+#define CODEOSX_TLS_CHAPOL 1
+#endif
+#ifndef CODEOSX_TLS_RSA
+#define CODEOSX_TLS_RSA 0
+#endif
+#ifndef CODEOSX_TLS_RSAPUB
+#define CODEOSX_TLS_RSAPUB 0
+#endif
+
+#include <limits.h>
+#if ULONG_MAX > 0xFFFFFFFFUL
+#define NET_64BIT 1
+#else
+#define NET_64BIT 0
+#endif
 
 /*
- * Without AES hardware (PowerPC, Core 2) ChaCha20-Poly1305 is about 5x
- * cheaper than constant-time AES-GCM, so offer it first.
+ * ChaCha20-Poly1305 first: without AES instructions it is the fastest
+ * record cipher BearSSL has (portable code, measured on x86-64: ~400 MB/s
+ * vs ~60-110 MB/s for constant-time AES-GCM), and Apple Silicon and
+ * PowerPC have no BearSSL AES-instruction path at all.
  */
-static const uint16_t SUITES_CHACHA_FIRST[] = {
+static const uint16_t SUITES[] = {
+#if CODEOSX_TLS_CHAPOL != 2 && CODEOSX_TLS_AES != 0
     BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
     BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+#endif
+#if CODEOSX_TLS_AES != 2
     BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
     BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+#endif
+#if CODEOSX_TLS_CHAPOL != 2 && CODEOSX_TLS_AES == 0
+    BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+#endif
+#if CODEOSX_TLS_AES != 2
     BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
     BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+#endif
 };
+
+#if CODEOSX_TLS_EC == 1 || CODEOSX_TLS_EC == 3
+#if CODEOSX_TLS_EC == 1
+#define NET_X25519 br_ec_c25519_m31
+#else
+#define NET_X25519 br_ec_c25519_i31
+#endif
+#define NET_EC(curve) ((curve) == BR_EC_curve25519 ? &NET_X25519 : &br_ec_prime_i31)
+
+static const unsigned char *ec_generator(int curve, size_t *len)
+{
+    return NET_EC(curve)->generator(curve, len);
+}
+
+static const unsigned char *ec_order(int curve, size_t *len)
+{
+    return NET_EC(curve)->order(curve, len);
+}
+
+static size_t ec_xoff(int curve, size_t *len)
+{
+    return NET_EC(curve)->xoff(curve, len);
+}
+
+static uint32_t ec_mul(unsigned char *G, size_t Glen,
+                       const unsigned char *kb, size_t kblen, int curve)
+{
+    return NET_EC(curve)->mul(G, Glen, kb, kblen, curve);
+}
+
+static size_t ec_mulgen(unsigned char *R, const unsigned char *x, size_t xlen,
+                        int curve)
+{
+    return NET_EC(curve)->mulgen(R, x, xlen, curve);
+}
+
+static uint32_t ec_muladd(unsigned char *A, const unsigned char *B, size_t len,
+                          const unsigned char *x, size_t xlen,
+                          const unsigned char *y, size_t ylen, int curve)
+{
+    return NET_EC(curve)->muladd(A, B, len, x, xlen, y, ylen, curve);
+}
+
+/* X25519 for key exchange, generic code for P-256/384/521 (signatures). */
+static const br_ec_impl NET_EC_IMPL = {
+    (uint32_t)0x23800000,
+    ec_generator, ec_order, ec_xoff, ec_mul, ec_mulgen, ec_muladd
+};
+#define NET_EC_PTR (&NET_EC_IMPL)
+#elif CODEOSX_TLS_EC == 2
+#define NET_EC_PTR (&br_ec_prime_i31)
+#else
+#define NET_EC_PTR br_ec_get_default()
+#endif
+
+#if CODEOSX_TLS_RSA == 1
+#define NET_RSA_VRFY br_rsa_i31_pkcs1_vrfy
+#else
+#define NET_RSA_VRFY br_rsa_pkcs1_vrfy_get_default()
+#endif
 
 static void tls_profile_init(net_conn_t *c)
 {
     const br_x509_trust_anchor *tas;
     size_t ntas;
+    const br_ec_impl *ec;
 
     tas = certs_get_trust_anchors();
     ntas = certs_get_trust_anchor_count();
+    ec = NET_EC_PTR;
 
     br_ssl_client_zero(&c->sc);
     br_ssl_engine_set_versions(&c->sc.eng, BR_TLS12, BR_TLS12);
-    if (br_aes_x86ni_ctr_get_vtable() == NULL && br_aes_pwr8_ctr_get_vtable() == NULL) {
-        br_ssl_engine_set_suites(&c->sc.eng, SUITES_CHACHA_FIRST,
-            sizeof(SUITES_CHACHA_FIRST) / sizeof(SUITES_CHACHA_FIRST[0]));
-    } else {
-        br_ssl_engine_set_suites(&c->sc.eng, SUITES, sizeof(SUITES) / sizeof(SUITES[0]));
-    }
+    br_ssl_engine_set_suites(&c->sc.eng, SUITES, sizeof(SUITES) / sizeof(SUITES[0]));
 
     /* Certificate validation */
     br_x509_minimal_init(&c->xc, &br_sha256_vtable, tas, ntas);
     br_x509_minimal_set_hash(&c->xc, br_sha256_ID, &br_sha256_vtable);
     br_x509_minimal_set_hash(&c->xc, br_sha384_ID, &br_sha384_vtable);
     br_x509_minimal_set_hash(&c->xc, br_sha512_ID, &br_sha512_vtable);
-    br_x509_minimal_set_rsa(&c->xc, br_rsa_pkcs1_vrfy_get_default());
-    br_x509_minimal_set_ecdsa(&c->xc, br_ec_get_default(),
-                              br_ecdsa_vrfy_asn1_get_default());
+    br_x509_minimal_set_rsa(&c->xc, NET_RSA_VRFY);
+    br_x509_minimal_set_ecdsa(&c->xc, ec, br_ecdsa_i31_vrfy_asn1);
     br_ssl_engine_set_x509(&c->sc.eng, &c->xc.vtable);
 
     /* Handshake primitives */
+#if CODEOSX_TLS_RSAPUB
     br_ssl_client_set_default_rsapub(&c->sc);
-    br_ssl_engine_set_default_rsavrfy(&c->sc.eng);
-    br_ssl_engine_set_default_ecdsa(&c->sc.eng);
-    br_ssl_engine_set_ec(&c->sc.eng, br_ec_get_default());
+#endif
+    br_ssl_engine_set_rsavrfy(&c->sc.eng, NET_RSA_VRFY);
+    br_ssl_engine_set_ecdsa(&c->sc.eng, br_ecdsa_i31_vrfy_asn1);
+    br_ssl_engine_set_ec(&c->sc.eng, ec);
     br_ssl_engine_set_hash(&c->sc.eng, br_sha256_ID, &br_sha256_vtable);
     br_ssl_engine_set_hash(&c->sc.eng, br_sha384_ID, &br_sha384_vtable);
     br_ssl_engine_set_hash(&c->sc.eng, br_sha512_ID, &br_sha512_vtable);
     br_ssl_engine_set_prf_sha256(&c->sc.eng, &br_tls12_sha256_prf);
     br_ssl_engine_set_prf_sha384(&c->sc.eng, &br_tls12_sha384_prf);
 
-    /* Record layer: AES-GCM (constant-time portable AES) + ChaCha20-Poly1305 */
+    /* Record layer */
+#if CODEOSX_TLS_AES == 0
     br_ssl_engine_set_default_aes_gcm(&c->sc.eng);
+#elif CODEOSX_TLS_AES == 1
+    br_ssl_engine_set_gcm(&c->sc.eng, &br_sslrec_in_gcm_vtable,
+                          &br_sslrec_out_gcm_vtable);
+#if NET_64BIT
+    br_ssl_engine_set_aes_ctr(&c->sc.eng, &br_aes_ct64_ctr_vtable);
+    br_ssl_engine_set_ghash(&c->sc.eng, br_ghash_ctmul64);
+#else
+    br_ssl_engine_set_aes_ctr(&c->sc.eng, &br_aes_ct_ctr_vtable);
+    br_ssl_engine_set_ghash(&c->sc.eng, br_ghash_ctmul32);
+#endif
+#endif
+#if CODEOSX_TLS_CHAPOL == 0
     br_ssl_engine_set_default_chapol(&c->sc.eng);
+#elif CODEOSX_TLS_CHAPOL == 1
+    br_ssl_engine_set_chapol(&c->sc.eng, &br_sslrec_in_chapol_vtable,
+                             &br_sslrec_out_chapol_vtable);
+    br_ssl_engine_set_chacha20(&c->sc.eng, br_chacha20_ct_run);
+    br_ssl_engine_set_poly1305(&c->sc.eng, br_poly1305_ctmul_run);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -455,6 +599,14 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
     }
 
     if (c->use_tls) {
+        if (!g_certs_ready) {
+            if (certs_init(g_ca_file, err, err_size) != 0) {
+                *code = NET_CONFIG;
+                net_close(c);
+                return NULL;
+            }
+            g_certs_ready = 1;
+        }
         tls_profile_init(c);
 #ifdef NET_TLS_MONO
         br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 0);
@@ -469,6 +621,7 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
         if (!br_ssl_client_reset(&c->sc, opts->host, resume)) {
             describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
             snprintf(err, err_size, "%s", c->err);
+            *code = NET_ERR;
             net_close(c);
             return NULL;
         }
@@ -478,10 +631,19 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
         br_sslio_flush(&c->ioc);
         state = br_ssl_engine_current_state(&c->sc.eng);
         if (state == BR_SSL_CLOSED) {
+            int e = br_ssl_engine_last_error(&c->sc.eng);
+
             g_sess_valid = 0;
-            describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
+            describe_tls_error(c, e);
             snprintf(err, err_size, "%s", c->err);
             *code = c->io_code ? c->io_code : NET_ERR;
+            /*
+             * A certificate the trust store rejects will be rejected again:
+             * report it at once instead of retrying for seconds.
+             */
+            if (*code == NET_ERR && e > BR_ERR_X509_OK && e < BR_ERR_X509_OK + 32) {
+                *code = NET_CONFIG;
+            }
             net_close(c);
             return NULL;
         }
@@ -534,7 +696,7 @@ int net_write(net_conn_t *c, const void *data, size_t len)
 
     c->io_code = 0;
     if (c->use_tls) {
-        /* BearSSL copies into its record buffer and sends full records. */
+        /* Buffered: records go out when the buffer fills or on net_flush(). */
         if (br_sslio_write_all(&c->ioc, data, len) < 0) {
             describe_tls_error(c, br_ssl_engine_last_error(&c->sc.eng));
             return c->io_code ? c->io_code : NET_ERR;

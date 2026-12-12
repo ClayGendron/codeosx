@@ -218,7 +218,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
             } else {
                 snprintf(err, err_size, "%s", why);
             }
-            retry = 1;
+            retry = rc != NET_CONFIG;   /* bad CA file / untrusted cert: no */
         }
 
         /*

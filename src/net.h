@@ -21,6 +21,7 @@
 #define NET_ERR          -1     /* generic I/O or protocol error */
 #define NET_TIMEOUT      -2     /* idle timeout expired */
 #define NET_INTERRUPTED  -3     /* Ctrl-C */
+#define NET_CONFIG       -4     /* bad local setup (CA file): do not retry */
 
 typedef struct net_conn net_conn_t;
 

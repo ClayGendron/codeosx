@@ -6,9 +6,9 @@
 |---|---|
 | M0 Truth and hygiene | **Done.** Dead code, SQLite, `src.old/`, unused UI widgets and stale docs deleted (history kept, per decision 5). BearSSL trimmed to `src/` + `inc/`. README rewritten. CI added. |
 | M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, allowlist approval with full previews, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, CA bundle support, clock check. |
-| M2 Testable offline | **Mostly done.** `tests/e2e.py`: scripted mock API (chunk splits, truncation, 529 retry, max_tokens, pause_turn, refusal, idle timeout) plus pty tests for approval; 27 tests, also run under ASan/UBSan. Fuzz targets still to do. |
-| M3 Get small | **In progress.** 5 tools, minimal BearSSL profile, `-Os` + section GC: 210 KB stripped (from 305 KB). Performance/size spikes running (see "Performance phase"). |
-| M4 Modern API client | Retries, caching, fallback, `-p` done. SSE streaming being prototyped. No `--resume`: sessions are deliberately not persisted. |
+| M2 Testable offline | **Mostly done.** `tests/e2e.py` (30 tests: chunk splits, truncation, 529 retry, max_tokens, pause_turn, refusal, idle timeout, keep-alive, pty approval) and `tests/test_stream.py` (41 SSE tests), all also run under ASan/UBSan. Fuzz targets still to do. |
+| M3 Get small | **Done for now.** 5 tools, minimal BearSSL profile, probed size flags (`-Oz`, no unwind tables), lazy trust store, packed keyword tables: **162 KB** stripped on x86_64 Linux (from 305 KB); 150 KB with `LTO=1 TLS_SMALL=1`. The 130 KB target below would need dropping the logo or syntax tables, which decision 2 keeps. |
+| M4 Modern API client | **Done.** Retries, caching, server-side fallback, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
 | M5 / M6 | Not started. |
 
 ### Performance phase
@@ -17,6 +17,23 @@ After M1 the goal is every knob that lowers latency, memory and size. Each area 
 measurement spike first (bytes moved, allocations, syscalls, time to first byte, RSS, startup),
 then only the changes the numbers justify: request JSON path, network/TLS (keep-alive, session
 resumption, buffer sizes), binary/startup/memory, tool execution, and SSE streaming.
+
+Results (x86_64 Linux, measured by the spikes before and after each change):
+
+| Area | Before | After |
+|---|---|---|
+| Request JSON, 40-turn session | 111 ms CPU, 126 MB allocated, 3.6 MB peak heap | 9 ms, 15 MB, 1.7 MB |
+| Network, 6 turns, loopback | 550 ms | 8 ms |
+| Network, 6 turns, 50 ms RTT | 1240 ms | 466 ms |
+| First visible output (long reply) | 20.0 s (whole reply) | 0.10 s (streaming) |
+| `bash` spawn with 256 MB heap | 4.4 ms | 1.2 ms |
+| `read_file` 100 KB | 518 µs | 52 µs |
+| `edit_file` 10 MB | 19 ms | 9 ms |
+| Untrusted certificate | 12.8 s of retries | 7 ms, clear error |
+| Binary (stripped) | 210 KB | 162 KB (150 KB with `LTO=1 TLS_SMALL=1`) |
+
+Still unverified: session resumption, cipher order and ping cadence against the real API (the
+test proxy here terminates TLS), builds with GCC 2.95, and `vfork` on old XNU.
 
 ---
 

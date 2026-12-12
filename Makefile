@@ -5,6 +5,10 @@
 #                        no section garbage collection, no -Wextra
 #   make DEBUG=1         -O0 -g, not stripped
 #   make SANITIZE=1      DEBUG plus AddressSanitizer/UBSan (modern compilers)
+#   make LTO=1           link-time optimisation (-flto): about 4 KB smaller
+#   make TLS_SMALL=1     generic-code P-256 (~10 KB smaller, ~1.5 ms slower handshake)
+#   make HARDEN=1        keep stack protector / CET / unwind tables (larger)
+#   make NOPIE=1         Linux only: non-PIE executable (no load-time relocations)
 #   make release         macOS universal binary (arm64 + x86_64), needs Xcode
 #   make test            offline tests (no network, no API key)
 #   make size            size report
@@ -18,12 +22,37 @@ VERSION := $(shell sed -n 's/^\#define CODEOSX_VERSION "\(.*\)"/\1/p' src/config
 
 UNAME_S := $(shell uname -s)
 
+# $(call cc_flag,-fx) is -fx when $(CC) accepts it, else empty, so one
+# Makefile serves GCC 2.95 through current clang.
+comma   := ,
+cc_flag = $(shell if $(CC) $(1) -x c -c /dev/null -o /dev/null >/dev/null 2>&1; then echo "$(1)"; fi)
+ld_flag = $(shell if echo 'int main(void){return 0;}' | $(CC) -x c - $(1) -o /dev/null >/dev/null 2>&1; then echo "$(1)"; fi)
+
 ifdef DEBUG
 OPT     := -O0 -g
 STRIP   :=
 else
+# -Oz (clang, GCC 12+) is ~2 KB smaller than -Os; handshake cost unchanged.
+# (No $(or): Mac OS X 10.0 ships GNU make 3.79.)
+OPT     := $(call cc_flag,-Oz)
+ifeq ($(OPT),)
 OPT     := -Os
+endif
 STRIP   := 1
+ifndef HARDEN
+# Size: no unwind tables (C, no exceptions: ~20 KB of .eh_frame), no stack
+# protector or CET landing pads (~5 KB), no compiler ident string.
+OPT     += $(call cc_flag,-fno-asynchronous-unwind-tables) $(call cc_flag,-fno-unwind-tables)
+OPT     += $(call cc_flag,-fno-stack-protector) $(call cc_flag,-fcf-protection=none)
+CC_ONLY := $(call cc_flag,-fno-ident)
+endif
+ifdef LTO
+LTO_FLAG := $(call cc_flag,-flto=auto)
+ifeq ($(LTO_FLAG),)
+LTO_FLAG := -flto
+endif
+OPT     += $(LTO_FLAG)
+endif
 endif
 
 ifdef SANITIZE
@@ -43,10 +72,22 @@ ifeq ($(UNAME_S),Darwin)
 GC_LD   := -Wl,-dead_strip
 else
 GC_LD   := -Wl,--gc-sections
+ifndef DEBUG
+GC_LD   += $(call ld_flag,-Wl$(comma)-O1) $(call ld_flag,-Wl$(comma)--build-id=none)
+GC_LD   += $(call ld_flag,-Wl$(comma)-z$(comma)noseparate-code)
+ifdef NOPIE
+OPT     += $(call cc_flag,-fno-pie)
+GC_LD   += $(call ld_flag,-no-pie)
+endif
+endif
 endif
 endif
 
-CPPFLAGS_ALL := -Isrc -Isrc/bearssl/inc -DBUILD_EPOCH=$(EPOCH)L $(CPPFLAGS)
+ifdef TLS_SMALL
+TLS_DEFS := -DCODEOSX_TLS_EC=1
+endif
+
+CPPFLAGS_ALL := -Isrc -Isrc/bearssl/inc -DBUILD_EPOCH=$(EPOCH)L $(TLS_DEFS) $(CPPFLAGS)
 CFLAGS_ALL   := -std=gnu89 $(OPT) $(GC_C) $(CFLAGS)
 LDFLAGS_ALL  := $(GC_LD) $(SANLD) $(LDFLAGS)
 
@@ -79,11 +120,11 @@ endif
 
 build/obj/src/bearssl/%.o: src/bearssl/%.c
 	@mkdir -p $(dir $@)
-	@$(CC) -std=gnu89 $(OPT) $(GC_C) -w -Isrc/bearssl/inc -Isrc/bearssl/src $(CFLAGS) -c $< -o $@
+	@$(CC) -std=gnu89 $(OPT) $(CC_ONLY) $(GC_C) -w -Isrc/bearssl/inc -Isrc/bearssl/src $(CFLAGS) -c $< -o $@
 
 build/obj/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS_ALL) $(CFLAGS_ALL) $(WARN) -c $< -o $@
+	$(CC) $(CPPFLAGS_ALL) $(CFLAGS_ALL) $(CC_ONLY) $(WARN) -c $< -o $@
 
 $(BEARSSL_LIB): $(BEARSSL_OBJ)
 	@rm -f $@

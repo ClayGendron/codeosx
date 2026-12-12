@@ -31,10 +31,29 @@ Nothing has been released yet. This is the state of the tree.
 - Clear message when the system clock is wrong.
 
 ### Build and tests
-- One Makefile; BearSSL compiled directly; `-Os` with section GC. 210 KB stripped (was 305 KB).
+- One Makefile; BearSSL compiled directly; `-Oz`/`-Os` with section GC, no unwind tables or
+  stack protector (`HARDEN=1` keeps them). 162 KB stripped on x86_64 Linux (was 305 KB);
+  `LTO=1 TLS_SMALL=1` gives 150 KB. Compiler flags are probed, so one Makefile serves GCC 2.95
+  through current clang.
 - `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`.
 - Offline end-to-end tests against a scripted mock API, plus pty tests; CI on Linux (gcc, clang,
   sanitizers) and macOS (universal build).
+
+### Performance
+- Each message is serialised to JSON once and the request is sent as pieces: over a 40-turn
+  session, CPU 111 → 9 ms and bytes allocated 126 → 15 MB.
+- Keep-alive, TCP_NODELAY, one flush per request, TLS session resumption: 6 turns over
+  loopback 550 → 8 ms of network overhead; at 50 ms RTT 1240 → 466 ms.
+- SSE streaming: first visible output after ~0.1 s instead of when the whole reply is done.
+  `CODEOSX_STREAM=0` falls back to plain JSON.
+- `bash` via `vfork` with a SIGCHLD self-pipe (4.4 → 1.2 ms with a 256 MB heap); line-based
+  `read_file` (518 → 52 µs for 100 KB); faster edits. `CODEOSX_FSYNC` selects durability.
+- Trust store built on the first TLS connection with a streaming PEM reader (3.9× faster,
+  accepts CRLF bundles); plain-HTTP runs never parse it.
+- TLS record layer: portable ChaCha20-Poly1305 offered first, constant-time AES-GCM second,
+  no RSA key exchange.
+- An untrusted certificate or unreadable CA bundle fails at once instead of being retried.
+- Syntax-highlighting keyword tables packed into strings (about 400 fewer relocations).
 
 ### Removed
 - SQLite and session persistence (conversations live in memory only).

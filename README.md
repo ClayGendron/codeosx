@@ -9,7 +9,7 @@
 ```
 
 A minimal agentic coding CLI for Claude, written in C89 so it builds on every Mac from
-Mac OS X 10.0 (2001) to today. One self-contained binary, about 210 KB, with no runtime
+Mac OS X 10.0 (2001) to today. One self-contained binary, about 160 KB, with no runtime
 dependencies: TLS is built in (BearSSL) and so are the trust anchors.
 
 You type a request. Claude reads files, runs commands and edits code in the current directory,
@@ -108,6 +108,8 @@ make DEBUG=1      # -O0 -g
 make SANITIZE=1   # AddressSanitizer + UBSan
 make release      # macOS universal binary: arm64 (11.0+) and x86_64 (10.13+)
 make OLD=1        # old toolchains (GCC 2.95/3.x, Mac OS X 10.0-10.3)
+make LTO=1 TLS_SMALL=1   # smallest: link-time optimisation, generic-code P-256 (~150 KB)
+make HARDEN=1     # keep stack protector, CET and unwind tables (larger)
 make dist         # source tarball
 ```
 
