@@ -617,8 +617,11 @@ static cJSON_bool print_number(const cJSON * const item, printbuffer * const out
         /* Try 15 decimal places of precision to avoid nonsignificant nonzero digits */
         length = sprintf((char*)number_buffer, "%1.15g", d);
 
-        /* Check whether the original double can be recovered */
-        if ((sscanf((char*)number_buffer, "%lg", &test) != 1) || !compare_double((double)test, d))
+        /* Check whether the original double can be recovered. (CodeOSX: near
+         * DBL_MAX the rounded form overflows to inf, which compare_double
+         * accepts; it would read back as inf and print as null.) */
+        if ((sscanf((char*)number_buffer, "%lg", &test) != 1) || isinf(test)
+            || !compare_double((double)test, d))
         {
             /* If not, print with 17 decimal places of precision */
             length = sprintf((char*)number_buffer, "%1.17g", d);

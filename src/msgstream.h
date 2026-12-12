@@ -47,6 +47,7 @@ typedef struct {
 typedef struct {
     int state;
     int json_mode;          /* body turned out to be plain JSON */
+    int sniffed;            /* first non-blank body byte seen: mode decided */
     cJSON *msg;             /* the message being built */
     cJSON *content;         /* msg's content array (owned by msg) */
     int nblocks;

@@ -65,7 +65,12 @@ static int put(cJSON *obj, const char *key_in, cJSON *item)
     return cJSON_AddItemToObject(obj, key, item) ? 0 : -1;
 }
 
-/* Move every member of src into dst (replacing). src is left empty. */
+/*
+ * Move every member of src into dst (replacing). src is left empty.
+ * "content" is never moved: ms->content and the open accumulator point into
+ * the message's content array, so replacing it (a malformed message_delta)
+ * would leave them dangling.
+ */
 static int merge(cJSON *dst, cJSON *src)
 {
     cJSON *it;
@@ -73,7 +78,8 @@ static int merge(cJSON *dst, cJSON *src)
     if (!cJSON_IsObject(dst) || !cJSON_IsObject(src)) return 0;
     while (src->child != NULL) {
         it = cJSON_DetachItemViaPointer(src, src->child);
-        if (it->string == NULL || put(dst, it->string, it) != 0) {
+        if (it->string == NULL || strcmp(it->string, "content") == 0
+            || put(dst, it->string, it) != 0) {
             cJSON_Delete(it);
         }
     }
@@ -400,12 +406,23 @@ int ms_feed(void *p, const char *data, size_t len)
     size_t i;
 
     if (ms->state == MS_BAD || ms->state == MS_ERROR) return 1;
-    if (ms->state == MS_STARTING && !ms->json_mode && ms->sse.line.len == 0) {
-        /* Sniff: a JSON body starts with '{', an event stream never does. */
+    if (!ms->sniffed) {
+        /*
+         * Sniff: a JSON body starts with '{', an event stream never does.
+         * Leading blanks may arrive in reads of their own, so decide on the
+         * first non-blank byte of the body, whichever read it is in.
+         */
         for (i = 0; i < len && (data[i] == ' ' || data[i] == '\r' || data[i] == '\n'
                                 || data[i] == '\t'); i++) {
         }
-        if (i < len && data[i] == '{') ms->json_mode = 1;
+        if (i < len) {
+            ms->sniffed = 1;
+            ms->json_mode = data[i] == '{';
+            if (ms->json_mode) {
+                data += i;          /* the blanks before it do not count */
+                len -= i;
+            }
+        }
     }
     if (ms->json_mode) {
         if (ms->acc.len + len > ms->max_total) return bad(ms, "response too large");
