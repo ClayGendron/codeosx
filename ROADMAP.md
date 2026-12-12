@@ -26,14 +26,14 @@ Results (x86_64 Linux, measured by the spikes before and after each change):
 | Network, 6 turns, loopback | 550 ms | 8 ms |
 | Network, 6 turns, 50 ms RTT | 1240 ms | 466 ms |
 | First visible output (long reply) | 20.0 s (whole reply) | 0.10 s (streaming) |
-| `bash` spawn with 256 MB heap | 4.4 ms | 1.2 ms |
+| `bash` spawn (`fork`, 2 MB heap, macOS arm64) | — | 1.27 ms; `vfork` saved 35 µs, so it was dropped |
 | `read_file` 100 KB | 518 µs | 52 µs |
 | `edit_file` 10 MB | 19 ms | 9 ms |
 | Untrusted certificate | 12.8 s of retries | 7 ms, clear error |
 | Binary (stripped) | 210 KB | 162 KB (150 KB with `LTO=1 TLS_SMALL=1`) |
 
 Still unverified: session resumption, cipher order and ping cadence against the real API (the
-test proxy here terminates TLS), builds with GCC 2.95, and `vfork` on old XNU.
+test proxy here terminates TLS), and builds with GCC 2.95.
 
 ---
 

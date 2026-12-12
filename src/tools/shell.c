@@ -29,15 +29,6 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 
-/*
- * Recent macOS SDKs mark vfork() deprecated in favour of posix_spawn(),
- * which Mac OS X 10.0-10.4 lack. XNU still implements a real vfork(), and
- * it is what keeps spawning cheap when our heap is large, so keep it.
- */
-#if defined(__APPLE__) && defined(__clang__)
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#endif
-
 #define CAPTURE_HALF      (40L * 1024L)
 #define MAX_TIMEOUT_S     600L
 #define EXIT_DRAIN_MS     250L
@@ -130,9 +121,12 @@ static void capture_emit(capture_t *c, strbuf_t *sb) {
 /* ------------------------------------------------------------------ */
 
 /*
- * Everything the child needs is prepared in the parent, so the child only
- * makes async-signal-safe system calls. That is required for vfork() (the
- * child borrows the parent's memory until execve) and cheaper for fork().
+ * Everything the child needs is prepared in the parent, so between fork()
+ * and execve() the child only makes async-signal-safe system calls.
+ *
+ * Plain fork(), not vfork(): measured on macOS and Linux, vfork() saved too
+ * little to justify a child that shares our memory (see
+ * scripts/bench_spawn.c and Documentation/DECISIONS.md).
  */
 static const char *const g_env_add[] = {
     "PAGER=cat", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0", NULL
@@ -284,7 +278,7 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     int open_pipe;
     const char *shell;
     char *argv[4];
-    char **volatile envp;       /* kept in memory across vfork() */
+    char **envp;
     sigset_t all;
     sigset_t old_mask;
     struct sigaction old_chld;
@@ -342,16 +336,12 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     fflush(stderr);
     /*
      * Block signals across the fork so no handler of ours can run in the
-     * child (with vfork it would write to our memory); the child restores
-     * old_mask after resetting dispositions.
+     * child before it resets them; the child restores old_mask after
+     * resetting dispositions.
      */
     sigfillset(&all);
     sigprocmask(SIG_SETMASK, &all, &old_mask);
-#ifdef SHELL_USE_FORK
     pid = fork();
-#else
-    pid = vfork();
-#endif
     if (pid == 0) {
         run_child(fds[1], shell, argv, envp, &old_mask);
     }

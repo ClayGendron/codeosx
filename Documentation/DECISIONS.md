@@ -48,6 +48,16 @@ injection, truncated approval prompts) traced back to the absence of one of thes
 syscalls, latency, RSS, startup) per subsystem; only measured wins are applied.
 **Status**: Active
 
+## 2026-12-12: fork() for the bash tool, not vfork()
+
+**Decision**: Spawn the shell with plain `fork()`.
+**Rationale**: `scripts/bench_spawn.c` (spawn `/usr/bin/true` and wait, median of 200) on the
+CI runners: macOS arm64 `fork` 1271 µs vs `vfork` 1236 µs with a 2 MB heap, equal at 32 MB,
+and `vfork` slower at 256 MB; Linux `fork` +65-80 µs at any heap size. Our heap peaks near
+2 MB. `vfork` is deprecated in current macOS SDKs (it broke the `-Werror` build) and its child
+shares our memory, so a mistake there corrupts the parent. 35 µs does not pay for that.
+**Status**: Active
+
 ---
 
 _Entries below are historical. Decisions about SQLite, session persistence, the 11-tool set and
@@ -67,6 +77,16 @@ the UI widget framework are superseded by the entries above._
 **Testing**: Each phase has defined deliverables and success criteria
 **Status**: Active
 
+## 2026-12-12: fork() for the bash tool, not vfork()
+
+**Decision**: Spawn the shell with plain `fork()`.
+**Rationale**: `scripts/bench_spawn.c` (spawn `/usr/bin/true` and wait, median of 200) on the
+CI runners: macOS arm64 `fork` 1271 µs vs `vfork` 1236 µs with a 2 MB heap, equal at 32 MB,
+and `vfork` slower at 256 MB; Linux `fork` +65-80 µs at any heap size. Our heap peaks near
+2 MB. `vfork` is deprecated in current macOS SDKs (it broke the `-Werror` build) and its child
+shares our memory, so a mistake there corrupts the parent. 35 µs does not pay for that.
+**Status**: Active
+
 ---
 
 ## 2026-01-15: Documentation System
@@ -81,6 +101,16 @@ the UI widget framework are superseded by the entries above._
 - GitHub Issues/Projects
 **Trade-offs**: Multiple files require discipline to maintain, but provide better organization
 **Testing**: Files created and templates established
+**Status**: Active
+
+## 2026-12-12: fork() for the bash tool, not vfork()
+
+**Decision**: Spawn the shell with plain `fork()`.
+**Rationale**: `scripts/bench_spawn.c` (spawn `/usr/bin/true` and wait, median of 200) on the
+CI runners: macOS arm64 `fork` 1271 µs vs `vfork` 1236 µs with a 2 MB heap, equal at 32 MB,
+and `vfork` slower at 256 MB; Linux `fork` +65-80 µs at any heap size. Our heap peaks near
+2 MB. `vfork` is deprecated in current macOS SDKs (it broke the `-Werror` build) and its child
+shares our memory, so a mistake there corrupts the parent. 35 µs does not pay for that.
 **Status**: Active
 
 ---
@@ -159,6 +189,16 @@ the UI widget framework are superseded by the entries above._
 - Successfully compiled with -std=gnu89
 - In-memory database test passed (test_sqlite.c)
 - Library created: build/libsqlite3.a (1.4MB)
+**Status**: Active
+
+## 2026-12-12: fork() for the bash tool, not vfork()
+
+**Decision**: Spawn the shell with plain `fork()`.
+**Rationale**: `scripts/bench_spawn.c` (spawn `/usr/bin/true` and wait, median of 200) on the
+CI runners: macOS arm64 `fork` 1271 µs vs `vfork` 1236 µs with a 2 MB heap, equal at 32 MB,
+and `vfork` slower at 256 MB; Linux `fork` +65-80 µs at any heap size. Our heap peaks near
+2 MB. `vfork` is deprecated in current macOS SDKs (it broke the `-Werror` build) and its child
+shares our memory, so a mistake there corrupts the parent. 35 µs does not pay for that.
 **Status**: Active
 
 ---

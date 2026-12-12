@@ -16,8 +16,6 @@ jobs:
         run: make -j4 CC=${{ matrix.cc }} CFLAGS=-Werror
       - name: Size
         run: make size
-      - name: Spawn benchmark (fork vs vfork vs posix_spawn)
-        run: cc -O2 -w -o bench_spawn scripts/bench_spawn.c && ./bench_spawn
       - name: Offline tests
         run: make test
       - name: Offline tests under ASan/UBSan
@@ -34,8 +32,6 @@ jobs:
         run: make -j4 CFLAGS=-Werror
       - name: Offline tests
         run: make test
-      - name: Spawn benchmark (fork vs vfork vs posix_spawn)
-        run: cc -O2 -w -o bench_spawn scripts/bench_spawn.c && ./bench_spawn
       - name: Universal release binary
         run: |
           make release

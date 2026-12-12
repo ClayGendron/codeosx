@@ -46,7 +46,7 @@ Nothing has been released yet. This is the state of the tree.
   loopback 550 → 8 ms of network overhead; at 50 ms RTT 1240 → 466 ms.
 - SSE streaming: first visible output after ~0.1 s instead of when the whole reply is done.
   `CODEOSX_STREAM=0` falls back to plain JSON.
-- `bash` via `vfork` with a SIGCHLD self-pipe (4.4 → 1.2 ms with a 256 MB heap); line-based
+- `bash` wakes on a SIGCHLD self-pipe and captures output without extra copies; line-based
   `read_file` (518 → 52 µs for 100 KB); faster edits. `CODEOSX_FSYNC` selects durability.
 - Trust store built on the first TLS connection with a streaming PEM reader (3.9× faster,
   accepts CRLF bundles); plain-HTTP runs never parse it.
