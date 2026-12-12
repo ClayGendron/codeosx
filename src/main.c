@@ -13,7 +13,6 @@
 #include "util.h"
 #include "api.h"
 #include "cli.h"
-#include "syntax.h"
 #include "tools/registry.h"
 #include "tools/files.h"
 #include "tools/shell.h"
@@ -98,7 +97,6 @@ int main(int argc, char *argv[])
     if (api_init(&config) != 0) {
         return 1;
     }
-    syntax_init();
     shell_set_tick(cli_spinner_tick);
     files_set_sync_mode(config.fsync_mode);
     register_tools(&registry);
@@ -109,7 +107,6 @@ int main(int argc, char *argv[])
         rc = cli_run_interactive(&config, &registry);
     }
 
-    syntax_cleanup();
     api_cleanup();
     return rc;
 }

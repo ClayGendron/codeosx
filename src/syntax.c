@@ -145,16 +145,6 @@ static const char SQL_KEYWORDS[] =
 
 /* ======================== Helper Functions ======================== */
 
-int syntax_init(void)
-{
-    return 0;  /* Nothing to initialize for now */
-}
-
-void syntax_cleanup(void)
-{
-    /* Nothing to cleanup for now */
-}
-
 language_id_t syntax_detect_language(const char *fence_info)
 {
     char lang[32];

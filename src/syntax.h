@@ -30,32 +30,6 @@ typedef enum {
     LANG_YAML
 } language_id_t;
 
-/* Token types for highlighting */
-typedef enum {
-    TOKEN_NORMAL = 0,
-    TOKEN_KEYWORD,
-    TOKEN_TYPE,
-    TOKEN_STRING,
-    TOKEN_NUMBER,
-    TOKEN_COMMENT,
-    TOKEN_PREPROCESSOR,
-    TOKEN_CONSTANT,
-    TOKEN_BUILTIN,
-    TOKEN_TAG,
-    TOKEN_ATTRIBUTE
-} token_type_t;
-
-/*
- * Initialize syntax highlighting system
- * Returns 0 on success, non-zero on failure
- */
-int syntax_init(void);
-
-/*
- * Cleanup syntax highlighting system
- */
-void syntax_cleanup(void);
-
 /*
  * Detect language from markdown fence info string
  * Examples: "python", "cpp", "c", "```javascript", etc.

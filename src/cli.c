@@ -10,6 +10,7 @@
 #include "tool_display.h"
 #include "util.h"
 #include "syntax.h"
+#include "tools/files.h"
 #include "ui/ui_caps.h"
 #include "ui/ui_logo.h"
 
@@ -179,6 +180,7 @@ static int handle_command(agent_t *ag, const char *cmd)
         print_help();
     } else if (strcmp(cmd, "/clear") == 0) {
         agent_reset(ag);
+        files_reset_state();    /* files read before do not count as read now */
         printf("Conversation cleared.\n");
     } else if (strcmp(cmd, "/auto on") == 0 || strcmp(cmd, "/control auto") == 0) {
         approval_set_auto(&ag->approval, 1);

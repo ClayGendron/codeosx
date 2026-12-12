@@ -17,14 +17,12 @@
  *   ui_viewport_t vp;
  *   ui_viewport_init(&vp, 8);     // 8-line viewport
  *   ui_viewport_begin(&vp);       // Reserve space, position cursor
- *   ui_viewport_draw_line(&vp, 0, "Line 1");
- *   ui_viewport_draw_line(&vp, 1, "Line 2");
+ *   ui_viewport_print(&vp, "Line 1");
+ *   ui_viewport_print(&vp, "Line 2");
  *   ui_viewport_end(&vp);         // Position cursor after viewport
  */
 typedef struct {
     int height;           /* Total lines in viewport */
-    int width;            /* Terminal width (cached) */
-    int reserved;         /* Whether space has been reserved */
     int current_line;     /* Current line within viewport (0-based) */
 } ui_viewport_t;
 
@@ -42,22 +40,9 @@ void ui_viewport_init(ui_viewport_t *vp, int height);
 void ui_viewport_begin(ui_viewport_t *vp);
 
 /*
- * Draw content at specific line within viewport (0-based)
- *
- * Positions cursor at the specified line, prints content,
- * and clears to end of line.
- */
-void ui_viewport_draw_line(ui_viewport_t *vp, int line, const char *content);
-
-/*
  * Draw content at current line and advance to next line
  */
 void ui_viewport_print(ui_viewport_t *vp, const char *content);
-
-/*
- * Clear a line within viewport
- */
-void ui_viewport_clear_line(ui_viewport_t *vp, int line);
 
 /*
  * Move cursor back to top of viewport (for redraw/animation)
@@ -68,15 +53,5 @@ void ui_viewport_reset(ui_viewport_t *vp);
  * Position cursor after viewport (call when done)
  */
 void ui_viewport_end(ui_viewport_t *vp);
-
-/*
- * Get viewport height
- */
-int ui_viewport_get_height(ui_viewport_t *vp);
-
-/*
- * Get viewport width (terminal width)
- */
-int ui_viewport_get_width(ui_viewport_t *vp);
 
 #endif /* UI_VIEWPORT_H */

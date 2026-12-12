@@ -667,14 +667,6 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
 /* I/O                                                                 */
 /* ------------------------------------------------------------------ */
 
-int net_write_all(net_conn_t *c, const void *data, size_t len)
-{
-    int rc;
-
-    rc = net_write(c, data, len);
-    return rc != 0 ? rc : net_flush(c);
-}
-
 static int raw_write_all(net_conn_t *c, const unsigned char *p, size_t len)
 {
     int n;
@@ -767,11 +759,6 @@ int net_read(net_conn_t *c, void *buf, size_t len)
         return n;
     }
     return c->io_code ? c->io_code : NET_ERR;
-}
-
-int net_resumed(net_conn_t *c)
-{
-    return c != NULL && c->resumed;
 }
 
 int net_reusable(net_conn_t *c)

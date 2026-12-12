@@ -67,15 +67,11 @@ void strbuf_free(strbuf_t *sb);
 char *util_strncpy_safe(char *dest, const char *src, size_t size);
 char *util_strdup(const char *s);
 int util_is_absolute_path(const char *path);
-int util_mkdir_p(const char *path);
 
 /*
  * Write all bytes to fd, retrying on EINTR / short writes.
  * Returns 0 on success, -1 on error.
  */
 int util_write_all(int fd, const char *buf, size_t len);
-
-/* Write a NUL-terminated string to stdout (unbuffered fd 1). */
-void util_term_write(const char *s);
 
 #endif /* UTIL_H */

@@ -139,7 +139,7 @@ THINK = {"type": "thinking", "thinking": "hmm", "signature": "sig-abc"}
 # --------------------------------------------------------------------------
 
 class Run:
-    def __init__(self, script, prompt="hi", args=("--yes",), env=None,
+    def __init__(self, script, prompt="hi", args=("--yes",), env=None,  # prompt None: REPL
                  stdin=None, timeout=30, keepalive=False):
         self.mock = Mock(script, keepalive)
         self.dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
@@ -157,7 +157,8 @@ class Run:
             e.update(env)
         e = {k: v for k, v in e.items() if v is not None}     # None: unset
         t0 = time.time()
-        p = subprocess.run([BINARY, "-p", prompt] + list(args), cwd=self.dir,
+        argv = [BINARY] + (["-p", prompt] if prompt is not None else [])
+        p = subprocess.run(argv + list(args), cwd=self.dir,
                            env=e, input=stdin, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=timeout)
         self.elapsed = time.time() - t0
@@ -561,6 +562,27 @@ def keepalive_server_drop_is_transparent():
     r = Run([first, msg([text("done")])], keepalive=True)
     check(r.code == 0 and "done" in r.out, "recovered", r)
     check("Retrying" not in r.err, "no visible retry", r)
+    r.cleanup()
+
+
+@test
+def clear_forgets_files_read():
+    def session(lines):
+        return Run([msg([tool("bash", {"command": "echo orig > c.txt"})], "tool_use"),
+                    msg([tool("read_file", {"filePath": "c.txt"})], "tool_use"),
+                    msg([text("read it")]),
+                    msg([tool("edit_file", {"filePath": "c.txt", "oldString": "orig",
+                                            "newString": "new"})], "tool_use"),
+                    msg([text("ok")])], prompt=None, stdin=lines)
+    r = session(b"first\nsecond\n")
+    check(not r.results(4)[0].get("is_error"), "same conversation: edit allowed", r)
+    r.cleanup()
+    r = session(b"first\n/clear\nsecond\n")
+    check("Conversation cleared" in r.out, "cleared", r)
+    check(len(r.requests[3][1]["messages"]) == 1, "new conversation starts empty", r)
+    res = r.results(4)[0]
+    check(res.get("is_error") and "not been read" in res["content"],
+          "after /clear the file must be read again", r)
     r.cleanup()
 
 

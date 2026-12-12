@@ -14,7 +14,6 @@
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>
-#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 
@@ -253,20 +252,6 @@ int util_is_absolute_path(const char *path)
     return path != NULL && path[0] == '/';
 }
 
-int util_mkdir_p(const char *path)
-{
-    struct stat st;
-
-    if (stat(path, &st) == 0) {
-        if (S_ISDIR(st.st_mode)) {
-            return 0;
-        }
-        errno = ENOTDIR;
-        return -1;
-    }
-    return mkdir(path, 0755) == 0 ? 0 : -1;
-}
-
 int util_write_all(int fd, const char *buf, size_t len)
 {
     ssize_t n;
@@ -283,13 +268,4 @@ int util_write_all(int fd, const char *buf, size_t len)
         len -= (size_t)n;
     }
     return 0;
-}
-
-void util_term_write(const char *s)
-{
-    fflush(stdout);
-    if (util_write_all(STDOUT_FILENO, s, strlen(s)) != 0) {
-        /* Nothing sensible to do if the terminal is gone. */
-        return;
-    }
 }

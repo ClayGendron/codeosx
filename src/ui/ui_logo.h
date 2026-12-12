@@ -29,7 +29,6 @@ typedef struct {
     int frame;
     int total_frames;
     int animation_delay_ms;
-    int running;
     unsigned int seed;  /* RNG state for scramble effect */
 } ui_logo_t;
 
@@ -37,14 +36,6 @@ typedef struct {
  * Initialize logo component with default settings
  */
 void ui_logo_init(ui_logo_t *logo);
-
-/*
- * Configure animation timing
- *
- * duration_ms: Total animation duration in milliseconds
- * frame_delay_ms: Delay between frames in milliseconds
- */
-void ui_logo_set_duration(ui_logo_t *logo, int duration_ms, int frame_delay_ms);
 
 /*
  * Start the animation (reserves viewport space)

@@ -9,22 +9,6 @@
 
 #include "ui_viewport.h"
 #include <stdio.h>
-#include <unistd.h>
-#include <sys/ioctl.h>
-
-/*
- * Get terminal width
- */
-static int get_terminal_width(void)
-{
-    struct winsize ws;
-
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == -1) {
-        return 80; /* Default */
-    }
-
-    return ws.ws_col > 0 ? ws.ws_col : 80;
-}
 
 /*
  * Initialize viewport with given height
@@ -36,8 +20,6 @@ void ui_viewport_init(ui_viewport_t *vp, int height)
     }
 
     vp->height = height;
-    vp->width = get_terminal_width();
-    vp->reserved = 0;
     vp->current_line = 0;
 }
 
@@ -59,9 +41,6 @@ void ui_viewport_begin(ui_viewport_t *vp)
     if (vp == NULL) {
         return;
     }
-
-    /* Update width in case terminal was resized */
-    vp->width = get_terminal_width();
 
     /* Step 1: Print newlines to reserve clean space from current position */
     for (i = 0; i < vp->height; i++) {
@@ -89,38 +68,7 @@ void ui_viewport_begin(ui_viewport_t *vp)
     printf("\r");  /* Ensure at column 1 */
     fflush(stdout);
 
-    vp->reserved = 1;
     vp->current_line = 0;
-}
-
-/*
- * Draw content at specific line within viewport (0-based)
- */
-void ui_viewport_draw_line(ui_viewport_t *vp, int line, const char *content)
-{
-    int move_amount;
-
-    if (vp == NULL || line < 0 || line >= vp->height) {
-        return;
-    }
-
-    /* Calculate how many lines to move from current position */
-    move_amount = line - vp->current_line;
-
-    if (move_amount > 0) {
-        /* Move down */
-        printf("\033[%dB", move_amount);
-    } else if (move_amount < 0) {
-        /* Move up */
-        printf("\033[%dA", -move_amount);
-    }
-    /* If move_amount == 0, we're already at the right line */
-
-    /* Go to start of line and print content */
-    printf("\r%s\033[K", content ? content : "");
-    fflush(stdout);
-
-    vp->current_line = line;
 }
 
 /*
@@ -138,14 +86,6 @@ void ui_viewport_print(ui_viewport_t *vp, const char *content)
 
     /* Track actual cursor position (don't clamp - reset needs accurate position) */
     vp->current_line++;
-}
-
-/*
- * Clear a line within viewport
- */
-void ui_viewport_clear_line(ui_viewport_t *vp, int line)
-{
-    ui_viewport_draw_line(vp, line, "");
 }
 
 /*
@@ -192,27 +132,4 @@ void ui_viewport_end(ui_viewport_t *vp)
     fflush(stdout);
 
     vp->current_line = vp->height;
-    vp->reserved = 0;
-}
-
-/*
- * Get viewport height
- */
-int ui_viewport_get_height(ui_viewport_t *vp)
-{
-    if (vp == NULL) {
-        return 0;
-    }
-    return vp->height;
-}
-
-/*
- * Get viewport width (terminal width)
- */
-int ui_viewport_get_width(ui_viewport_t *vp)
-{
-    if (vp == NULL) {
-        return 80;
-    }
-    return vp->width;
 }

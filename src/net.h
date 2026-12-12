@@ -50,9 +50,6 @@ void net_cleanup(void);
 net_conn_t *net_connect(const net_opts_t *opts, int *code,
                         char *err, size_t err_size);
 
-/* Write all bytes and flush. Returns 0, or a NET_* code. */
-int net_write_all(net_conn_t *c, const void *data, size_t len);
-
 /*
  * Buffered write: small pieces are gathered (TLS: into the record buffer;
  * TCP: into a staging buffer) and large ones written through. Call
@@ -63,9 +60,6 @@ int net_flush(net_conn_t *c);
 
 /* 1 if an idle connection looks able to carry another request. */
 int net_reusable(net_conn_t *c);
-
-/* 1 if this connection's TLS handshake resumed a cached session. */
-int net_resumed(net_conn_t *c);
 
 /* Read up to len bytes. Returns > 0 bytes, 0 at clean EOF, or a NET_* code. */
 int net_read(net_conn_t *c, void *buf, size_t len);
