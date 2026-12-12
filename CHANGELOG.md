@@ -36,6 +36,12 @@ Nothing has been released yet. This is the state of the tree.
   `LTO=1 TLS_SMALL=1` gives 150 KB. Compiler flags are probed, so one Makefile serves GCC 2.95
   through current clang.
 - `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`.
+- Fuzz targets (`make fuzz`, `make fuzz-run`; libFuzzer in CI, a portable driver elsewhere) for
+  SSE, stream reassembly, HTTP parsing, cJSON, the Markdown renderer and sanitiser, UTF-8
+  cleaning and read/edit_file. Fixed what they found: a use-after-free on a `message_delta`
+  carrying `content`, JSON bodies misread as SSE, ±DBL_MAX re-serialised as `null`, DEL
+  reaching the terminal, and streamed Markdown differing from the whole render
+  (see `fuzz/README.md`).
 - Offline end-to-end tests against a scripted mock API, plus pty tests; CI on Linux (gcc, clang,
   sanitizers) and macOS (universal build).
 

@@ -11,6 +11,9 @@
 #   make NOPIE=1         Linux only: non-PIE executable (no load-time relocations)
 #   make release         macOS universal binary (arm64 + x86_64), needs Xcode
 #   make test            offline tests (no network, no API key)
+#   make fuzz            fuzz targets in build/fuzz/ (test code; see fuzz/README.md)
+#   make fuzz-run        run each fuzz target for FUZZ_SECONDS (default 60)
+#   make fuzz-check      run each fuzz target over its seed corpus once
 #   make size            size report
 #   make dist            source tarball of HEAD (build/codeosx-VERSION.tar.gz)
 #   make clean
@@ -104,7 +107,7 @@ BEARSSL_SRC := $(wildcard src/bearssl/src/*.c src/bearssl/src/*/*.c)
 BEARSSL_OBJ := $(BEARSSL_SRC:%.c=build/obj/%.o)
 BEARSSL_LIB := build/libbearssl.a
 
-.PHONY: all clean test size release dist
+.PHONY: all clean test size release dist fuzz fuzz-run fuzz-check FORCE
 
 all: $(TARGET)
 
@@ -158,3 +161,120 @@ dist:
 
 clean:
 	rm -rf build
+
+# ------------------------------------------------------------------
+# Fuzzing (test code only, never linked into build/codeosx)
+#
+#   make fuzz                          gcc/clang + ASan/UBSan + portable driver
+#   make fuzz CC=clang FUZZ_ENGINE=libfuzzer   libFuzzer (needs compiler-rt)
+#   make fuzz-run FUZZ_SECONDS=60      each target for that long; stops at the
+#                                      first crash (input in build/fuzz/artifacts/)
+#   make fuzz-check                    seed corpora only (regression run)
+# ------------------------------------------------------------------
+
+FUZZ_TARGETS := sse msgstream http json markdown markdown_plain utf8 files
+FUZZ_ENGINE  ?= driver
+FUZZ_SECONDS ?= 60
+FUZZ_FLAGS   ?=
+FUZZ_DIR     ?= build/fuzz
+
+# Probe the compiler only when a fuzz goal was asked for (plain builds skip it).
+ifneq ($(filter fuzz%,$(MAKECMDGOALS)),)
+FUZZ_SAN := $(call ld_flag,-fsanitize=address$(comma)undefined)
+ifneq ($(FUZZ_SAN),)
+FUZZ_SAN += $(call cc_flag,-fno-sanitize-recover=all)
+endif
+ifeq ($(FUZZ_ENGINE),libfuzzer)
+FUZZ_COV    := -fsanitize=fuzzer-no-link
+FUZZ_LDMAIN := -fsanitize=fuzzer
+else
+FUZZ_COV    := $(call cc_flag,-fsanitize-coverage=trace-pc)
+endif
+endif
+ifneq ($(FUZZ_ENGINE),libfuzzer)
+FUZZ_MAIN   := $(FUZZ_DIR)/obj/fuzz/driver.o
+endif
+
+FUZZ_CFLAGS  := -std=gnu89 -O1 -g -fno-omit-frame-pointer $(FUZZ_SAN) $(CFLAGS)
+FUZZ_CPP     := -Isrc -Isrc/bearssl/inc -Ifuzz -DBUILD_EPOCH=$(EPOCH)L $(TLS_DEFS) $(CPPFLAGS)
+FUZZ_LIB_SRC := $(filter-out src/main.c,$(SOURCES))
+FUZZ_LIB_OBJ := $(FUZZ_LIB_SRC:%.c=$(FUZZ_DIR)/obj/%.o)
+FUZZ_BINS    := $(FUZZ_TARGETS:%=$(FUZZ_DIR)/fuzz_%)
+FUZZ_BEARSSL_OBJ := $(BEARSSL_SRC:%.c=$(FUZZ_DIR)/obj/%.o)
+
+fuzz: $(FUZZ_BINS)
+
+# Rebuild everything when the engine, compiler or flags change (the stamp is
+# rewritten only then, so make sees it as newer only then).
+FUZZ_STAMP := $(FUZZ_DIR)/config
+FUZZ_CFG   := $(FUZZ_ENGINE) $(CC) $(CFLAGS) $(CPPFLAGS)
+$(FUZZ_STAMP): FORCE
+	@mkdir -p $(FUZZ_DIR)
+	@if [ "`cat $@ 2>/dev/null`" != "$(FUZZ_CFG)" ]; then echo "$(FUZZ_CFG)" > $@; fi
+FORCE:
+
+# Library code under test: instrumented for coverage.
+$(FUZZ_DIR)/obj/src/bearssl/%.o: src/bearssl/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) -std=gnu89 -O1 -w -Isrc/bearssl/inc -Isrc/bearssl/src $(CFLAGS) -c $< -o $@
+
+$(FUZZ_DIR)/obj/src/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(FUZZ_CPP) $(FUZZ_CFLAGS) $(FUZZ_COV) $(WARN) -c $< -o $@
+
+# Targets are instrumented too; the driver and helpers are not.
+$(FUZZ_DIR)/obj/fuzz/fuzz_%.o: fuzz/fuzz_%.c fuzz/fuzz.h
+	@mkdir -p $(dir $@)
+	$(CC) $(FUZZ_CPP) $(FUZZ_CFLAGS) $(FUZZ_COV) $(WARN) -c $< -o $@
+
+$(FUZZ_DIR)/obj/fuzz/fuzz_markdown_plain.o: fuzz/fuzz_markdown.c fuzz/fuzz.h
+	@mkdir -p $(dir $@)
+	$(CC) $(FUZZ_CPP) $(FUZZ_CFLAGS) $(FUZZ_COV) $(WARN) -DFUZZ_MD_PLAIN -c $< -o $@
+
+$(FUZZ_DIR)/obj/fuzz/driver.o $(FUZZ_DIR)/obj/fuzz/common.o: $(FUZZ_DIR)/obj/fuzz/%.o: fuzz/%.c fuzz/fuzz.h
+	@mkdir -p $(dir $@)
+	$(CC) $(FUZZ_CPP) $(FUZZ_CFLAGS) $(WARN) -c $< -o $@
+
+$(FUZZ_DIR)/libcodeosx.a: $(FUZZ_LIB_OBJ)
+	@rm -f $@
+	@ar rc $@ $(FUZZ_LIB_OBJ)
+	ranlib $@
+
+$(FUZZ_DIR)/libbearssl.a: $(FUZZ_BEARSSL_OBJ)
+	@rm -f $@
+	@ar rc $@ $(FUZZ_BEARSSL_OBJ)
+	ranlib $@
+
+.SECONDARY: $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o)
+
+# fuzz_http defines the net_* functions itself, so net.o is never pulled in.
+$(FUZZ_DIR)/fuzz_%: $(FUZZ_DIR)/obj/fuzz/fuzz_%.o $(FUZZ_DIR)/obj/fuzz/common.o $(FUZZ_MAIN) \
+                    $(FUZZ_DIR)/libcodeosx.a $(FUZZ_DIR)/libbearssl.a
+	$(CC) $(FUZZ_CFLAGS) $(FUZZ_LDMAIN) -o $@ $< $(FUZZ_DIR)/obj/fuzz/common.o $(FUZZ_MAIN) \
+	    $(FUZZ_DIR)/libcodeosx.a $(FUZZ_DIR)/libbearssl.a $(LDFLAGS)
+
+$(FUZZ_LIB_OBJ) $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o): \
+    $(wildcard src/*.h src/tools/*.h src/ui/*.h) Makefile
+$(FUZZ_LIB_OBJ) $(FUZZ_BEARSSL_OBJ) $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o) \
+    $(FUZZ_DIR)/obj/fuzz/driver.o $(FUZZ_DIR)/obj/fuzz/common.o: $(FUZZ_STAMP)
+
+# New inputs go to build/fuzz/corpus/<target> (libFuzzer writes the first
+# directory); fuzz/corpus/<target> holds the committed seeds and regressions.
+fuzz-run: fuzz
+	@mkdir -p $(FUZZ_DIR)/artifacts
+	@for t in $(FUZZ_TARGETS); do \
+	    c=$${t%_plain}; mkdir -p $(FUZZ_DIR)/corpus/$$t; \
+	    d=; if [ -f fuzz/dict/$$c.dict ]; then d=-dict=fuzz/dict/$$c.dict; fi; \
+	    echo "== fuzz_$$t ($(FUZZ_SECONDS) s)"; \
+	    $(FUZZ_DIR)/fuzz_$$t -max_total_time=$(FUZZ_SECONDS) -timeout=25 -max_len=8192 \
+	        -print_final_stats=1 $$d -artifact_prefix=$(FUZZ_DIR)/artifacts/fuzz_$$t- \
+	        $(FUZZ_FLAGS) $(FUZZ_DIR)/corpus/$$t fuzz/corpus/$$c || exit 1; \
+	done
+
+fuzz-check: fuzz
+	@mkdir -p $(FUZZ_DIR)/artifacts
+	@for t in $(FUZZ_TARGETS); do \
+	    c=$${t%_plain}; \
+	    $(FUZZ_DIR)/fuzz_$$t -runs=0 -artifact_prefix=$(FUZZ_DIR)/artifacts/fuzz_$$t- \
+	        fuzz/corpus/$$c || exit 1; \
+	done

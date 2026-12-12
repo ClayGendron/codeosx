@@ -1,0 +1,40 @@
+# Title with **bold** and `code`
+## Second *level*
+### Third
+
+Some **bold**, *italic*, `inline code` and ***both***. A very long line that keeps going and going so that word wrapping has something to do when the terminal is narrow, with words.
+
+- item one
+- item **two**
+  - nested item
+    * deeper
+1. first
+2. second
+10. tenth
+
+> a quote
+
+---
+***
+___
+
+```c
+#include <stdio.h>
+int main(void) { printf("hi\n"); return 0; } /* comment */
+```
+
+```python
+def f(x):
+    return "str" # comment
+```
+
+```
+plain fence
+```
+
+| Col A | Col **B** | `c` |
+|:------|:---------:|----:|
+| 1 | two | 3 |
+| a longer cell | x |
+||
+text after table
