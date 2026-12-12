@@ -29,6 +29,15 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 
+/*
+ * Recent macOS SDKs mark vfork() deprecated in favour of posix_spawn(),
+ * which Mac OS X 10.0-10.4 lack. XNU still implements a real vfork(), and
+ * it is what keeps spawning cheap when our heap is large, so keep it.
+ */
+#if defined(__APPLE__) && defined(__clang__)
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
 #define CAPTURE_HALF      (40L * 1024L)
 #define MAX_TIMEOUT_S     600L
 #define EXIT_DRAIN_MS     250L
