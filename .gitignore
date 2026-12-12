@@ -60,3 +60,6 @@ valgrind-*.log
 
 # Project instructions (local modifications)
 CLAUDE.md
+
+# Agent worktrees
+.claude/worktrees/
