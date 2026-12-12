@@ -657,6 +657,81 @@ def pty_approval_no_does_not_run_and_escapes_control_chars():
     shutil.rmtree(d, ignore_errors=True)
 
 
+def run_pty_keys(script, keys, env_extra):
+    """Run under a pty; keys is a list of (marker, bytes): send the bytes
+    once the marker has appeared in the output (in order)."""
+    import pty
+    import select
+    mock = Mock(script)
+    d = tempfile.mkdtemp(prefix="codeosx-pty-")
+    env = dict(os.environ, ANTHROPIC_API_KEY="sk-test-0123456789",
+               CODEOSX_USE_HTTPS="0", CODEOSX_API_HOST="127.0.0.1",
+               CODEOSX_API_PORT=str(mock.port), LC_ALL=None, LC_CTYPE=None, LANG=None)
+    env.update(env_extra)
+    env = {k: v for k, v in env.items() if v is not None}
+    master, slave = pty.openpty()
+    p = subprocess.Popen([BINARY, "-p", "hi"], cwd=d, env=env,
+                         stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    os.close(slave)
+    out = b""
+    keys = list(keys)
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if r:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            out += data
+            if keys and keys[0][0] in out:
+                os.write(master, keys.pop(0)[1])
+        elif p.poll() is not None:
+            break
+    p.wait(timeout=10)
+    os.close(master)
+    mock.close()
+    shutil.rmtree(d, ignore_errors=True)
+    return out.decode("utf-8", "replace"), mock.requests
+
+
+ASK = {"questions": [{"question": "Which \x1b[2Kone?", "header": "Pick",
+                      "multiSelect": False,
+                      "options": [{"label": "Alpha", "description": "first"},
+                                  {"label": "Beta", "description": "second"}]}]}
+
+
+def ask_user_session(env):
+    script = [msg([tool("ask_user", ASK)], "tool_use"), msg([text("ok")])]
+    keys = [(b"Esc: Cancel", b"\r"), (b"Review Your Answers", b"\r")]
+    out, reqs = run_pty_keys(script, keys, env)
+    check(len(reqs) == 2, "answered:\n" + out)
+    res = [b for b in reqs[1][1]["messages"][-1]["content"] if b["type"] == "tool_result"]
+    check("-> Alpha" in res[0]["content"], "first option chosen:\n" + repr(res))
+    check("\x1b[2K" not in out.replace("\r\x1b[2K", "") and "^[[2K" in out,
+          "model text printed safely:\n" + repr(out))
+    return out
+
+
+@test
+def pty_ask_user_ascii_without_color():
+    for env in ({"TERM": "xterm", "NO_COLOR": "1", "LANG": "C"},
+                {"TERM": "dumb", "NO_COLOR": None, "LANG": "en_US.UTF-8"}):
+        out = ask_user_session(env)
+        check("\x1b[1m" not in out and "\x1b[0m" not in out, "no colour:\n" + repr(out))
+        check(all(ord(c) < 128 for c in out), "ASCII only:\n" + repr(out))
+        check("> " in out and "Up/Down: Navigate" in out, "ASCII glyphs:\n" + repr(out))
+
+
+@test
+def pty_ask_user_unicode_with_color():
+    out = ask_user_session({"TERM": "xterm", "NO_COLOR": None, "LC_CTYPE": "en_US.UTF-8"})
+    check("\x1b[1m" in out, "colour on:\n" + repr(out))
+    check("\u276f" in out and "\u2191\u2193" in out, "Unicode glyphs:\n" + repr(out))
+
+
 # --------------------------------------------------------------------------
 # API key: environment, saved key, asking once
 # --------------------------------------------------------------------------

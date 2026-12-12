@@ -34,6 +34,9 @@ int term_color(void);
 /* Returns code when colours are on, "" otherwise. */
 const char *term_c(const char *code);
 
+/* 1 if the terminal can show non-ASCII glyphs: not dumb, UTF-8 locale. */
+int term_utf8(void);
+
 /* Columns of stdout's terminal ($COLUMNS, else 80, if unknown). */
 int term_width(void);
 

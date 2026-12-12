@@ -34,6 +34,26 @@ const char *term_c(const char *code)
     return term_color() ? code : "";
 }
 
+/* The locale's charset, POSIX order: LC_ALL, then LC_CTYPE, then LANG. */
+int term_utf8(void)
+{
+    static const char *const vars[] = { "LC_ALL", "LC_CTYPE", "LANG" };
+    const char *v = NULL;
+    int i;
+
+    if (term_is_dumb()) return 0;
+    for (i = 0; i < 3 && (v == NULL || *v == '\0'); i++) v = getenv(vars[i]);
+    if (v == NULL) return 0;
+    for (; *v; v++) {           /* "UTF-8", "utf8", "UTF8", ... */
+        if ((v[0] == 'U' || v[0] == 'u') && (v[1] == 'T' || v[1] == 't')
+            && (v[2] == 'F' || v[2] == 'f')
+            && (v[3] == '8' || (v[3] == '-' && v[4] == '8'))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int term_width(void)
 {
     struct winsize w;

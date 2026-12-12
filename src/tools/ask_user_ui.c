@@ -211,6 +211,30 @@ static void clear_ui_lines(int num_lines) {
 }
 
 /*
+ * Glyphs: Unicode where the terminal can show it (UTF-8 locale, not
+ * TERM=dumb), plain ASCII otherwise.
+ */
+typedef struct {
+    const char *cursor;     /* before the highlighted option */
+    const char *check;      /* in a ticked [ ] box */
+    const char *marker;     /* after the highlighted option */
+    const char *answer;     /* before an answer on the review screen */
+    const char *updown;
+    const char *left;
+    const char *sep;
+} glyphs_t;
+
+static const glyphs_t GLYPHS_UTF8 = {
+    "\xe2\x9d\xaf", "\xe2\x9c\x94", "\xe2\x86\x90", "\xe2\x86\x92",   /* ❯ ✔ ← → */
+    "\xe2\x86\x91\xe2\x86\x93", "\xe2\x86\x90", "\xc2\xb7"             /* ↑↓ ← · */
+};
+static const glyphs_t GLYPHS_ASCII = { ">", "x", "<", "->", "Up/Down", "Left", "-" };
+
+static const glyphs_t *glyphs(void) {
+    return term_utf8() ? &GLYPHS_UTF8 : &GLYPHS_ASCII;
+}
+
+/*
  * Render question inline (simplified, no full-screen takeover)
  */
 static void render_question_inline(ui_state_t *state) {
@@ -219,6 +243,7 @@ static void render_question_inline(ui_state_t *state) {
     option_t *opt;
     int width;
     int max_desc_len;
+    const glyphs_t *g = glyphs();
 
     q = &state->questions[state->current_question];
     width = term_width();
@@ -227,71 +252,65 @@ static void render_question_inline(ui_state_t *state) {
     max_desc_len = (width > 70) ? (width - 10) : 60;
 
     /* Question header with progress */
-    printf("\r\033[1m[Question %d/%d", state->current_question + 1, state->num_questions);
+    printf("\r%s[Question %d/%d", term_c(C_BOLD), state->current_question + 1,
+           state->num_questions);
     if (q->header) {
-        printf(" - %s", q->header);
+        printf(" - ");
+        term_safe(q->header, 0);
     }
-    printf("]\033[0m\n");
+    printf("]%s\n", term_c(C_RESET));
 
     /* Question text */
-    printf("\n%s\n\n", q->question);
+    printf("\n");
+    term_safe(q->question, 0);
+    printf("\n\n");
 
     /* Options */
     for (i = 0; i < q->num_options; i++) {
         opt = &q->options[i];
 
-        /* Cursor */
+        /* Cursor (the highlighted line is bold up to the marker) */
         if (i == q->current_selection) {
-            printf("\r\033[1m❯ ");  /* Bold arrow */
+            printf("\r%s%s ", term_c(C_BOLD), g->cursor);
         } else {
             printf("\r  ");
         }
 
         /* Checkbox or number */
         if (q->multiSelect) {
-            printf("[%s] ", opt->selected ? "✔" : " ");
+            printf("[%s] ", opt->selected ? g->check : " ");
         } else {
             printf("%d. ", i + 1);
         }
 
         /* Label */
-        printf("%s", opt->label);
+        term_safe(opt->label, 0);
 
         /* Selection marker */
         if (i == q->current_selection) {
-            printf(" \033[2m←\033[0m");  /* Dim arrow */
+            printf(" %s%s%s", term_c(C_DIM), g->marker, term_c(C_RESET));
         }
 
         printf("\n");
 
-        /* Description (if present and not too long) */
+        /* Description, truncated to fit */
         if (opt->description) {
-            int desc_len = strlen(opt->description);
-            if (desc_len < max_desc_len) {
-                printf("\r     \033[2m%s\033[0m\n", opt->description);
-            } else {
-                /* Truncate if too long */
-                printf("\r     \033[2m");
-                {
-                    int j;
-                    int print_len = max_desc_len - 3;  /* Reserve space for "..." */
-                    for (j = 0; j < print_len && j < desc_len; j++) {
-                        putchar(opt->description[j]);
-                    }
-                }
-                printf("...\033[0m\n");
-            }
+            int desc_len = (int)strlen(opt->description);
+            printf("\r     %s", term_c(C_DIM));
+            term_safe(opt->description,
+                      desc_len < max_desc_len ? 0 : (size_t)(max_desc_len - 3));
+            printf("%s\n", term_c(C_RESET));
         }
     }
 
     /* Instructions */
-    printf("\n\r\033[2m");
+    printf("\n\r%s%s: Navigate %s ", term_c(C_DIM), g->updown, g->sep);
     if (q->multiSelect) {
-        printf("↑↓: Navigate · Enter: Toggle · Tab: Next question · Esc: Cancel");
+        printf("Enter: Toggle %s Tab: Next question", g->sep);
     } else {
-        printf("↑↓: Navigate · Enter/Tab: Next question · Esc: Cancel");
+        printf("Enter/Tab: Next question");
     }
-    printf("\033[0m\n");
+    printf(" %s Esc: Cancel%s\n", g->sep, term_c(C_RESET));
     fflush(stdout);
 }
 
@@ -304,19 +323,22 @@ static void render_confirmation(ui_state_t *state) {
     question_t *q;
     char answer_buffer[4096];
     int first;
+    const glyphs_t *g = glyphs();
 
     /* Header */
-    printf("\r\033[1m[Review Your Answers]\033[0m\n\n");
+    printf("\r%s[Review Your Answers]%s\n\n", term_c(C_BOLD), term_c(C_RESET));
 
     /* Show each question and its answer */
     for (i = 0; i < state->num_questions; i++) {
         q = &state->questions[i];
 
         /* Question */
-        printf("\r\033[1m%d. %s\033[0m\n", i + 1, q->question);
+        printf("\r%s%d. ", term_c(C_BOLD), i + 1);
+        term_safe(q->question, 0);
+        printf("%s\n", term_c(C_RESET));
 
         /* Answer */
-        printf("\r   \033[32m→\033[0m ");  /* Green arrow */
+        printf("\r   %s%s%s ", term_c(C_GREEN), g->answer, term_c(C_RESET));
 
         if (q->multiSelect) {
             /* Build comma-separated list of selected options */
@@ -329,25 +351,26 @@ static void render_confirmation(ui_state_t *state) {
                 }
             }
             if (answer_buffer[0] == '\0') {
-                printf("\033[2m(none selected)\033[0m");
+                printf("%s(none selected)%s", term_c(C_DIM), term_c(C_RESET));
             } else {
-                printf("%s", answer_buffer);
+                term_safe(answer_buffer, 0);
             }
         } else {
             /* Single select or custom answer */
             if (q->answer) {
-                printf("%s", q->answer);
+                term_safe(q->answer, 0);
             } else if (q->custom_answer) {
-                printf("%s", q->custom_answer);
+                term_safe(q->custom_answer, 0);
             } else {
-                printf("\033[2m(no answer)\033[0m");
+                printf("%s(no answer)%s", term_c(C_DIM), term_c(C_RESET));
             }
         }
         printf("\n\n");
     }
 
     /* Instructions */
-    printf("\r\033[2mEnter: Submit · ←: Go back and edit · Esc: Cancel\033[0m\n");
+    printf("\r%sEnter: Submit %s %s: Go back and edit %s Esc: Cancel%s\n", term_c(C_DIM),
+           g->sep, g->left, g->sep, term_c(C_RESET));
     fflush(stdout);
 }
 
