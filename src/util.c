@@ -68,6 +68,20 @@ double util_now_ms(void)
     return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
 }
 
+static void (*g_tick)(void) = NULL;
+
+void util_set_tick(void (*tick)(void))
+{
+    g_tick = tick;
+}
+
+void util_tick(void)
+{
+    if (g_tick != NULL) {
+        g_tick();
+    }
+}
+
 int util_sleep_ms(long ms)
 {
     double end;

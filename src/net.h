@@ -4,7 +4,7 @@
  * Every blocking wait goes through one select() loop that:
  *   - enforces an idle timeout (no bytes in either direction for N ms),
  *   - returns promptly when Ctrl-C sets the interrupt flag,
- *   - calls an optional tick callback about every 100 ms (spinner).
+ *   - calls util_tick() about every 100 ms (spinner).
  *
  * TLS uses BearSSL with a deliberately small client profile: TLS 1.2 only,
  * ECDHE key exchange, AES-GCM or ChaCha20-Poly1305, RSA or ECDSA certificates.
@@ -32,9 +32,6 @@ typedef struct {
     long connect_timeout_ms;    /* <= 0 means 30 s */
     long idle_timeout_ms;       /* <= 0 means 300 s */
 } net_opts_t;
-
-/* Called roughly every 100 ms while waiting (may be NULL). */
-void net_set_tick(void (*tick)(void));
 
 /*
  * Prepare TLS: load trust anchors (embedded + optional PEM bundle).

@@ -26,7 +26,6 @@ int api_init(const config_t *config)
     char err[256];
 
     g_cfg = config;
-    net_set_tick(spinner_tick);
     /* Trust anchors (and a possibly large CA bundle) only matter for TLS. */
     if (config->use_https && net_init(config->ca_file, err, sizeof(err)) != 0) {
         fprintf(stderr, "Error: %s\n", err);

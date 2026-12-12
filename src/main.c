@@ -14,7 +14,6 @@
 #include "api.h"
 #include "repl.h"
 #include "spinner.h"
-#include "tools/shell.h"
 
 static void print_usage(const char *prog)
 {
@@ -74,10 +73,10 @@ int main(int argc, char *argv[])
     config.debug = debug;
 
     util_install_signals();
+    util_set_tick(spinner_tick);    /* every wait loop keeps the spinner moving */
     if (api_init(&config) != 0) {
         return 1;
     }
-    shell_set_tick(spinner_tick);
 
     if (prompt != NULL) {
         rc = repl_run_once(&config, prompt);

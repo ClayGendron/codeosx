@@ -33,6 +33,13 @@ void util_clear_interrupt(void);
 double util_now_ms(void);
 
 /*
+ * The tick: called about every 100 ms by every loop that waits (network,
+ * child processes), to keep the spinner moving. Set once, in main.
+ */
+void util_set_tick(void (*tick)(void));
+void util_tick(void);
+
+/*
  * Sleep for up to ms milliseconds, waking early on interrupt.
  * Returns 0 if the full time elapsed, -1 if interrupted.
  */

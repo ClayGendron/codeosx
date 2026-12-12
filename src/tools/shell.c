@@ -48,12 +48,6 @@ static const char BASH_SCHEMA[] =
     "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"}"
     "},\"required\":[\"command\"]}";
 
-static void (*g_tick)(void) = NULL;
-
-void shell_set_tick(void (*tick)(void)) {
-    g_tick = tick;
-}
-
 /* ------------------------------------------------------------------ */
 /* Head + tail capture                                                 */
 /* ------------------------------------------------------------------ */
@@ -404,7 +398,7 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
         tv.tv_sec = 0;
         tv.tv_usec = reaped ? 50000 : 100000;
         r = select(maxfd + 1, &rd, NULL, NULL, &tv);
-        if (g_tick) g_tick();
+        util_tick();
         if (r < 0) {
             check_wait = 1;
             if (errno == EINTR) continue;
