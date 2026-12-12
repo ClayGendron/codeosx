@@ -81,20 +81,20 @@ static void print_lines(const char *text, const char *prefix, const char *color,
 
 static void show_preview(const tool_t *tool, const cJSON *input)
 {
-    const char *path = tool_arg_str(input, "filePath");
+    const char *path = json_str(input, "filePath");
 
     printf("\n");
     if (strcmp(tool->name, "bash") == 0) {
-        const char *cmd = tool_arg_str(input, "command");
+        const char *cmd = json_str(input, "command");
         printf("  %sRun command:%s\n", term_c(C_BOLD), term_c(C_RESET));
         /* The whole command, always: approval must show what will run. */
         print_lines(cmd ? cmd : "", "$ ", C_YELLOW, 1 << 30);
         if (cJSON_GetObjectItem(input, "timeout") != NULL) {
             printf("  %s(timeout %ld s)%s\n", term_c(C_DIM),
-                   tool_arg_long(input, "timeout", 0), term_c(C_RESET));
+                   json_long(input, "timeout", 0), term_c(C_RESET));
         }
     } else if (strcmp(tool->name, "write_file") == 0) {
-        const char *content = tool_arg_str(input, "content");
+        const char *content = json_str(input, "content");
         if (content == NULL) content = "";
         printf("  %s%s file:%s ", term_c(C_BOLD),
                (path && access(path, F_OK) == 0) ? "Overwrite" : "Create",
@@ -104,11 +104,11 @@ static void show_preview(const tool_t *tool, const cJSON *input)
                (unsigned long)strlen(content), count_lines(content), term_c(C_RESET));
         print_lines(content, "+ ", C_GREEN, PREVIEW_LINES);
     } else if (strcmp(tool->name, "edit_file") == 0) {
-        const char *o = tool_arg_str(input, "oldString");
-        const char *n = tool_arg_str(input, "newString");
+        const char *o = json_str(input, "oldString");
+        const char *n = json_str(input, "newString");
         printf("  %sEdit file:%s ", term_c(C_BOLD), term_c(C_RESET));
         term_safe(path ? path : "(none)", 0);
-        if (tool_arg_bool(input, "replaceAll", 0)) {
+        if (json_bool(input, "replaceAll", 0)) {
             printf(" %s(all occurrences)%s", term_c(C_DIM), term_c(C_RESET));
         }
         printf("\n");

@@ -6,6 +6,7 @@
 
 #include "tool_display.h"
 #include "term.h"
+#include "util.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -15,13 +16,13 @@ const char *display_tool_arg(const char *tool_name, const cJSON *input)
     const char *v;
 
     (void)tool_name;
-    v = tool_arg_str(input, "filePath");
-    if (v == NULL) v = tool_arg_str(input, "command");
+    v = json_str(input, "filePath");
+    if (v == NULL) v = json_str(input, "command");
     if (v == NULL) {
         const cJSON *q = cJSON_GetObjectItem(input, "questions");
         if (cJSON_IsArray(q) && cJSON_GetArraySize(q) > 0) {
             const cJSON *first = cJSON_GetArrayItem(q, 0);
-            v = tool_arg_str(first, "question");
+            v = json_str(first, "question");
         }
     }
     return v ? v : "";

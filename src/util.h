@@ -61,6 +61,20 @@ char *strbuf_detach(strbuf_t *sb);
 void strbuf_free(strbuf_t *sb);
 
 /* ------------------------------------------------------------------ */
+/* JSON accessors                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A member of a cJSON object (case-sensitive name), or NULL / def if obj
+ * is not an object, the member is missing or has another type. json_long
+ * clamps to +-2147483647.
+ */
+struct cJSON;
+const char *json_str(const struct cJSON *obj, const char *name);
+long json_long(const struct cJSON *obj, const char *name, long def);
+int json_bool(const struct cJSON *obj, const char *name, int def);
+
+/* ------------------------------------------------------------------ */
 /* Strings and files                                                   */
 /* ------------------------------------------------------------------ */
 

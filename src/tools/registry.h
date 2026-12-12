@@ -64,11 +64,6 @@ void tool_ok(tool_result_t *out, char *text_owned, const char *summary);
 void tool_error(tool_result_t *out, const char *message);
 void tool_result_free(tool_result_t *out);
 
-/* Input accessors: return NULL / default if missing or wrong type */
-const char *tool_arg_str(const cJSON *input, const char *name);
-long tool_arg_long(const cJSON *input, const char *name, long def);
-int tool_arg_bool(const cJSON *input, const char *name, int def);
-
 /* Replace invalid UTF-8 sequences and NUL bytes in place with '?'. */
 void tool_utf8_sanitize(char *s, size_t len);
 

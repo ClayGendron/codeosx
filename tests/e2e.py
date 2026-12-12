@@ -140,7 +140,7 @@ THINK = {"type": "thinking", "thinking": "hmm", "signature": "sig-abc"}
 
 class Run:
     def __init__(self, script, prompt="hi", args=("--yes",), env=None,  # prompt None: REPL
-                 stdin=None, timeout=30, keepalive=False):
+                 stdin=None, timeout=30, keepalive=False, wrap=()):
         self.mock = Mock(script, keepalive)
         self.dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
         e = dict(os.environ)
@@ -157,7 +157,7 @@ class Run:
             e.update(env)
         e = {k: v for k, v in e.items() if v is not None}     # None: unset
         t0 = time.time()
-        argv = [BINARY] + (["-p", prompt] if prompt is not None else [])
+        argv = list(wrap) + [BINARY] + (["-p", prompt] if prompt is not None else [])
         p = subprocess.run(argv + list(args), cwd=self.dir,
                            env=e, input=stdin, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=timeout)
@@ -356,6 +356,31 @@ def write_then_edit():
         check(f.read() == "one\nTWO\n", "file edited", r)
     check(not r.results(2)[0].get("is_error"), "edit ok", r)
     r.cleanup()
+
+
+@test
+def fsync_mode_reaches_the_file_tools():
+    """CODEOSX_FSYNC=0 writes without fsync; the default syncs each write
+    (checked with strace where it is available)."""
+    if not shutil.which("strace") or subprocess.run(
+            ["strace", "-o", os.devnull, "true"]).returncode != 0:
+        return
+    counts = {}
+    for mode in ("0", "1"):
+        log = tempfile.mktemp(prefix="codeosx-strace-")
+        r = Run([msg([tool("write_file", {"filePath": "a.txt", "content": "one\n"})],
+                     "tool_use"),
+                 msg([tool("edit_file", {"filePath": "a.txt", "oldString": "one",
+                                         "newString": "two"})], "tool_use"),
+                 msg([text("ok")])], env={"CODEOSX_FSYNC": mode},
+                wrap=("strace", "-f", "-e", "trace=fsync", "-o", log))
+        with open(r.path("a.txt")) as f:
+            check(f.read() == "two\n", "written and edited", r)
+        with open(log) as f:
+            counts[mode] = f.read().count("fsync(")
+        os.unlink(log)
+        r.cleanup()
+    check(counts == {"0": 0, "1": 2}, "fsync calls per mode: %r" % counts)
 
 
 @test

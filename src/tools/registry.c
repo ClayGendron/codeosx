@@ -137,46 +137,6 @@ void tool_result_free(tool_result_t *out)
 }
 
 /* ------------------------------------------------------------------ */
-/* Input accessors                                                     */
-/* ------------------------------------------------------------------ */
-
-const char *tool_arg_str(const cJSON *input, const char *name)
-{
-    const cJSON *v;
-
-    v = cJSON_GetObjectItemCaseSensitive(input, name);
-    return cJSON_IsString(v) ? v->valuestring : NULL;
-}
-
-long tool_arg_long(const cJSON *input, const char *name, long def)
-{
-    const cJSON *v;
-
-    v = cJSON_GetObjectItemCaseSensitive(input, name);
-    if (!cJSON_IsNumber(v)) {
-        return def;
-    }
-    if (v->valuedouble > 2147483647.0) {
-        return 2147483647L;
-    }
-    if (v->valuedouble < -2147483647.0) {
-        return -2147483647L;
-    }
-    return (long)v->valuedouble;
-}
-
-int tool_arg_bool(const cJSON *input, const char *name, int def)
-{
-    const cJSON *v;
-
-    v = cJSON_GetObjectItemCaseSensitive(input, name);
-    if (cJSON_IsBool(v)) {
-        return cJSON_IsTrue(v) ? 1 : 0;
-    }
-    return def;
-}
-
-/* ------------------------------------------------------------------ */
 /* UTF-8 sanitizer                                                     */
 /* ------------------------------------------------------------------ */
 

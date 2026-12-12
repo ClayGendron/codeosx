@@ -18,7 +18,6 @@
 #include "tools/files.h"
 #include "tools/shell.h"
 #include "tools/ask_user.h"
-#include "tools/ask_user_ui.h"
 
 static void print_usage(const char *prog)
 {
@@ -92,14 +91,12 @@ int main(int argc, char *argv[])
     }
     config.auto_approve = yes;
     config.debug = debug;
-    if (debug) ask_user_ui_set_debug(1);
 
     util_install_signals();
     if (api_init(&config) != 0) {
         return 1;
     }
     shell_set_tick(spinner_tick);
-    files_set_sync_mode(config.fsync_mode);
     register_tools(&registry);
 
     if (prompt != NULL) {

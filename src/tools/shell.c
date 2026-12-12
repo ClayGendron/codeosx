@@ -288,12 +288,12 @@ void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
     char summary[160];
     size_t i;
 
-    command = tool_arg_str(input, "command");
+    command = json_str(input, "command");
     if (command == NULL || *command == '\0') {
         tool_error(out, "Missing required parameter: command");
         return;
     }
-    timeout_s = tool_arg_long(input, "timeout", (long)config->bash_timeout_s);
+    timeout_s = json_long(input, "timeout", (long)config->bash_timeout_s);
     if (timeout_s < 1) timeout_s = 1;
     if (timeout_s > MAX_TIMEOUT_S) timeout_s = MAX_TIMEOUT_S;
 

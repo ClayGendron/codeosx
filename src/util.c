@@ -6,6 +6,7 @@
 
 #include "util.h"
 #include "compat.h"
+#include "cJSON.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,6 +216,46 @@ void strbuf_free(strbuf_t *sb)
 {
     free(sb->data);
     strbuf_init(sb);
+}
+
+/* ------------------------------------------------------------------ */
+/* JSON accessors                                                      */
+/* ------------------------------------------------------------------ */
+
+const char *json_str(const cJSON *obj, const char *name)
+{
+    const cJSON *v;
+
+    v = cJSON_GetObjectItemCaseSensitive(obj, name);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+long json_long(const cJSON *obj, const char *name, long def)
+{
+    const cJSON *v;
+
+    v = cJSON_GetObjectItemCaseSensitive(obj, name);
+    if (!cJSON_IsNumber(v)) {
+        return def;
+    }
+    if (v->valuedouble > 2147483647.0) {
+        return 2147483647L;
+    }
+    if (v->valuedouble < -2147483647.0) {
+        return -2147483647L;
+    }
+    return (long)v->valuedouble;
+}
+
+int json_bool(const cJSON *obj, const char *name, int def)
+{
+    const cJSON *v;
+
+    v = cJSON_GetObjectItemCaseSensitive(obj, name);
+    if (cJSON_IsBool(v)) {
+        return cJSON_IsTrue(v) ? 1 : 0;
+    }
+    return def;
 }
 
 /* ------------------------------------------------------------------ */

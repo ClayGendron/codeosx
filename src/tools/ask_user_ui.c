@@ -14,28 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MIN(a,b) ((a) < (b) ? (a) : (b))
-#define MAX(a,b) ((a) > (b) ? (a) : (b))
-
-static int g_debug_enabled = 0;
-
-/* Debug output functions (C89 compliant - no variadic macros) */
-static void debug_log(const char *msg) {
-    if (g_debug_enabled) fprintf(stderr, "%s", msg);
-}
-
-static void debug_log_int(const char *msg, int val) {
-    if (g_debug_enabled) fprintf(stderr, msg, val);
-}
-
-static void debug_log_int2(const char *msg, int val1, int val2) {
-    if (g_debug_enabled) fprintf(stderr, msg, val1, val2);
-}
-
-static void debug_log_int3(const char *msg, int val1, int val2, int val3) {
-    if (g_debug_enabled) fprintf(stderr, msg, val1, val2, val3);
-}
-
 /* Append ", " + text to a fixed buffer without overflowing it. */
 static void join_append(char *buf, size_t size, int *first, const char *text) {
     size_t used;
@@ -52,23 +30,16 @@ static void join_append(char *buf, size_t size, int *first, const char *text) {
 }
 
 /* Forward declarations */
-static int parse_option(cJSON *option_json, option_t *opt);
-static void render_question_inline(ui_state_t *state);
-static void render_confirmation(ui_state_t *state);
-static int count_confirmation_lines(ui_state_t *state);
+static int parse_option(cJSON *option_json, ask_option_t *opt);
+static void render_question_inline(ask_state_t *state);
+static void render_confirmation(ask_state_t *state);
+static int count_confirmation_lines(ask_state_t *state);
 static void clear_ui_lines(int num_lines);
-
-/*
- * Enable or disable debug output
- */
-void ask_user_ui_set_debug(int debug) {
-    g_debug_enabled = debug;
-}
 
 /*
  * Parse a single option from JSON
  */
-static int parse_option(cJSON *option_json, option_t *opt) {
+static int parse_option(cJSON *option_json, ask_option_t *opt) {
     cJSON *label;
     cJSON *description;
 
@@ -94,7 +65,7 @@ static int parse_option(cJSON *option_json, option_t *opt) {
 /*
  * Parse questions from JSON input
  */
-int parse_questions(const cJSON *root, ui_state_t *state) {
+int ask_parse(const cJSON *root, ask_state_t *state) {
     cJSON *questions_array;
     cJSON *question_obj;
     cJSON *question_text;
@@ -104,11 +75,11 @@ int parse_questions(const cJSON *root, ui_state_t *state) {
     cJSON *option_json;
     int q_idx;
     int opt_idx;
-    question_t *q;
+    ask_question_t *q;
 
     if (!root || !state) return -1;
 
-    memset(state, 0, sizeof(ui_state_t));
+    memset(state, 0, sizeof(ask_state_t));
 
     questions_array = cJSON_GetObjectItem(root, "questions");
     if (!cJSON_IsArray(questions_array)) return -1;
@@ -117,7 +88,7 @@ int parse_questions(const cJSON *root, ui_state_t *state) {
     q_idx = 0;
 
     cJSON_ArrayForEach(question_obj, questions_array) {
-        if (q_idx >= MAX_QUESTIONS) break;
+        if (q_idx >= ASK_MAX_QUESTIONS) break;
 
         q = &state->questions[q_idx];
 
@@ -148,7 +119,7 @@ int parse_questions(const cJSON *root, ui_state_t *state) {
         opt_idx = 0;
 
         cJSON_ArrayForEach(option_json, options_array) {
-            if (opt_idx >= MAX_OPTIONS - 1) break;
+            if (opt_idx >= ASK_MAX_OPTIONS - 1) break;
 
             if (parse_option(option_json, &q->options[opt_idx]) == 0) {
                 opt_idx++;
@@ -181,13 +152,11 @@ int parse_questions(const cJSON *root, ui_state_t *state) {
  */
 static void clear_ui_lines(int num_lines) {
     int i;
-    debug_log_int("[DEBUG] Clearing %d lines (starting clear)\n", num_lines);
 
     /* Move up to the top of what we want to clear */
     for (i = 0; i < num_lines; i++) {
         printf("\033[A");  /* Move up one line */
     }
-    debug_log_int("[DEBUG] Moved up %d lines\n", num_lines);
 
     /* Now clear each line, moving down as we go */
     for (i = 0; i < num_lines; i++) {
@@ -196,7 +165,6 @@ static void clear_ui_lines(int num_lines) {
             printf("\n");      /* Move to next line (except on last line) */
         }
     }
-    debug_log_int("[DEBUG] Cleared %d lines, cursor at bottom\n", num_lines);
 
     /* Move back up to the top to start rendering */
     /* We cleared N lines, cursor is at the last cleared line */
@@ -205,7 +173,6 @@ static void clear_ui_lines(int num_lines) {
         printf("\033[A");  /* Move up one line */
     }
     printf("\r");  /* Move to column 0 */
-    debug_log_int("[DEBUG] Moved back to top (moved up %d lines), ready to render\n", num_lines - 1);
 
     fflush(stdout);
 }
@@ -237,10 +204,10 @@ static const glyphs_t *glyphs(void) {
 /*
  * Render question inline (simplified, no full-screen takeover)
  */
-static void render_question_inline(ui_state_t *state) {
-    question_t *q;
+static void render_question_inline(ask_state_t *state) {
+    ask_question_t *q;
     int i;
-    option_t *opt;
+    ask_option_t *opt;
     int width;
     int max_desc_len;
     const glyphs_t *g = glyphs();
@@ -317,10 +284,10 @@ static void render_question_inline(ui_state_t *state) {
 /*
  * Render confirmation screen showing all answers
  */
-static void render_confirmation(ui_state_t *state) {
+static void render_confirmation(ask_state_t *state) {
     int i;
     int j;
-    question_t *q;
+    ask_question_t *q;
     char answer_buffer[4096];
     int first;
     const glyphs_t *g = glyphs();
@@ -378,7 +345,7 @@ static void render_confirmation(ui_state_t *state) {
  * Count lines for confirmation screen
  * MUST match render_confirmation() exactly!
  */
-static int count_confirmation_lines(ui_state_t *state) {
+static int count_confirmation_lines(ask_state_t *state) {
     int lines;
     int i;
 
@@ -395,7 +362,6 @@ static int count_confirmation_lines(ui_state_t *state) {
     /* Instructions line */
     lines += 1;
 
-    debug_log_int("[DEBUG] count_confirmation_lines: total=%d\n", lines);
     return lines;
 }
 
@@ -403,43 +369,32 @@ static int count_confirmation_lines(ui_state_t *state) {
  * Count lines that will be rendered
  * MUST match render_question_inline() exactly!
  */
-static int count_render_lines(ui_state_t *state) {
-    question_t *q;
+static int count_render_lines(ask_state_t *state) {
+    ask_question_t *q;
     int lines;
     int i;
-    int width;
-    int max_desc_len;
-    int total;
 
     q = &state->questions[state->current_question];
-    width = term_width();
-
-    /* Use same logic as render function */
-    max_desc_len = (width > 70) ? (width - 10) : 60;
 
     /* Header section: header + blank + question + blank = 4 lines */
     lines = 4;
 
-    /* Options */
+    /* Options, and a line for each description (truncated to fit) */
     for (i = 0; i < q->num_options; i++) {
-        lines++;  /* Option line */
-        /* Description line - use same check as render! */
+        lines++;
         if (q->options[i].description) {
-            lines++;  /* Always count description if it exists (we truncate if needed) */
+            lines++;
         }
     }
 
     /* Blank line + instructions line = 2 lines */
-    total = lines + 2;
-    debug_log_int3("[DEBUG] count_render_lines: term_width=%d, max_desc_len=%d, total=%d\n",
-            width, max_desc_len, total);
-    return total;
+    return lines + 2;
 }
 
 /*
  * Handle custom text input (restores line buffering temporarily)
  */
-static int handle_custom_input(question_t *q) {
+static int handle_custom_input(ask_question_t *q) {
     char buffer[1024];
 
     /* Restore normal mode for text input */
@@ -467,9 +422,9 @@ static int handle_custom_input(question_t *q) {
 /*
  * Run interactive UI (inline, non-invasive)
  */
-int run_interactive_ui(ui_state_t *state) {
+int ask_run(ask_state_t *state) {
     int key;
-    question_t *q;
+    ask_question_t *q;
     int done;
     int lines_rendered;
 
@@ -548,7 +503,6 @@ int run_interactive_ui(ui_state_t *state) {
 
             case KEY_SPACE:
                 /* Space key disabled - use Enter to toggle in multi-select */
-                debug_log("[DEBUG] Space pressed (ignored - use Enter to toggle)\n");
                 break;
 
             case KEY_ENTER:
@@ -573,8 +527,6 @@ int run_interactive_ui(ui_state_t *state) {
                 } else if (q->multiSelect) {
                     /* Multi-select: toggle checkbox, DON'T advance */
                     q->options[q->current_selection].selected = !q->options[q->current_selection].selected;
-                    debug_log_int2("[DEBUG] Enter toggled option %d to selected=%d\n",
-                            q->current_selection, q->options[q->current_selection].selected);
                     clear_ui_lines(lines_rendered);
                     render_question_inline(state);
                     lines_rendered = count_render_lines(state);
@@ -604,7 +556,6 @@ int run_interactive_ui(ui_state_t *state) {
                     /* Single-select: record current selection */
                     if (q->has_custom_option && q->current_selection == q->num_options - 1) {
                         /* Don't auto-advance for custom input, user must type */
-                        debug_log("[DEBUG] Tab on custom option - ignored\n");
                         break;
                     }
                     q->answer = strdup(q->options[q->current_selection].label);
@@ -656,12 +607,12 @@ int run_interactive_ui(ui_state_t *state) {
 /*
  * Build answers JSON from state
  */
-char* build_answers_text(ui_state_t *state) {
+char* ask_answers_text(ask_state_t *state) {
     strbuf_t sb;
     int i;
     int j;
     int first;
-    question_t *q;
+    ask_question_t *q;
 
     if (!state) return NULL;
     strbuf_init(&sb);
@@ -701,10 +652,10 @@ char* build_answers_text(ui_state_t *state) {
 /*
  * Free UI state
  */
-void free_ui_state(ui_state_t *state) {
+void ask_free(ask_state_t *state) {
     int i;
     int j;
-    question_t *q;
+    ask_question_t *q;
 
     if (!state) return;
 
@@ -722,5 +673,5 @@ void free_ui_state(ui_state_t *state) {
         }
     }
 
-    memset(state, 0, sizeof(ui_state_t));
+    memset(state, 0, sizeof(ask_state_t));
 }

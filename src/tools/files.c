@@ -246,17 +246,10 @@ static int slurp(const char *path, strbuf_t *out, long max, char *msg, size_t ms
     return 0;
 }
 
-/* Durability of write_atomic (config: CODEOSX_FSYNC). */
-static int g_sync_mode = FILES_SYNC_FSYNC;
-
-void files_set_sync_mode(int mode)
+/* Make fd's data durable; mode is config_t.fsync_mode (CODEOSX_FSYNC). */
+static int sync_fd(int fd, int mode)
 {
-    g_sync_mode = mode;
-}
-
-static int sync_fd(int fd)
-{
-    switch (g_sync_mode) {
+    switch (mode) {
     case FILES_SYNC_NONE:
         return 0;
 #ifdef F_FULLFSYNC
@@ -293,7 +286,7 @@ static int write_segs(int fd, const seg_t *segs, int nsegs)
  * and suffix straight from the file buffer without building a copy.
  */
 static int write_atomic_segs(const char *path, const seg_t *segs, int nsegs,
-                             char *msg, size_t msz)
+                             int sync_mode, char *msg, size_t msz)
 {
     struct stat st;
     strbuf_t tmp;
@@ -337,7 +330,7 @@ static int write_atomic_segs(const char *path, const seg_t *segs, int nsegs,
     if (exists) {
         fchmod(fd, mode);           /* umask must not change an existing mode */
     }
-    if (write_segs(fd, segs, nsegs) != 0 || sync_fd(fd) != 0) {
+    if (write_segs(fd, segs, nsegs) != 0 || sync_fd(fd, sync_mode) != 0) {
         snprintf(msg, msz, "Write failed for %s: %s", path, strerror(errno));
         close(fd);
         unlink(tmp.data);
@@ -356,12 +349,12 @@ static int write_atomic_segs(const char *path, const seg_t *segs, int nsegs,
 }
 
 static int write_atomic(const char *path, const char *data, size_t len,
-                        char *msg, size_t msz)
+                        int sync_mode, char *msg, size_t msz)
 {
     seg_t one;
     one.data = data;
     one.len = len;
-    return write_atomic_segs(path, &one, 1, msg, msz);
+    return write_atomic_segs(path, &one, 1, sync_mode, msg, msz);
 }
 
 static long count_lines(const char *s, size_t len)
@@ -530,13 +523,13 @@ void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *o
 
     COMPAT_UNUSED(config);
     has_more = 0;
-    arg = tool_arg_str(input, "filePath");
+    arg = json_str(input, "filePath");
     if (arg == NULL || *arg == '\0') {
         tool_error(out, "Missing required parameter: filePath");
         return;
     }
-    offset = tool_arg_long(input, "offset", 1);
-    limit = tool_arg_long(input, "limit", READ_DEFAULT_LIMIT);
+    offset = json_long(input, "offset", 1);
+    limit = json_long(input, "limit", READ_DEFAULT_LIMIT);
     if (offset < 1) {
         offset = 1;
     }
@@ -724,9 +717,8 @@ void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *
     char msg[512];
     char summary[128];
 
-    COMPAT_UNUSED(config);
-    arg = tool_arg_str(input, "filePath");
-    content = tool_arg_str(input, "content");
+    arg = json_str(input, "filePath");
+    content = json_str(input, "content");
     if (arg == NULL || *arg == '\0' || content == NULL) {
         tool_error(out, "Missing required parameters: filePath and content");
         return;
@@ -744,7 +736,7 @@ void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *
     }
     existed = stat(path, &st) == 0;
     len = strlen(content);
-    if (write_atomic(path, content, len, msg, sizeof(msg)) != 0) {
+    if (write_atomic(path, content, len, config->fsync_mode, msg, sizeof(msg)) != 0) {
         tool_error(out, msg);
         free(path);
         return;
@@ -807,11 +799,10 @@ void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *o
     char msg[512];
     char summary[96];
 
-    COMPAT_UNUSED(config);
-    arg = tool_arg_str(input, "filePath");
-    old_s = tool_arg_str(input, "oldString");
-    new_s = tool_arg_str(input, "newString");
-    replace_all = tool_arg_bool(input, "replaceAll", 0);
+    arg = json_str(input, "filePath");
+    old_s = json_str(input, "oldString");
+    new_s = json_str(input, "newString");
+    replace_all = json_bool(input, "replaceAll", 0);
     if (arg == NULL || *arg == '\0' || old_s == NULL || new_s == NULL) {
         tool_error(out, "Missing required parameters: filePath, oldString, newString");
         return;
@@ -880,7 +871,7 @@ void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *o
         segs[1].len = new_len;
         segs[2].data = first + old_len;
         segs[2].len = (size_t)(end - (first + old_len));
-        rc = write_atomic_segs(path, segs, 3, msg, sizeof(msg));
+        rc = write_atomic_segs(path, segs, 3, config->fsync_mode, msg, sizeof(msg));
     } else {
         /* exact size: one allocation, no doubling */
         strbuf_reserve(&result, file.len + (size_t)count * new_len
@@ -899,7 +890,8 @@ void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *o
             free(path);
             return;
         }
-        rc = write_atomic(path, result.data, result.len, msg, sizeof(msg));
+        rc = write_atomic(path, result.data, result.len, config->fsync_mode, msg,
+                              sizeof(msg));
     }
     strbuf_free(&file);
     if (rc != 0) {

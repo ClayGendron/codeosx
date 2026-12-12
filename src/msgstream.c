@@ -179,18 +179,6 @@ static int acc_append(msgstream_t *ms, int index, cJSON *block, const char *fiel
     return 0;
 }
 
-static const char *str_of(const cJSON *obj, const char *key)
-{
-    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
-    return cJSON_IsString(v) ? v->valuestring : NULL;
-}
-
-static int int_of(const cJSON *obj, const char *key)
-{
-    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
-    return cJSON_IsNumber(v) ? v->valueint : -1;
-}
-
 static cJSON *block_at(msgstream_t *ms, int index)
 {
     if (ms->acc_block != NULL && ms->acc_index == index) return ms->acc_block;
@@ -226,7 +214,7 @@ static int ev_message_start(msgstream_t *ms, cJSON *root)
 
 static int ev_block_start(msgstream_t *ms, cJSON *root)
 {
-    int index = int_of(root, "index");
+    int index = (int)json_long(root, "index", -1);
     cJSON *b = cJSON_DetachItemFromObjectCaseSensitive(root, "content_block");
     const char *type;
 
@@ -244,17 +232,17 @@ static int ev_block_start(msgstream_t *ms, cJSON *root)
         }
         cJSON_ReplaceItemInArray(ms->content, index, b);
     }
-    type = str_of(b, "type");
+    type = json_str(b, "type");
     if (ms->cb.on_block_start) ms->cb.on_block_start(ms->cb.ctx, index, type ? type : "");
     return 0;
 }
 
 static int ev_block_delta(msgstream_t *ms, cJSON *root)
 {
-    int index = int_of(root, "index");
+    int index = (int)json_long(root, "index", -1);
     cJSON *delta = cJSON_GetObjectItemCaseSensitive(root, "delta");
     cJSON *block = block_at(ms, index);
-    const char *dt = str_of(delta, "type");
+    const char *dt = json_str(delta, "type");
     const char *field = NULL;
     const char *s = NULL;
 
@@ -262,20 +250,20 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root)
 
     if (strcmp(dt, "text_delta") == 0) {
         field = "text";
-        s = str_of(delta, "text");
+        s = json_str(delta, "text");
     } else if (strcmp(dt, "input_json_delta") == 0) {
         field = "input";
-        s = str_of(delta, "partial_json");
+        s = json_str(delta, "partial_json");
     } else if (strcmp(dt, "thinking_delta") == 0) {
         field = "thinking";
-        s = str_of(delta, "thinking");
+        s = json_str(delta, "thinking");
     } else if (strcmp(dt, "signature_delta") == 0) {
         field = "signature";
-        s = str_of(delta, "signature");
+        s = json_str(delta, "signature");
     } else if (strcmp(dt, "compaction_delta") == 0) {
         /* The whole summary in one delta; null when none was written. */
         field = "content";
-        s = str_of(delta, "content");
+        s = json_str(delta, "content");
         if (s == NULL) return 0;
     } else if (strcmp(dt, "citations_delta") == 0) {
         cJSON *cit = cJSON_DetachItemFromObjectCaseSensitive(delta, "citation");
@@ -305,7 +293,7 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root)
 
 static int ev_block_stop(msgstream_t *ms, cJSON *root)
 {
-    int index = int_of(root, "index");
+    int index = (int)json_long(root, "index", -1);
     cJSON *block;
     const char *type;
 
@@ -314,7 +302,7 @@ static int ev_block_stop(msgstream_t *ms, cJSON *root)
     }
     block = block_at(ms, index);
     if (block == NULL) return bad(ms, "unexpected content_block_stop");
-    type = str_of(block, "type");
+    type = json_str(block, "type");
     if (ms->cb.on_block_stop) ms->cb.on_block_stop(ms->cb.ctx, index, type ? type : "");
     return 0;
 }
@@ -365,7 +353,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     if (root == NULL) {
         return bad(ms, "malformed event in stream");
     }
-    type = str_of(root, "type");
+    type = json_str(root, "type");
     if (type == NULL) type = event;
 
     if (strcmp(type, "content_block_delta") == 0) {
@@ -386,8 +374,8 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         else rc = bad(ms, "message_stop before message_start");
     } else if (strcmp(type, "error") == 0) {
         const cJSON *e = cJSON_GetObjectItemCaseSensitive(root, "error");
-        const char *et = str_of(e, "type");
-        const char *em = str_of(e, "message");
+        const char *et = json_str(e, "type");
+        const char *em = json_str(e, "message");
         snprintf(ms->err_type, sizeof(ms->err_type), "%s", et ? et : "error");
         snprintf(ms->err_msg, sizeof(ms->err_msg), "%s", em ? em : "");
         ms->state = MS_ERROR;

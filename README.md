@@ -164,7 +164,7 @@ net.c           sockets with idle timeouts and Ctrl-C, BearSSL TLS 1.2
 certs.c         embedded trust anchors (certs_data.h, from scripts/gen_certs.py)
 apikey.c        API key: environment, Keychain or 0600 file, asking once
 config.c        environment variables
-util.c          Ctrl-C flag, time, strbuf_t growable buffer, small string helpers
+util.c          Ctrl-C flag, time, strbuf_t growable buffer, json_str/json_long/json_bool
 compat.h        portability rules and shims for Mac OS X 10.0
 tools/          registry.c (tool table, UTF-8 cleanup), read/write/edit (files.c),
                 bash (shell.c), ask_user (ask_user.c, arrow-key UI in ask_user_ui.c)

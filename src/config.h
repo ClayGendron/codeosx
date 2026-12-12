@@ -22,6 +22,11 @@
 #define DEFAULT_BASH_TIMEOUT_S  120
 #define DEFAULT_COMPACT_AT      500000  /* input tokens, counted by the API */
 
+/* config_t.fsync_mode: how write_file/edit_file make data durable before the rename */
+#define FILES_SYNC_NONE   0   /* fastest; a crash can leave a short file */
+#define FILES_SYNC_FSYNC  1   /* fsync() (default) */
+#define FILES_SYNC_FULL   2   /* F_FULLFSYNC on Mac OS X: also flushes the drive cache */
+
 #define KEY_FROM_NONE    0      /* not found yet: see apikey_resolve() */
 #define KEY_FROM_ENV     1      /* ANTHROPIC_API_KEY */
 #define KEY_FROM_SAVED   2      /* saved earlier (Keychain or key file) */

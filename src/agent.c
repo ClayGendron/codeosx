@@ -187,7 +187,7 @@ static void transcript_drop_compacted(transcript_t *t)
 /* 1 if block b has this "type". */
 static int is_type(const cJSON *b, const char *type)
 {
-    const char *t = tool_arg_str(b, "type");
+    const char *t = json_str(b, "type");
     return t != NULL && strcmp(t, type) == 0;
 }
 
@@ -215,7 +215,7 @@ static cJSON *user_message(cJSON **content)
 /* The id of a tool_use block, or NULL if b is not one. */
 static const char *tool_use_id(const cJSON *b)
 {
-    return is_type(b, "tool_use") ? tool_arg_str(b, "id") : NULL;
+    return is_type(b, "tool_use") ? json_str(b, "id") : NULL;
 }
 
 static cJSON *text_block(const char *text)
@@ -421,30 +421,16 @@ static int call_api(agent_t *ag, cJSON **response, int *flags)
     return AGENT_OK;
 }
 
-static long num_of(const cJSON *o, const char *key)
-{
-    const cJSON *v = cJSON_GetObjectItem(o, key);
-    return cJSON_IsNumber(v) ? (long)v->valuedouble : 0;
-}
-
 static void note_usage(agent_t *ag, const cJSON *resp)
 {
     const cJSON *u = cJSON_GetObjectItem(resp, "usage");
-    const cJSON *m = cJSON_GetObjectItem(resp, "model");
+    const char *model = json_str(resp, "model");
     const cJSON *it;
-    long in = 0, out = 0, cr = 0, cw = 0;
-    const cJSON *v;
+    long in = json_long(u, "input_tokens", 0);
+    long out = json_long(u, "output_tokens", 0);
+    long cr = json_long(u, "cache_read_input_tokens", 0);
+    long cw = json_long(u, "cache_creation_input_tokens", 0);
 
-    if (cJSON_IsObject(u)) {
-        v = cJSON_GetObjectItem(u, "input_tokens");
-        if (cJSON_IsNumber(v)) in = (long)v->valuedouble;
-        v = cJSON_GetObjectItem(u, "output_tokens");
-        if (cJSON_IsNumber(v)) out = (long)v->valuedouble;
-        v = cJSON_GetObjectItem(u, "cache_read_input_tokens");
-        if (cJSON_IsNumber(v)) cr = (long)v->valuedouble;
-        v = cJSON_GetObjectItem(u, "cache_creation_input_tokens");
-        if (cJSON_IsNumber(v)) cw = (long)v->valuedouble;
-    }
     /*
      * With compaction, usage.iterations lists the summarising pass too; the
      * top-level counts leave it out. Bill-accurate totals sum the iterations.
@@ -454,10 +440,10 @@ static void note_usage(agent_t *ag, const cJSON *resp)
         const cJSON *e;
         cJSON_ArrayForEach(e, it) {
             if (is_type(e, "compaction")) {
-                in += num_of(e, "input_tokens");
-                out += num_of(e, "output_tokens");
+                in += json_long(e, "input_tokens", 0);
+                out += json_long(e, "output_tokens", 0);
                 printf("%s[context compacted: %ld input tokens summarised]%s\n",
-                       term_c(C_DIM), num_of(e, "input_tokens"), term_c(C_RESET));
+                       term_c(C_DIM), json_long(e, "input_tokens", 0), term_c(C_RESET));
             }
         }
     }
@@ -469,10 +455,9 @@ static void note_usage(agent_t *ag, const cJSON *resp)
                 in, cr, cw, out);
     }
     /* Tell the user when a fallback model answered. */
-    if (cJSON_IsString(m) && strncmp(m->valuestring, ag->config->model,
-                                     strlen(ag->config->model)) != 0) {
-        printf("%s[answered by %s (server-side fallback)]%s\n", term_c(C_DIM),
-               m->valuestring, term_c(C_RESET));
+    if (model != NULL && strncmp(model, ag->config->model, strlen(ag->config->model)) != 0) {
+        printf("%s[answered by %s (server-side fallback)]%s\n", term_c(C_DIM), model,
+               term_c(C_RESET));
     }
 }
 
@@ -493,7 +478,7 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
 
     cJSON_ArrayForEach(block, content) {
         const char *id = tool_use_id(block);
-        const char *name = tool_arg_str(block, "name");
+        const char *name = json_str(block, "name");
         const cJSON *input = cJSON_GetObjectItem(block, "input");
         const tool_t *tool;
         const char *why;
@@ -570,7 +555,7 @@ static void print_text_blocks(const cJSON *content)
 {
     const cJSON *b;
     cJSON_ArrayForEach(b, content) {
-        const char *text = tool_arg_str(b, "text");
+        const char *text = json_str(b, "text");
         if (is_type(b, "text") && text != NULL && *text != '\0') {
             md_print(text);
         }
@@ -717,8 +702,8 @@ int agent_run(agent_t *ag, const char *user_text)
         }
         note_usage(ag, resp);
         /* Copy: resp is freed below. */
-        util_strncpy_safe(stop_reason, tool_arg_str(resp, "stop_reason") ?
-                          tool_arg_str(resp, "stop_reason") : "", sizeof(stop_reason));
+        util_strncpy_safe(stop_reason, json_str(resp, "stop_reason") ?
+                          json_str(resp, "stop_reason") : "", sizeof(stop_reason));
 
         if (strcmp(stop_reason, "refusal") == 0) {
             /* Never run tools from a refused turn, and keep it out of the transcript. */
