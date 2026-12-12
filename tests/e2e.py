@@ -372,7 +372,9 @@ def fsync_mode_reaches_the_file_tools():
                      "tool_use"),
                  msg([tool("edit_file", {"filePath": "a.txt", "oldString": "one",
                                          "newString": "two"})], "tool_use"),
-                 msg([text("ok")])], env={"CODEOSX_FSYNC": mode},
+                 msg([text("ok")])],
+                # LeakSanitizer cannot run under ptrace (make SANITIZE=1)
+                env={"CODEOSX_FSYNC": mode, "ASAN_OPTIONS": "detect_leaks=0"},
                 wrap=("strace", "-f", "-e", "trace=fsync", "-o", log))
         with open(r.path("a.txt")) as f:
             check(f.read() == "two\n", "written and edited", r)
