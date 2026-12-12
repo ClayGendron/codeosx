@@ -1,5 +1,5 @@
 /*
- * agent.c - The agent loop: send the conversation, run the tools, repeat
+ * agent.c - The agent loop: send the transcript, run the tools, repeat
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -111,38 +111,39 @@ static char *build_system_prompt(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Conversation helpers                                                */
+/* Transcript                                                          */
 /* ------------------------------------------------------------------ */
 
 /*
- * The conversation is an append-only log of serialised messages: each one
+ * The transcript is an append-only list of serialised messages: each one
  * is printed once, when it is appended, and every request is written as
- * prefix + messages + suffix pieces. The history is never re-serialised.
+ * prefix + messages + suffix pieces. It is never re-serialised.
  */
-static int log_append(agent_t *ag, const cJSON *msg, int is_user)
+static int transcript_append(transcript_t *t, const cJSON *msg, int is_user)
 {
     char *json;
 
-    if (ag->nmsgs == ag->msgs_cap) {
-        int cap = ag->msgs_cap ? ag->msgs_cap * 2 : 32;
-        agent_msg_t *p = (agent_msg_t *)realloc(ag->msgs, sizeof(agent_msg_t) * cap);
+    if (t->n == t->cap) {
+        int cap = t->cap ? t->cap * 2 : 32;
+        transcript_msg_t *p = (transcript_msg_t *)realloc(t->msgs,
+                                                          sizeof(transcript_msg_t) * cap);
         if (p == NULL) return -1;
-        ag->msgs = p;
-        ag->msgs_cap = cap;
+        t->msgs = p;
+        t->cap = cap;
     }
     json = cJSON_PrintUnformatted(msg);
     if (json == NULL) return -1;
-    ag->msgs[ag->nmsgs].json = json;
-    ag->msgs[ag->nmsgs].len = strlen(json);
-    ag->msgs[ag->nmsgs].is_user = is_user;
-    ag->nmsgs++;
+    t->msgs[t->n].json = json;
+    t->msgs[t->n].len = strlen(json);
+    t->msgs[t->n].is_user = is_user;
+    t->n++;
     return 0;
 }
 
-/* Append msg and delete it. */
-static int log_take(agent_t *ag, cJSON *msg, int is_user)
+/* Append msg, then delete it (whether or not the append worked). */
+static int transcript_append_and_free(agent_t *ag, cJSON *msg, int is_user)
 {
-    int rc = log_append(ag, msg, is_user);
+    int rc = transcript_append(&ag->transcript, msg, is_user);
     cJSON_Delete(msg);
     if (rc != 0) {
         util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
@@ -150,20 +151,20 @@ static int log_take(agent_t *ag, cJSON *msg, int is_user)
     return rc;
 }
 
-static int last_is_user(const agent_t *ag)
+static int transcript_last_is_user(const transcript_t *t)
 {
-    return ag->nmsgs > 0 && ag->msgs[ag->nmsgs - 1].is_user;
+    return t->n > 0 && t->msgs[t->n - 1].is_user;
 }
 
-static void truncate_messages(agent_t *ag, int keep)
+static void transcript_truncate(transcript_t *t, int keep)
 {
-    while (ag->nmsgs > keep) {
-        ag->nmsgs--;
-        free(ag->msgs[ag->nmsgs].json);
-        ag->msgs[ag->nmsgs].json = NULL;
+    while (t->n > keep) {
+        t->n--;
+        free(t->msgs[t->n].json);
+        t->msgs[t->n].json = NULL;
     }
-    if (ag->compact_from >= ag->nmsgs) {
-        ag->compact_from = 0;   /* rolled back; any older block is ahead of it */
+    if (t->compact_from >= t->n) {
+        t->compact_from = 0;    /* rolled back; any older block is ahead of it */
     }
 }
 
@@ -171,16 +172,23 @@ static void truncate_messages(agent_t *ag, int keep)
  * The API ignores everything before a compaction block, so free it. Done
  * between turns only, where no rollback can reach back past it.
  */
-static void drop_compacted(agent_t *ag)
+static void transcript_drop_compacted(transcript_t *t)
 {
     int i;
-    int n = ag->compact_from;
+    int n = t->compact_from;
 
     if (n <= 0) return;
-    for (i = 0; i < n; i++) free(ag->msgs[i].json);
-    memmove(ag->msgs, ag->msgs + n, sizeof(agent_msg_t) * (ag->nmsgs - n));
-    ag->nmsgs -= n;
-    ag->compact_from = 0;
+    for (i = 0; i < n; i++) free(t->msgs[i].json);
+    memmove(t->msgs, t->msgs + n, sizeof(transcript_msg_t) * (t->n - n));
+    t->n -= n;
+    t->compact_from = 0;
+}
+
+/* 1 if block b has this "type". */
+static int is_type(const cJSON *b, const char *type)
+{
+    const char *t = tool_arg_str(b, "type");
+    return t != NULL && strcmp(t, type) == 0;
 }
 
 /* 1 if content holds a compaction block with a summary. */
@@ -188,13 +196,26 @@ static int has_compaction(const cJSON *content)
 {
     const cJSON *b;
     cJSON_ArrayForEach(b, content) {
-        const char *t = tool_arg_str(b, "type");
-        if (t != NULL && strcmp(t, "compaction") == 0
-            && cJSON_IsString(cJSON_GetObjectItem(b, "content"))) {
+        if (is_type(b, "compaction") && cJSON_IsString(cJSON_GetObjectItem(b, "content"))) {
             return 1;
         }
     }
     return 0;
+}
+
+/* {"role":"user","content":[]}; *content is set to the array. */
+static cJSON *user_message(cJSON **content)
+{
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddStringToObject(msg, "role", "user");
+    *content = cJSON_AddArrayToObject(msg, "content");
+    return msg;
+}
+
+/* The id of a tool_use block, or NULL if b is not one. */
+static const char *tool_use_id(const cJSON *b)
+{
+    return is_type(b, "tool_use") ? tool_arg_str(b, "id") : NULL;
 }
 
 static cJSON *text_block(const char *text)
@@ -300,7 +321,7 @@ static int build_frame(agent_t *ag)
 }
 
 /* Streaming display: text deltas go to the Markdown stream as they come. */
-static void ui_block_start(void *ctx, int index, const char *type)
+static void on_stream_block_start(void *ctx, int index, const char *type)
 {
     (void)ctx;
     (void)index;
@@ -312,7 +333,7 @@ static void ui_block_start(void *ctx, int index, const char *type)
     }
 }
 
-static void ui_text(void *ctx, int index, const char *text, size_t len)
+static void on_stream_text(void *ctx, int index, const char *text, size_t len)
 {
     (void)ctx;
     (void)index;
@@ -323,7 +344,7 @@ static void ui_text(void *ctx, int index, const char *text, size_t len)
     md_stream_feed(text, len);
 }
 
-static void ui_block_stop(void *ctx, int index, const char *type)
+static void on_stream_block_stop(void *ctx, int index, const char *type)
 {
     (void)ctx;
     (void)index;
@@ -331,8 +352,13 @@ static void ui_block_stop(void *ctx, int index, const char *type)
     md_stream_end();
 }
 
-static int call_api(agent_t *ag, cJSON **response)
+/*
+ * Send the transcript. On success *response is the message and *flags
+ * holds API_F_* for this call (text already shown, unparseable tool input).
+ */
+static int call_api(agent_t *ag, cJSON **response, int *flags)
 {
+    const transcript_t *t = &ag->transcript;
     http_piece_t *pieces;
     int np;
     int i;
@@ -340,10 +366,9 @@ static int call_api(agent_t *ag, cJSON **response)
     int rc;
 
     *response = NULL;
-    ag->streamed = 0;
-    ag->bad_tool_input = 0;
+    *flags = 0;
     /* prefix, messages from the last compaction on, separated by ",", suffix */
-    pieces = (http_piece_t *)malloc(sizeof(http_piece_t) * (2 * ag->nmsgs + 2));
+    pieces = (http_piece_t *)malloc(sizeof(http_piece_t) * (2 * t->n + 2));
     if (pieces == NULL) {
         util_strncpy_safe(ag->error, "Out of memory building the request",
                           sizeof(ag->error));
@@ -352,13 +377,13 @@ static int call_api(agent_t *ag, cJSON **response)
     np = 0;
     pieces[np].data = ag->req_prefix;
     pieces[np++].len = ag->req_prefix_len;
-    for (i = ag->compact_from; i < ag->nmsgs; i++) {
-        if (i > ag->compact_from) {
+    for (i = t->compact_from; i < t->n; i++) {
+        if (i > t->compact_from) {
             pieces[np].data = ",";
             pieces[np++].len = 1;
         }
-        pieces[np].data = ag->msgs[i].json;
-        pieces[np++].len = ag->msgs[i].len;
+        pieces[np].data = t->msgs[i].json;
+        pieces[np++].len = t->msgs[i].len;
     }
     pieces[np].data = ag->req_suffix;
     pieces[np++].len = ag->req_suffix_len;
@@ -367,25 +392,22 @@ static int call_api(agent_t *ag, cJSON **response)
         total = 0;
         for (i = 0; i < np; i++) total += (unsigned long)pieces[i].len;
         fprintf(stderr, "[debug] request: %lu bytes, %d messages\n", total,
-                ag->nmsgs - ag->compact_from);
+                t->n - t->compact_from);
     }
 
     {
         ms_callbacks_t cb;
-        int flags = 0;
 
         memset(&cb, 0, sizeof(cb));
-        cb.on_block_start = ui_block_start;
-        cb.on_text = ui_text;
-        cb.on_block_stop = ui_block_stop;
-        rc = api_messages(pieces, np, ag->beta[0] ? ag->beta : NULL, &cb, response, &flags,
+        cb.on_block_start = on_stream_block_start;
+        cb.on_text = on_stream_text;
+        cb.on_block_stop = on_stream_block_stop;
+        rc = api_messages(pieces, np, ag->beta[0] ? ag->beta : NULL, &cb, response, flags,
                           ag->error, sizeof(ag->error));
         free(pieces);
         if (md_stream_active()) {
             md_stream_end();            /* cut off mid-text */
         }
-        ag->streamed = (flags & API_F_SHOWN) != 0;
-        ag->bad_tool_input = (flags & API_F_BAD_INPUT) != 0;
     }
     if (rc == API_INTERRUPTED) return AGENT_INTERRUPTED;
     if (rc != API_OK) return AGENT_ERR;
@@ -431,8 +453,7 @@ static void note_usage(agent_t *ag, const cJSON *resp)
     if (cJSON_IsArray(it)) {
         const cJSON *e;
         cJSON_ArrayForEach(e, it) {
-            const char *t = tool_arg_str(e, "type");
-            if (t != NULL && strcmp(t, "compaction") == 0) {
+            if (is_type(e, "compaction")) {
                 in += num_of(e, "input_tokens");
                 out += num_of(e, "output_tokens");
                 printf("%s[context compacted: %ld input tokens summarised]%s\n",
@@ -466,17 +487,12 @@ static void note_usage(agent_t *ag, const cJSON *resp)
  */
 static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
 {
-    cJSON *msg;
     cJSON *results;
+    cJSON *msg = user_message(&results);
     const cJSON *block;
 
-    msg = cJSON_CreateObject();
-    cJSON_AddStringToObject(msg, "role", "user");
-    results = cJSON_AddArrayToObject(msg, "content");
-
     cJSON_ArrayForEach(block, content) {
-        const char *type = tool_arg_str(block, "type");
-        const char *id = tool_arg_str(block, "id");
+        const char *id = tool_use_id(block);
         const char *name = tool_arg_str(block, "name");
         const cJSON *input = cJSON_GetObjectItem(block, "input");
         const tool_t *tool;
@@ -484,7 +500,7 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
         tool_result_t res;
         double t0;
 
-        if (type == NULL || strcmp(type, "tool_use") != 0 || id == NULL) continue;
+        if (id == NULL) continue;
         if (name == NULL) name = "";
 
         if (*stop || util_interrupted()) {
@@ -522,12 +538,30 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, int *stop, int *ran)
     return msg;
 }
 
+/*
+ * Answer every tool call in content with an error result, running none:
+ * the API needs one tool_result per tool_use.
+ */
+static cJSON *refuse_tool_calls(const cJSON *content, const char *why)
+{
+    cJSON *results;
+    cJSON *msg = user_message(&results);
+    const cJSON *b;
+    const char *id;
+
+    cJSON_ArrayForEach(b, content) {
+        if ((id = tool_use_id(b)) != NULL) {
+            cJSON_AddItemToArray(results, tool_result_block(id, why, 1));
+        }
+    }
+    return msg;
+}
+
 static int has_tool_use(const cJSON *content)
 {
     const cJSON *b;
     cJSON_ArrayForEach(b, content) {
-        const char *t = tool_arg_str(b, "type");
-        if (t != NULL && strcmp(t, "tool_use") == 0) return 1;
+        if (is_type(b, "tool_use")) return 1;
     }
     return 0;
 }
@@ -536,9 +570,8 @@ static void print_text_blocks(const cJSON *content)
 {
     const cJSON *b;
     cJSON_ArrayForEach(b, content) {
-        const char *t = tool_arg_str(b, "type");
         const char *text = tool_arg_str(b, "text");
-        if (t != NULL && strcmp(t, "text") == 0 && text != NULL && *text != '\0') {
+        if (is_type(b, "text") && text != NULL && *text != '\0') {
             md_print(text);
         }
     }
@@ -564,24 +597,21 @@ int agent_init(agent_t *ag, config_t *config, tool_registry_t *registry)
 
 void agent_reset(agent_t *ag)
 {
-    truncate_messages(ag, 0);
-    ag->compact_from = 0;
-    free(ag->undo_json);
-    ag->undo_json = NULL;
+    transcript_truncate(&ag->transcript, 0);    /* also resets compact_from */
+    free(ag->transcript.undo_json);
+    ag->transcript.undo_json = NULL;
     approval_reset(&ag->approval);
 }
 
 void agent_cleanup(agent_t *ag)
 {
-    truncate_messages(ag, 0);
-    free(ag->msgs);
-    free(ag->undo_json);
+    agent_reset(ag);
+    free(ag->transcript.msgs);
     free(ag->req_prefix);
     free(ag->req_suffix);
     free(ag->system_prompt);
-    ag->msgs = NULL;
-    ag->msgs_cap = 0;
-    ag->undo_json = NULL;
+    ag->transcript.msgs = NULL;
+    ag->transcript.cap = 0;
     ag->req_prefix = NULL;
     ag->req_suffix = NULL;
     ag->system_prompt = NULL;
@@ -592,33 +622,28 @@ const char *agent_error(const agent_t *ag)
     return ag->error[0] ? ag->error : "Unknown error";
 }
 
-int agent_run(agent_t *ag, const char *user_text)
+/*
+ * Start a turn: add the user's text to the transcript. If the previous
+ * turn ended on tool results that were never sent (declined, interrupted),
+ * the text joins that user message, since the API requires user/assistant
+ * alternation; the message it replaced is kept in undo_json. *mark is
+ * where the turn starts, for turn_rollback.
+ */
+static int turn_begin(agent_t *ag, const char *user_text, int *mark)
 {
-    int mark;
-    int merged;
-    int tools_ran;
-    int iter;
-    int rc;
+    transcript_t *t = &ag->transcript;
+    cJSON *msg;
+    cJSON *content;
 
-    ag->error[0] = '\0';
-    util_clear_interrupt();
-    drop_compacted(ag);
-
-    /*
-     * If the previous turn ended on tool results that were never sent
-     * (declined, interrupted), the new text joins that user message:
-     * the API requires user/assistant alternation.
-     */
-    mark = ag->nmsgs;
-    merged = 0;
-    free(ag->undo_json);
-    ag->undo_json = NULL;
-    if (last_is_user(ag)) {
+    *mark = t->n;
+    free(t->undo_json);
+    t->undo_json = NULL;
+    if (transcript_last_is_user(t)) {
         /* Rare: re-parse the last message, add the text, print it again. */
-        agent_msg_t *m = &ag->msgs[ag->nmsgs - 1];
-        cJSON *msg = cJSON_Parse(m->json);
-        cJSON *content = cJSON_GetObjectItem(msg, "content");
+        transcript_msg_t *m = &t->msgs[t->n - 1];
         char *json = NULL;
+        msg = cJSON_Parse(m->json);
+        content = cJSON_GetObjectItem(msg, "content");
         if (cJSON_IsArray(content)) {
             cJSON_AddItemToArray(content, text_block(user_text));
             json = cJSON_PrintUnformatted(msg);
@@ -628,28 +653,64 @@ int agent_run(agent_t *ag, const char *user_text)
             util_strncpy_safe(ag->error, "Out of memory", sizeof(ag->error));
             return AGENT_ERR;
         }
-        ag->undo_json = m->json;
+        t->undo_json = m->json;
         m->json = json;
         m->len = strlen(json);
-        merged = 1;
-    } else {
-        cJSON *msg = cJSON_CreateObject();
-        cJSON *content;
-        cJSON_AddStringToObject(msg, "role", "user");
-        content = cJSON_AddArrayToObject(msg, "content");
-        cJSON_AddItemToArray(content, text_block(user_text));
-        if (log_take(ag, msg, 1) != 0) return AGENT_ERR;
+        return AGENT_OK;
     }
-    tools_ran = 0;
+    msg = user_message(&content);
+    cJSON_AddItemToArray(content, text_block(user_text));
+    return transcript_append_and_free(ag, msg, 1) == 0 ? AGENT_OK : AGENT_ERR;
+}
+
+/*
+ * A turn failed. Nothing ran: forget the whole turn, so the next attempt
+ * starts clean. Something ran: the transcript must keep those results; if
+ * it ends on an assistant message, drop it (it may hold unanswered tool
+ * calls).
+ */
+static void turn_rollback(agent_t *ag, int mark, int tools_ran)
+{
+    transcript_t *t = &ag->transcript;
+
+    if (!tools_ran) {
+        transcript_truncate(t, mark);
+        if (t->undo_json != NULL) {
+            transcript_msg_t *m = &t->msgs[t->n - 1];
+            free(m->json);
+            m->json = t->undo_json;
+            m->len = strlen(m->json);
+            t->undo_json = NULL;
+        }
+    } else if (t->n > 0 && !transcript_last_is_user(t)) {
+        transcript_truncate(t, t->n - 1);
+    }
+}
+
+int agent_run(agent_t *ag, const char *user_text)
+{
+    transcript_t *t = &ag->transcript;
+    int mark;
+    int tools_ran = 0;
+    int iter;
+    int rc;
+
+    ag->error[0] = '\0';
+    util_clear_interrupt();
+    transcript_drop_compacted(t);
+    if (turn_begin(ag, user_text, &mark) != AGENT_OK) {
+        return AGENT_ERR;
+    }
 
     for (iter = 0; iter < ag->config->max_iterations; iter++) {
         cJSON *resp;
         cJSON *content;
         char stop_reason[32];
+        int flags;
         int stop;
 
         spinner_start(NULL);
-        rc = call_api(ag, &resp);
+        rc = call_api(ag, &resp, &flags);
         spinner_stop();
         if (rc != AGENT_OK) {
             goto fail;
@@ -660,8 +721,8 @@ int agent_run(agent_t *ag, const char *user_text)
                           tool_arg_str(resp, "stop_reason") : "", sizeof(stop_reason));
 
         if (strcmp(stop_reason, "refusal") == 0) {
-            /* Never run tools from a refused turn, and keep it out of history. */
-            if (!ag->streamed) print_text_blocks(cJSON_GetObjectItem(resp, "content"));
+            /* Never run tools from a refused turn, and keep it out of the transcript. */
+            if (!(flags & API_F_SHOWN)) print_text_blocks(cJSON_GetObjectItem(resp, "content"));
             cJSON_Delete(resp);
             util_strncpy_safe(ag->error, "The model declined to continue with this request.",
                               sizeof(ag->error));
@@ -677,7 +738,7 @@ int agent_run(agent_t *ag, const char *user_text)
             int r;
             cJSON_AddStringToObject(msg, "role", "assistant");
             cJSON_AddItemToObject(msg, "content", content);
-            r = log_append(ag, msg, 0);
+            r = transcript_append(t, msg, 0);
             cJSON_DetachItemViaPointer(msg, content);
             cJSON_Delete(msg);
             if (r != 0) {
@@ -688,9 +749,9 @@ int agent_run(agent_t *ag, const char *user_text)
             }
         }
         if (has_compaction(content)) {
-            ag->compact_from = ag->nmsgs - 1;   /* later requests start here */
+            t->compact_from = t->n - 1;     /* later requests start here */
         }
-        if (!ag->streamed) print_text_blocks(content);
+        if (!(flags & API_F_SHOWN)) print_text_blocks(content);
 
         if (strcmp(stop_reason, "pause_turn") == 0) {
             cJSON_Delete(content);
@@ -698,7 +759,8 @@ int agent_run(agent_t *ag, const char *user_text)
         }
 
         if (strcmp(stop_reason, "max_tokens") == 0 ||
-            (ag->bad_tool_input && has_tool_use(content))) {
+            ((flags & API_F_BAD_INPUT) && has_tool_use(content))) {
+            cJSON *refused;
             if (!has_tool_use(content)) {
                 cJSON_Delete(content);
                 printf("%s[response cut off: max_tokens (%d) reached; "
@@ -707,27 +769,14 @@ int agent_run(agent_t *ag, const char *user_text)
                 return AGENT_OK;
             }
             /* The last tool call may be incomplete: answer all without running. */
-            {
-                cJSON *msg = cJSON_CreateObject();
-                cJSON *results;
-                const cJSON *b;
-                cJSON_AddStringToObject(msg, "role", "user");
-                results = cJSON_AddArrayToObject(msg, "content");
-                cJSON_ArrayForEach(b, content) {
-                    const char *t = tool_arg_str(b, "type");
-                    const char *id = tool_arg_str(b, "id");
-                    if (t && id && strcmp(t, "tool_use") == 0) {
-                        cJSON_AddItemToArray(results, tool_result_block(id,
-                            "Not run: your response hit max_tokens, so this call may be "
-                            "incomplete. Retry with smaller steps (e.g. shorter file "
-                            "content, several edits).", 1));
-                    }
-                }
-                cJSON_Delete(content);
-                if (log_take(ag, msg, 1) != 0) {
-                    rc = AGENT_ERR;
-                    goto fail;
-                }
+            refused = refuse_tool_calls(content,
+                "Not run: your response hit max_tokens, so this call may be "
+                "incomplete. Retry with smaller steps (e.g. shorter file "
+                "content, several edits).");
+            cJSON_Delete(content);
+            if (transcript_append_and_free(ag, refused, 1) != 0) {
+                rc = AGENT_ERR;
+                goto fail;
             }
             printf("%s[response cut off at max_tokens; asking the model to retry "
                    "in smaller steps]%s\n", term_c(C_YELLOW), term_c(C_RESET));
@@ -743,13 +792,13 @@ int agent_run(agent_t *ag, const char *user_text)
         {
             cJSON *results = run_tools(ag, content, &stop, &tools_ran);
             cJSON_Delete(content);
-            if (log_take(ag, results, 1) != 0) {
+            if (transcript_append_and_free(ag, results, 1) != 0) {
                 rc = AGENT_ERR;
                 goto fail;
             }
         }
         if (stop) {
-            /* Results stay in history; the next message is merged into them. */
+            /* Results stay in the transcript; the next message is merged into them. */
             if (util_interrupted()) return AGENT_INTERRUPTED;
             return AGENT_OK;
         }
@@ -761,23 +810,7 @@ int agent_run(agent_t *ag, const char *user_text)
     return AGENT_ERR;
 
 fail:
-    /*
-     * Nothing ran: forget the whole turn, so the next attempt starts clean.
-     * Something ran: the transcript must keep those results. If it ends on
-     * an assistant message, drop it (it may hold unanswered tool calls).
-     */
-    if (!tools_ran) {
-        truncate_messages(ag, mark);
-        if (merged && ag->undo_json != NULL) {
-            agent_msg_t *m = &ag->msgs[ag->nmsgs - 1];
-            free(m->json);
-            m->json = ag->undo_json;
-            m->len = strlen(m->json);
-            ag->undo_json = NULL;
-        }
-    } else if (ag->nmsgs > 0 && !last_is_user(ag)) {
-        truncate_messages(ag, ag->nmsgs - 1);
-    }
+    turn_rollback(ag, mark, tools_ran);
     if (rc == AGENT_INTERRUPTED) {
         util_strncpy_safe(ag->error, "Interrupted", sizeof(ag->error));
     }
