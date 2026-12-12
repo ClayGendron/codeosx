@@ -272,6 +272,11 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root)
     } else if (strcmp(dt, "signature_delta") == 0) {
         field = "signature";
         s = str_of(delta, "signature");
+    } else if (strcmp(dt, "compaction_delta") == 0) {
+        /* The whole summary in one delta; null when none was written. */
+        field = "content";
+        s = str_of(delta, "content");
+        if (s == NULL) return 0;
     } else if (strcmp(dt, "citations_delta") == 0) {
         cJSON *cit = cJSON_DetachItemFromObjectCaseSensitive(delta, "citation");
         cJSON *arr = cJSON_GetObjectItemCaseSensitive(block, "citations");

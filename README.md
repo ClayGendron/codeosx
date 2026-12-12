@@ -92,6 +92,7 @@ All configuration is through environment variables.
 | `CODEOSX_STREAM` | 1 | Show the reply as it is generated; `0` waits for the whole reply |
 | `CODEOSX_FSYNC` | 1 | `1`: fsync each written file; `0`: skip (faster); `full`: also flush the drive cache |
 | `CODEOSX_FALLBACKS` | 1 | Server-side model fallback when the model is overloaded; `0` disables |
+| `CODEOSX_COMPACT_AT` | 500000 | Input tokens at which the API summarises older turns (it counts, CodeOSX doesn't); `0` disables, minimum 50000 |
 | `CODEOSX_CA_FILE` | | Extra PEM trust anchors (falls back to `SSL_CERT_FILE`); needed behind a TLS-intercepting proxy |
 | `NO_COLOR` | | Any value turns off colour |
 

@@ -16,6 +16,9 @@
  *   CODEOSX_FSYNC            default 1 (fsync before rename); 0 none; full = F_FULLFSYNC
  *   CODEOSX_FALLBACKS        default 1: let the API fall back to another model
  *                            when the requested one is overloaded; 0 disables
+ *   CODEOSX_COMPACT_AT       default 500000: the API summarises older turns once
+ *                            a request's input reaches this many tokens (it
+ *                            counts them, we never do); 0 disables, minimum 50000
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -130,6 +133,10 @@ int config_load(config_t *config)
         else if (f != NULL && strcmp(f, "full") == 0) config->fsync_mode = 2;
     }
     config->stream = env_int("CODEOSX_STREAM", 1, 0, 1);
+    config->compact_at = env_int("CODEOSX_COMPACT_AT", DEFAULT_COMPACT_AT, 0, 100000000);
+    if (config->compact_at > 0 && config->compact_at < 50000) {
+        config->compact_at = 50000;             /* the API's minimum trigger */
+    }
 
     ca = getenv("CODEOSX_CA_FILE");
     if (ca == NULL || *ca == '\0') {

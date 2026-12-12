@@ -23,6 +23,9 @@ Nothing has been released yet. This is the state of the tree.
 - System prompt with OS, working directory and date; prompt caching; server-side model fallback
   (`CODEOSX_FALLBACKS=0` disables).
 - `-p` one-shot mode, `--yes`, `/clear`, `/auto`, `/usage`; Ctrl-C interrupts a turn.
+- Long sessions compact: the API summarises older turns once a request's input reaches 500K
+  tokens (server-side compaction, `CODEOSX_COMPACT_AT`). Later requests start at the summary
+  and the older messages are freed.
 
 ### Network
 - New socket/TLS layer with idle timeouts; minimal BearSSL TLS 1.2 profile.

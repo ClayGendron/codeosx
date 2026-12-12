@@ -63,3 +63,4 @@ CLAUDE.md
 
 # Agent worktrees
 .claude/worktrees/
+__pycache__/

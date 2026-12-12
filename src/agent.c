@@ -24,6 +24,14 @@ static const char *FALLBACK_MODELS[] = {
 };
 #define FALLBACK_BETA "server-side-fallback-2026-07-01"
 
+/* Models that accept server-side compaction at a token threshold (beta). */
+static const char *COMPACT_MODELS[] = {
+    "claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1",
+    "claude-fable-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
+    "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", NULL
+};
+#define COMPACT_BETA "compact-2026-01-12"
+
 /* ------------------------------------------------------------------ */
 /* System prompt                                                       */
 /* ------------------------------------------------------------------ */
@@ -152,6 +160,39 @@ static void truncate_messages(agent_t *ag, int keep)
         free(ag->msgs[ag->nmsgs].json);
         ag->msgs[ag->nmsgs].json = NULL;
     }
+    if (ag->compact_from >= ag->nmsgs) {
+        ag->compact_from = 0;   /* rolled back; any older block is ahead of it */
+    }
+}
+
+/*
+ * The API ignores everything before a compaction block, so free it. Done
+ * between turns only, where no rollback can reach back past it.
+ */
+static void drop_compacted(agent_t *ag)
+{
+    int i;
+    int n = ag->compact_from;
+
+    if (n <= 0) return;
+    for (i = 0; i < n; i++) free(ag->msgs[i].json);
+    memmove(ag->msgs, ag->msgs + n, sizeof(agent_msg_t) * (ag->nmsgs - n));
+    ag->nmsgs -= n;
+    ag->compact_from = 0;
+}
+
+/* 1 if content holds a compaction block with a summary. */
+static int has_compaction(const cJSON *content)
+{
+    const cJSON *b;
+    cJSON_ArrayForEach(b, content) {
+        const char *t = tool_arg_str(b, "type");
+        if (t != NULL && strcmp(t, "compaction") == 0
+            && cJSON_IsString(cJSON_GetObjectItem(b, "content"))) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static cJSON *text_block(const char *text)
@@ -172,13 +213,19 @@ static cJSON *tool_result_block(const char *id, const char *text, int is_error)
     return b;
 }
 
-static int model_has_fallback(const char *model)
+static int model_in(const char *model, const char *const *list)
 {
     int i;
-    for (i = 0; FALLBACK_MODELS[i] != NULL; i++) {
-        if (strcmp(model, FALLBACK_MODELS[i]) == 0) return 1;
+    for (i = 0; list[i] != NULL; i++) {
+        if (strcmp(model, list[i]) == 0) return 1;
     }
     return 0;
+}
+
+static void add_beta(agent_t *ag, const char *name)
+{
+    if (ag->beta[0] != '\0') strcat(ag->beta, ",");
+    strcat(ag->beta, name);
 }
 
 /* ------------------------------------------------------------------ */
@@ -196,6 +243,7 @@ static int build_frame(agent_t *ag)
     static const char SUFFIX[] = "],\"cache_control\":{\"type\":\"ephemeral\"}";
     static const char FALLBACK[] = ",\"fallbacks\":\"default\"";
     static const char STREAM[] = ",\"stream\":true";
+    char compact[160];
 
     tools = registry_tools_json(ag->registry);
     o = cJSON_CreateObject();
@@ -222,16 +270,27 @@ static int build_frame(agent_t *ag)
     memcpy(ag->req_prefix + n - 1, MSGS, sizeof(MSGS));
     ag->req_prefix_len = n - 1 + sizeof(MSGS) - 1;
 
-    ag->beta = NULL;
-    ag->req_suffix = (char *)malloc(sizeof(SUFFIX) + sizeof(FALLBACK) + sizeof(STREAM) + 1);
+    compact[0] = '\0';
+    if (ag->config->compact_at > 0 && model_in(ag->config->model, COMPACT_MODELS)) {
+        sprintf(compact, ",\"context_management\":{\"edits\":[{\"type\":"
+                "\"compact_20260112\",\"trigger\":{\"type\":\"input_tokens\","
+                "\"value\":%ld}}]}", ag->config->compact_at);
+    }
+    ag->beta[0] = '\0';
+    ag->req_suffix = (char *)malloc(sizeof(SUFFIX) + sizeof(FALLBACK) + sizeof(STREAM)
+                                    + strlen(compact) + 1);
     if (ag->req_suffix == NULL) return -1;
     strcpy(ag->req_suffix, SUFFIX);
     if (ag->config->stream) {
         strcat(ag->req_suffix, STREAM);
     }
-    if (ag->config->fallbacks && model_has_fallback(ag->config->model)) {
+    if (ag->config->fallbacks && model_in(ag->config->model, FALLBACK_MODELS)) {
         strcat(ag->req_suffix, FALLBACK);
-        ag->beta = FALLBACK_BETA;
+        add_beta(ag, FALLBACK_BETA);
+    }
+    if (compact[0] != '\0') {
+        strcat(ag->req_suffix, compact);
+        add_beta(ag, COMPACT_BETA);
     }
     strcat(ag->req_suffix, "}");
     ag->req_suffix_len = strlen(ag->req_suffix);
@@ -246,6 +305,8 @@ static void ui_block_start(void *ctx, int index, const char *type)
     if (strcmp(type, "tool_use") == 0) {
         /* Tool input can take a while to stream (e.g. a whole file). */
         cli_spinner_start("Preparing tool call");
+    } else if (strcmp(type, "compaction") == 0) {
+        cli_spinner_start("Compacting context");
     }
 }
 
@@ -279,7 +340,7 @@ static int call_api(agent_t *ag, cJSON **response)
     *response = NULL;
     ag->streamed = 0;
     ag->bad_tool_input = 0;
-    /* prefix, messages separated by ",", suffix */
+    /* prefix, messages from the last compaction on, separated by ",", suffix */
     pieces = (http_piece_t *)malloc(sizeof(http_piece_t) * (2 * ag->nmsgs + 2));
     if (pieces == NULL) {
         util_strncpy_safe(ag->error, "Out of memory building the request",
@@ -289,8 +350,8 @@ static int call_api(agent_t *ag, cJSON **response)
     np = 0;
     pieces[np].data = ag->req_prefix;
     pieces[np++].len = ag->req_prefix_len;
-    for (i = 0; i < ag->nmsgs; i++) {
-        if (i > 0) {
+    for (i = ag->compact_from; i < ag->nmsgs; i++) {
+        if (i > ag->compact_from) {
             pieces[np].data = ",";
             pieces[np++].len = 1;
         }
@@ -303,7 +364,8 @@ static int call_api(agent_t *ag, cJSON **response)
     if (ag->config->debug) {
         total = 0;
         for (i = 0; i < np; i++) total += (unsigned long)pieces[i].len;
-        fprintf(stderr, "[debug] request: %lu bytes, %d messages\n", total, ag->nmsgs);
+        fprintf(stderr, "[debug] request: %lu bytes, %d messages\n", total,
+                ag->nmsgs - ag->compact_from);
     }
 
     {
@@ -314,7 +376,7 @@ static int call_api(agent_t *ag, cJSON **response)
         cb.on_block_start = ui_block_start;
         cb.on_text = ui_text;
         cb.on_block_stop = ui_block_stop;
-        rc = api_messages(pieces, np, ag->beta, &cb, response, &flags,
+        rc = api_messages(pieces, np, ag->beta[0] ? ag->beta : NULL, &cb, response, &flags,
                           ag->error, sizeof(ag->error));
         free(pieces);
         if (cli_md_stream_active()) {
@@ -335,10 +397,17 @@ static int call_api(agent_t *ag, cJSON **response)
     return AGENT_OK;
 }
 
+static long num_of(const cJSON *o, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItem(o, key);
+    return cJSON_IsNumber(v) ? (long)v->valuedouble : 0;
+}
+
 static void note_usage(agent_t *ag, const cJSON *resp)
 {
     const cJSON *u = cJSON_GetObjectItem(resp, "usage");
     const cJSON *m = cJSON_GetObjectItem(resp, "model");
+    const cJSON *it;
     long in = 0, out = 0, cr = 0, cw = 0;
     const cJSON *v;
 
@@ -351,6 +420,23 @@ static void note_usage(agent_t *ag, const cJSON *resp)
         if (cJSON_IsNumber(v)) cr = (long)v->valuedouble;
         v = cJSON_GetObjectItem(u, "cache_creation_input_tokens");
         if (cJSON_IsNumber(v)) cw = (long)v->valuedouble;
+    }
+    /*
+     * With compaction, usage.iterations lists the summarising pass too; the
+     * top-level counts leave it out. Bill-accurate totals sum the iterations.
+     */
+    it = cJSON_IsObject(u) ? cJSON_GetObjectItem(u, "iterations") : NULL;
+    if (cJSON_IsArray(it)) {
+        const cJSON *e;
+        cJSON_ArrayForEach(e, it) {
+            const char *t = tool_arg_str(e, "type");
+            if (t != NULL && strcmp(t, "compaction") == 0) {
+                in += num_of(e, "input_tokens");
+                out += num_of(e, "output_tokens");
+                printf("%s[context compacted: %ld input tokens summarised]%s\n",
+                       display_c(C_DIM), num_of(e, "input_tokens"), display_c(C_RESET));
+            }
+        }
     }
     ag->usage_in += in + cr + cw;
     ag->usage_out += out;
@@ -477,6 +563,7 @@ int agent_init(agent_t *ag, config_t *config, tool_registry_t *registry)
 void agent_reset(agent_t *ag)
 {
     truncate_messages(ag, 0);
+    ag->compact_from = 0;
     free(ag->undo_json);
     ag->undo_json = NULL;
     approval_reset(&ag->approval);
@@ -513,6 +600,7 @@ int agent_run(agent_t *ag, const char *user_text)
 
     ag->error[0] = '\0';
     util_clear_interrupt();
+    drop_compacted(ag);
 
     /*
      * If the previous turn ended on tool results that were never sent
@@ -596,6 +684,9 @@ int agent_run(agent_t *ag, const char *user_text)
                 rc = AGENT_ERR;
                 goto fail;
             }
+        }
+        if (has_compaction(content)) {
+            ag->compact_from = ag->nmsgs - 1;   /* later requests start here */
         }
         if (!ag->streamed) print_text_blocks(content);
 

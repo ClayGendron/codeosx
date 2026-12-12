@@ -3,7 +3,8 @@
  *
  * The conversation is kept as the exact JSON the API returned (thinking
  * blocks included) and is only ever appended to, except that a turn which
- * failed before any tool ran is rolled back as if it never happened.
+ * failed before any tool ran is rolled back as if it never happened, and
+ * that messages before a server-side compaction block are dropped.
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -39,7 +40,10 @@ typedef struct {
     size_t req_prefix_len;
     char *req_suffix;       /* ],"cache_control":..} */
     size_t req_suffix_len;
-    const char *beta;       /* anthropic-beta header or NULL */
+    char beta[96];          /* anthropic-beta header value, "" for none */
+    int compact_from;       /* newest message holding a compaction block:
+                               requests start there; older ones are freed
+                               at the next turn */
     char *system_prompt;
     long usage_in;          /* totals for /cost-style reporting */
     long usage_out;

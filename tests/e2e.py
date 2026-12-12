@@ -225,7 +225,70 @@ def plain_reply():
 def fallbacks_disabled():
     r = Run([msg([text("ok")])], env={"CODEOSX_FALLBACKS": "0"})
     h, body = r.requests[0]
-    check("fallbacks" not in body and "anthropic-beta" not in h, "no fallback", r)
+    check("fallbacks" not in body and "fallback" not in h.get("anthropic-beta", ""),
+          "no fallback", r)
+    r.cleanup()
+
+
+COMPACT = {"type": "compaction", "content": "Summary: the user asked for X; we did Y."}
+
+
+def compact_edit(body):
+    edits = body.get("context_management", {}).get("edits", [])
+    return edits[0] if edits else None
+
+
+@test
+def compaction_requested_at_500k_by_default():
+    r = Run([msg([text("ok")])])
+    h, body = r.requests[0]
+    e = compact_edit(body)
+    check(e == {"type": "compact_20260112",
+                "trigger": {"type": "input_tokens", "value": 500000}}, "compaction edit", r)
+    check("compact-2026-01-12" in h.get("anthropic-beta", ""), "compaction beta header", r)
+    check("fallback" in h.get("anthropic-beta", ""), "fallback beta kept", r)
+    r.cleanup()
+
+
+@test
+def compaction_threshold_env_and_off():
+    r = Run([msg([text("ok")])], env={"CODEOSX_COMPACT_AT": "1000"})
+    check(compact_edit(r.requests[0][1])["trigger"]["value"] == 50000, "clamped to minimum", r)
+    r.cleanup()
+    r = Run([msg([text("ok")])], env={"CODEOSX_COMPACT_AT": "0"})
+    h, body = r.requests[0]
+    check("context_management" not in body and "compact" not in h.get("anthropic-beta", ""),
+          "off", r)
+    r.cleanup()
+    r = Run([msg([text("ok")])], env={"CODEOSX_MODEL": "claude-haiku-4-5"})
+    check("context_management" not in r.requests[0][1], "not sent to unsupported model", r)
+    r.cleanup()
+
+
+@test
+def compaction_block_starts_later_requests():
+    first = msg([COMPACT, text("running"), tool("bash", {"command": "echo hi"})], "tool_use")
+    first["json"]["usage"]["iterations"] = [
+        {"type": "compaction", "input_tokens": 512345, "output_tokens": 3000},
+        {"type": "message", "input_tokens": 9000, "output_tokens": 5}]
+    r = Run([first, msg([text("done")])])
+    check(r.code == 0, "exit 0", r)
+    msgs = r.requests[1][1]["messages"]
+    check(len(msgs) == 2, "history before the compaction block not sent", r)
+    check(msgs[0]["role"] == "assistant" and msgs[0]["content"][0] == COMPACT,
+          "compaction message first, verbatim", r)
+    check(msgs[1]["role"] == "user" and r.results(1), "tool results follow", r)
+    check("context compacted: 512345" in r.out, "user is told", r)
+    r.cleanup()
+
+
+@test
+def empty_compaction_block_is_not_a_cut_point():
+    empty = {"type": "compaction", "content": None}
+    r = Run([msg([empty, text("running"), tool("bash", {"command": "true"})], "tool_use"),
+             msg([text("done")])])
+    msgs = r.requests[1][1]["messages"]
+    check(len(msgs) == 3 and msgs[0]["role"] == "user", "full history still sent", r)
     r.cleanup()
 
 

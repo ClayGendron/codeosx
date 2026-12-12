@@ -110,6 +110,13 @@ def message_events(msg, opt):
                 ev.append(("content_block_delta", {"type": "content_block_delta", "index": i,
                                                    "delta": {"type": "input_json_delta",
                                                              "partial_json": p}}))
+        elif t == "compaction":     # the whole summary in a single delta
+            ev.append(("content_block_start", {"type": "content_block_start", "index": i,
+                                               "content_block": {"type": "compaction",
+                                                                 "content": None}}))
+            ev.append(("content_block_delta", {"type": "content_block_delta", "index": i,
+                                               "delta": {"type": "compaction_delta",
+                                                         "content": b.get("content")}}))
         else:   # redacted_thinking, server tool blocks: whole in the start event
             ev.append(("content_block_start", {"type": "content_block_start", "index": i,
                                                "content_block": b}))

@@ -20,6 +20,7 @@
 #define DEFAULT_MAX_RETRIES     4
 #define DEFAULT_TIMEOUT_S       600     /* idle: no bytes from the server for this long */
 #define DEFAULT_BASH_TIMEOUT_S  120
+#define DEFAULT_COMPACT_AT      500000  /* input tokens, counted by the API */
 
 typedef struct {
     char api_key[MAX_API_KEY_LEN];
@@ -36,6 +37,7 @@ typedef struct {
     int fsync_mode;         /* FILES_SYNC_*: CODEOSX_FSYNC=0|1|full */
     int fallbacks;          /* server-side model fallback (CODEOSX_FALLBACKS) */
     int stream;             /* SSE streaming responses (CODEOSX_STREAM, default 1) */
+    long compact_at;        /* input tokens that trigger server-side compaction; 0 off */
     int auto_approve;       /* skip approval prompts (--yes) */
     int debug;              /* debug output to stderr (--debug) */
 } config_t;
