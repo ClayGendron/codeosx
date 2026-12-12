@@ -314,15 +314,19 @@ static int read_hidden(const char *prompt, char *buf, size_t size)
     int have = tcgetattr(0, &old) == 0;
     int ok;
 
-    fputs(prompt, stdout);
-    fflush(stdout);
+    /*
+     * Echo off before the prompt appears, and never TCSAFLUSH: that drops
+     * input already typed, so a fast paste would be lost and we would wait.
+     */
     if (have) {
         quiet = old;
         quiet.c_lflag &= ~(tcflag_t)ECHO;
-        tcsetattr(0, TCSAFLUSH, &quiet);
+        tcsetattr(0, TCSANOW, &quiet);
     }
+    fputs(prompt, stdout);
+    fflush(stdout);
     ok = fgets(buf, (int)size, stdin) != NULL && !util_interrupted();
-    if (have) tcsetattr(0, TCSAFLUSH, &old);
+    if (have) tcsetattr(0, TCSANOW, &old);
     fputs("\n", stdout);
     if (!ok) {
         clearerr(stdin);
