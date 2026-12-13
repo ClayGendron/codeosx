@@ -57,18 +57,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build (warnings are errors)
         run: make -j4 CFLAGS=-Werror
-      - name: Offline tests (including the real Keychain)
-        run: CODEOSX_TEST_KEYCHAIN=1 make test
+      - name: Offline tests
+        run: make test
       - name: Universal release binary
         run: |
           make release
           lipo -info build/codeosx
           ls -l build/codeosx
-      - name: Size gate (universal binary, both slices)
+      - name: Size gate (each slice under 128 KiB)
         run: |
-          size=$(stat -f %z build/codeosx)
-          echo "universal binary: $size bytes"
-          test "$size" -le 600000
+          for f in build/codeosx-arm64 build/codeosx-x86_64; do
+            size=$(stat -f %z $f); echo "$f: $size bytes"; test "$size" -lt 131072
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: codeosx-macos-universal

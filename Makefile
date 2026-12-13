@@ -4,17 +4,20 @@
 #   make OLD=1           for old toolchains (GCC 2.95 / 3.x, Mac OS X 10.0-10.3):
 #                        no section garbage collection, no -Wextra
 #   make DEBUG=1         -O0 -g, not stripped
-#   make SANITIZE=1      DEBUG plus AddressSanitizer/UBSan (modern compilers)
-#   make LTO=1           link-time optimisation (-flto): about 4 KB smaller
-#   make TLS_SMALL=1     generic-code P-256 (~10 KB smaller, ~1.5 ms slower handshake)
+#   make SANITIZE=1      -O1 -g with AddressSanitizer/UBSan (modern compilers)
+#   make NOLTO=1         no link-time optimisation (on by default on macOS)
 #   make HARDEN=1        keep stack protector / CET / unwind tables (larger)
+#   make SYSTLS=0        macOS: no system TLS (HTTPS only through pqpipe); for
+#                        Mac OS X 10.0/10.1, whose SDKs lack SecureTransport
+#   make NW=0            macOS: SecureTransport only, no Network.framework
 #   make NOPIE=1         Linux only: non-PIE executable (no load-time relocations)
 #   make release         macOS universal binary (arm64 + x86_64), needs Xcode
-#   make test            offline tests (no network, no API key)
+#   make test            docs check, then offline tests (no network, no API key)
+#   make test-docs       docs check only: docs/ against the code (tests/docs.sh)
 #   make fuzz            fuzz targets in build/fuzz/ (test code; see fuzz/README.md)
 #   make fuzz-run        run each fuzz target for FUZZ_SECONDS (default 60)
 #   make fuzz-check      run each fuzz target over its seed corpus once
-#   make size            size report
+#   make size            size report; fails at 128 KiB (131072 bytes) or more
 #   make dist            source tarball of HEAD (build/codeosx-VERSION.tar.gz)
 #   make clean
 
@@ -47,14 +50,19 @@ ifndef HARDEN
 # protector or CET landing pads (~5 KB), no compiler ident string.
 OPT     += $(call cc_flag,-fno-asynchronous-unwind-tables) $(call cc_flag,-fno-unwind-tables)
 OPT     += $(call cc_flag,-fno-stack-protector) $(call cc_flag,-fcf-protection=none)
+OPT     += $(call cc_flag,-fomit-frame-pointer)
 CC_ONLY := $(call cc_flag,-fno-ident)
 endif
-ifdef LTO
-LTO_FLAG := $(call cc_flag,-flto=auto)
-ifeq ($(LTO_FLAG),)
-LTO_FLAG := -flto
+# Link-time optimisation: whole-program inlining and dead code (smaller).
+# Darwin only: Apple's ar and ranlib take LTO objects; GNU ar needs gcc-ar.
+ifndef NOLTO
+ifeq ($(UNAME_S),Darwin)
+OPT     += $(call ld_flag,-flto)
+# Code generation happens at link time with LTO: the outliner and tail
+# merging there (measured: x86_64 -1.3 KB, arm64 -0.1 KB; LLVM options).
+LTO_LD  := $(call ld_flag,-flto -Wl$(comma)-mllvm$(comma)-enable-machine-outliner=always)
+LTO_LD  += $(call ld_flag,-flto -Wl$(comma)-mllvm$(comma)-tail-merge-size=1)
 endif
-OPT     += $(LTO_FLAG)
 endif
 endif
 
@@ -72,7 +80,12 @@ else
 WARN    := -Wall -Wextra
 GC_C    := -ffunction-sections -fdata-sections
 ifeq ($(UNAME_S),Darwin)
-GC_LD   := -Wl,-dead_strip
+# One data segment instead of two (each costs a 16 KB page on arm64), and
+# no export table (nothing links against us).
+GC_LD   := -Wl,-dead_strip $(call ld_flag,-Wl$(comma)-no_data_const)
+GC_LD   += $(call ld_flag,-Wl$(comma)-exported_symbol$(comma)_main)
+# No function-starts table (only debuggers and profilers read it).
+GC_LD   += $(call ld_flag,-Wl$(comma)-no_function_starts)
 else
 GC_LD   := -Wl,--gc-sections
 ifndef DEBUG
@@ -86,80 +99,94 @@ endif
 endif
 endif
 
-ifdef TLS_SMALL
-TLS_DEFS := -DCODEOSX_TLS_EC=1
-endif
-
-# The saved API key goes in the Keychain on 10.6+ builds (src/apikey.c).
+# HTTPS uses the system's TLS on macOS (see src/net.c): Network.framework
+# where the compiler has blocks (clang; weak-linked, so 10.13 targets still
+# start and use SecureTransport), else SecureTransport alone. Elsewhere,
+# and with SYSTLS=0, HTTPS goes through the pqpipe program only.
+TLS_C   :=
+TLS_LD  :=
 ifeq ($(UNAME_S),Darwin)
-ifndef OLD
-SYSLIBS := -framework Security -framework CoreFoundation
+ifeq ($(SYSTLS),0)
+TLS_C   := -DCODEOSX_NO_SYSTLS
+else
+TLS_LD  := -framework Security -framework CoreFoundation
+ifneq ($(NW),0)
+TLS_C   := $(call cc_flag,-fblocks)
 endif
+ifneq ($(TLS_C),)
+TLS_LD  += -weak_framework Network
+else
+TLS_C   := -DCODEOSX_NO_NW
+endif
+endif
+# Frameworks a build does not call (arm64 has no SecureTransport) are dropped.
+TLS_LD  += $(call ld_flag,-Wl$(comma)-dead_strip_dylibs)
 endif
 
-CPPFLAGS_ALL := -Isrc -Isrc/bearssl/inc -DBUILD_EPOCH=$(EPOCH)L $(TLS_DEFS) $(CPPFLAGS)
-CFLAGS_ALL   := -std=gnu89 $(OPT) $(GC_C) $(CFLAGS)
-LDFLAGS_ALL  := $(GC_LD) $(SANLD) $(LDFLAGS) $(SYSLIBS)
+CPPFLAGS_ALL := -Isrc -DBUILD_EPOCH=$(EPOCH)L $(CPPFLAGS)
+CFLAGS_ALL   := -std=gnu89 $(OPT) $(GC_C) $(TLS_C) $(CFLAGS)
+LDFLAGS_ALL  := $(GC_LD) $(LTO_LD) $(SANLD) $(LDFLAGS) $(TLS_LD)
 
 SOURCES := src/main.c src/config.c src/apikey.c src/util.c src/cJSON.c \
-           src/net.c src/http.c src/certs.c src/api.c src/sse.c src/msgstream.c \
-           src/agent.c src/repl.c src/spinner.c src/markdown.c src/syntax.c src/term.c \
-           src/tool_approval.c src/tool_display.c \
+           src/net.c src/http.c src/api.c src/sse.c src/msgstream.c \
+           src/agent.c src/repl.c src/lineedit.c src/spinner.c src/markdown.c src/syntax.c src/term.c \
+           src/tool_display.c \
            src/tools/registry.c src/tools/files.c src/tools/shell.c \
-           src/tools/ask_user.c src/tools/ask_user_ui.c \
-           src/ui/ui_logo.c src/ui/ui_viewport.c
+           src/tools/ask_user.c src/tools/ask_user_ui.c src/strpack.c
 OBJECTS := $(SOURCES:%.c=build/obj/%.o)
 
-BEARSSL_SRC := $(wildcard src/bearssl/src/*.c src/bearssl/src/*/*.c)
-BEARSSL_OBJ := $(BEARSSL_SRC:%.c=build/obj/%.o)
-BEARSSL_LIB := build/libbearssl.a
-
-.PHONY: all clean test size release dist fuzz fuzz-run fuzz-check FORCE
+.PHONY: all clean test test-docs size release dist fuzz fuzz-run fuzz-check FORCE
 
 all: $(TARGET)
 
-$(TARGET): $(OBJECTS) $(BEARSSL_LIB)
-	$(CC) $(CFLAGS_ALL) -o $@ $(OBJECTS) $(BEARSSL_LIB) $(LDFLAGS_ALL)
+$(TARGET): $(OBJECTS)
+	$(CC) $(CFLAGS_ALL) -o $@ $(OBJECTS) $(LDFLAGS_ALL)
 ifdef STRIP
 	strip $@
 endif
 ifeq ($(UNAME_S),Darwin)
-	@# arm64 binaries must be signed to run; ad-hoc is enough.
-	@if [ "`uname -m`" = "arm64" ]; then codesign -s - -f $@ 2>/dev/null || true; fi
+	@# arm64 binaries must be signed to run. The linker's ad-hoc signature
+	@# survives strip (1.5 KB); codesign -f would write an 18 KB one. Other
+	@# architectures (x86_64 built on an arm64 Mac) need no signature.
+	@if lipo -info $@ 2>/dev/null | grep -q arm64; then codesign -v $@ 2>/dev/null || codesign -s - -f $@ 2>/dev/null || true; fi
 endif
-
-build/obj/src/bearssl/%.o: src/bearssl/%.c
-	@mkdir -p $(dir $@)
-	@$(CC) -std=gnu89 $(OPT) $(CC_ONLY) $(GC_C) -w -Isrc/bearssl/inc -Isrc/bearssl/src $(CFLAGS) -c $< -o $@
 
 build/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS_ALL) $(CFLAGS_ALL) $(CC_ONLY) $(WARN) -c $< -o $@
 
-$(BEARSSL_LIB): $(BEARSSL_OBJ)
-	@rm -f $@
-	ar rc $@ $(BEARSSL_OBJ)
-	ranlib $@
-
 # Headers are few; rebuild everything when any changes.
-$(OBJECTS): $(wildcard src/*.h src/tools/*.h src/ui/*.h) Makefile
+$(OBJECTS): $(wildcard src/*.h src/tools/*.h) Makefile
+
+# Every single-architecture binary must stay under 128 KiB.
+SIZE_LIMIT := 131072
 
 size: $(TARGET)
 	@ls -l $(TARGET) | awk '{print "binary: " $$5 " bytes"}'
 	@size $(TARGET) 2>/dev/null || true
+	@if lipo -info $(TARGET) 2>/dev/null | grep -q '^Architectures'; then exit 0; fi; \
+	 n=`wc -c < $(TARGET)`; if [ $$n -ge $(SIZE_LIMIT) ]; then \
+	     echo "$(TARGET): $$n bytes, over the $(SIZE_LIMIT)-byte limit"; exit 1; fi
 
 # Universal build for modern Macs: arm64 (macOS 11+) and x86_64 (10.13+).
 release:
 	$(MAKE) clean
 	$(MAKE) CFLAGS="-arch arm64 -mmacosx-version-min=11.0" LDFLAGS="-arch arm64 -mmacosx-version-min=11.0" TARGET=build/codeosx-arm64
-	rm -rf build/obj build/libbearssl.a
+	rm -rf build/obj
 	$(MAKE) CFLAGS="-arch x86_64 -mmacosx-version-min=10.13" LDFLAGS="-arch x86_64 -mmacosx-version-min=10.13" TARGET=build/codeosx-x86_64
 	lipo -create -output build/codeosx build/codeosx-arm64 build/codeosx-x86_64
-	codesign -s - -f build/codeosx
-	@ls -l build/codeosx
+	@# The objects are x86_64 now; drop them so a plain make starts clean.
+	rm -rf build/obj
+	@ls -l build/codeosx build/codeosx-arm64 build/codeosx-x86_64
+	@for f in build/codeosx-arm64 build/codeosx-x86_64; do n=`wc -c < $$f`; \
+	     if [ $$n -ge $(SIZE_LIMIT) ]; then echo "$$f: $$n bytes, over the limit"; exit 1; fi; done
 
 test: $(TARGET)
-	@sh tests/run.sh
+	@sh tests/docs.sh $(TARGET)
+	@sh tests/run.sh $(TARGET)
+
+test-docs: $(TARGET)
+	@sh tests/docs.sh $(TARGET)
 
 dist:
 	@mkdir -p build
@@ -203,11 +230,11 @@ FUZZ_MAIN   := $(FUZZ_DIR)/obj/fuzz/driver.o
 endif
 
 FUZZ_CFLAGS  := -std=gnu89 -O1 -g -fno-omit-frame-pointer $(FUZZ_SAN) $(CFLAGS)
-FUZZ_CPP     := -Isrc -Isrc/bearssl/inc -Ifuzz -DBUILD_EPOCH=$(EPOCH)L $(TLS_DEFS) $(CPPFLAGS)
-FUZZ_LIB_SRC := $(filter-out src/main.c,$(SOURCES))
+FUZZ_CPP     := -Isrc -Ifuzz -DBUILD_EPOCH=$(EPOCH)L $(CPPFLAGS)
+# fuzz_http defines the net_* functions itself (net.c is not under test).
+FUZZ_LIB_SRC := $(filter-out src/main.c src/net.c,$(SOURCES))
 FUZZ_LIB_OBJ := $(FUZZ_LIB_SRC:%.c=$(FUZZ_DIR)/obj/%.o)
 FUZZ_BINS    := $(FUZZ_TARGETS:%=$(FUZZ_DIR)/fuzz_%)
-FUZZ_BEARSSL_OBJ := $(BEARSSL_SRC:%.c=$(FUZZ_DIR)/obj/%.o)
 
 fuzz: $(FUZZ_BINS)
 
@@ -221,10 +248,6 @@ $(FUZZ_STAMP): FORCE
 FORCE:
 
 # Library code under test: instrumented for coverage.
-$(FUZZ_DIR)/obj/src/bearssl/%.o: src/bearssl/%.c
-	@mkdir -p $(dir $@)
-	@$(CC) -std=gnu89 -O1 -w -Isrc/bearssl/inc -Isrc/bearssl/src $(CFLAGS) -c $< -o $@
-
 $(FUZZ_DIR)/obj/src/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(FUZZ_CPP) $(FUZZ_CFLAGS) $(FUZZ_COV) $(WARN) -c $< -o $@
@@ -247,22 +270,16 @@ $(FUZZ_DIR)/libcodeosx.a: $(FUZZ_LIB_OBJ)
 	@ar rc $@ $(FUZZ_LIB_OBJ)
 	ranlib $@
 
-$(FUZZ_DIR)/libbearssl.a: $(FUZZ_BEARSSL_OBJ)
-	@rm -f $@
-	@ar rc $@ $(FUZZ_BEARSSL_OBJ)
-	ranlib $@
-
 .SECONDARY: $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o)
 
-# fuzz_http defines the net_* functions itself, so net.o is never pulled in.
 $(FUZZ_DIR)/fuzz_%: $(FUZZ_DIR)/obj/fuzz/fuzz_%.o $(FUZZ_DIR)/obj/fuzz/common.o $(FUZZ_MAIN) \
-                    $(FUZZ_DIR)/libcodeosx.a $(FUZZ_DIR)/libbearssl.a
+                    $(FUZZ_DIR)/libcodeosx.a
 	$(CC) $(FUZZ_CFLAGS) $(FUZZ_LDMAIN) -o $@ $< $(FUZZ_DIR)/obj/fuzz/common.o $(FUZZ_MAIN) \
-	    $(FUZZ_DIR)/libcodeosx.a $(FUZZ_DIR)/libbearssl.a $(LDFLAGS)
+	    $(FUZZ_DIR)/libcodeosx.a $(LDFLAGS)
 
 $(FUZZ_LIB_OBJ) $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o): \
-    $(wildcard src/*.h src/tools/*.h src/ui/*.h) Makefile
-$(FUZZ_LIB_OBJ) $(FUZZ_BEARSSL_OBJ) $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o) \
+    $(wildcard src/*.h src/tools/*.h) Makefile
+$(FUZZ_LIB_OBJ) $(FUZZ_TARGETS:%=$(FUZZ_DIR)/obj/fuzz/fuzz_%.o) \
     $(FUZZ_DIR)/obj/fuzz/driver.o $(FUZZ_DIR)/obj/fuzz/common.o: $(FUZZ_STAMP)
 
 # New inputs go to build/fuzz/corpus/<target> (libFuzzer writes the first

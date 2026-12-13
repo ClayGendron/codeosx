@@ -1,0 +1,93 @@
+Here is a **summary** of the change with `inline code` and a long paragraph that should wrap at ninety columns on whole words rather than breaking words in the middle like before. Another sentence follows here to make it longer still, with a URL https://example.com/a/very/long/path/that/should/not/be/broken/at/all/even/if/it/is/longer/than/the/line.
+
+- First bullet item that is also rather long so we can see the hanging indent behaviour when it wraps onto the next line
+  - Nested bullet
+1. Numbered item
+> A quote line that is long enough to wrap around past the ninety column mark so we see the continuation bar here
+
+| Name | Description | Size |
+|------|-------------|------|
+| a | short | 1 |
+| bbbbbbbbbb | a much longer description cell | 12345 |
+
+```python
+def foo(x: int) -> str:
+    """Docstring
+    spanning lines"""
+    # comment
+    return f"value {x}" if x > 0 else None
+```
+
+```rust
+fn main<'a>(s: &'a str) -> Option<String> { let c = 'x'; /* block
+comment */ Some(String::from("hi")) }
+```
+
+```json
+{"key": "value", "n": 1.5e3, "ok": true}
+```
+
+```html
+<div class="x" id='y'><!-- c --><p>Hi &amp; bye</p></div>
+```
+
+```yaml
+- name: test
+  run: make && echo "$HOME" # comment
+```
+
+```diff
+--- a/x
++++ b/x
+@@ -1 +1 @@
+-old
++new
+```
+
+```lua
+--[[ block
+comment ]] local x = "s" -- c
+```
+```haskell
+{- nested {- c -} -} main = putStrLn "hi" -- c
+```
+```bash
+echo "${HOME}" $(date) '$x' # c ${#arr}
+```
+```sql
+SELECT a FROM t WHERE b = 'it''s' -- c
+/* block */
+```
+```makefile
+CC ?= cc
+all: build
+	$(CC) -o $@ $<
+```
+```swift
+let s = """
+multi
+""" /* a /* nested */ b */
+```
+```ocaml
+let x = (* c (* n *) *) 'a'
+```
+```powershell
+<# block #> $x = 'y' # c
+```
+```toml
+[section]
+key = """
+multi"""
+```
+```tex
+\section{Title} % comment
+```
+```objc
+@interface Foo : NSObject @end
+#define X 1 \
+  continued
+```
+```main.go
+x := `raw
+string` // c
+```

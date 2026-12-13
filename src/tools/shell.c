@@ -17,6 +17,7 @@
 #include "shell.h"
 #include "../util.h"
 #include "../compat.h"
+#include "../strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,19 +35,7 @@
 #define EXIT_DRAIN_MS     250L
 #define KILL_GRACE_MS     1000L
 
-static const char BASH_DESC[] =
-    "Run a shell command and return its combined stdout and stderr plus the exit code. "
-    "Each call starts a fresh shell in the current directory: cd and variables do not "
-    "persist, so chain with && when needed. stdin is /dev/null, so interactive commands "
-    "fail. Commands are killed after 'timeout' seconds (default 120, max 600). Long "
-    "output keeps the beginning and end. Redirect output of background jobs to a file. "
-    "This may be an old Mac OS X with BSD tools: avoid GNU-only flags.";
 
-static const char BASH_SCHEMA[] =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"command\":{\"type\":\"string\",\"description\":\"The command to run\"},"
-    "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"}"
-    "},\"required\":[\"command\"]}";
 
 /* ------------------------------------------------------------------ */
 /* Head + tail capture                                                 */
@@ -122,10 +111,6 @@ static void capture_emit(capture_t *c, strbuf_t *sb) {
  * little to justify a child that shares our memory (see
  * scripts/bench_spawn.c and Documentation/DECISIONS.md).
  */
-static const char *const g_env_add[] = {
-    "PAGER=cat", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0", NULL
-};
-
 static const char *shell_path(void) {
     static const char *cached = NULL;
     if (cached == NULL) {
@@ -134,28 +119,8 @@ static const char *shell_path(void) {
     return cached;
 }
 
-/* environ minus any PAGER/GIT_PAGER/GIT_TERMINAL_PROMPT, plus ours. */
-static char **build_envp(void) {
-    extern char **environ;
-    char **envp;
-    size_t n = 0, k = 0, j;
-
-    while (environ != NULL && environ[n] != NULL) n++;
-    envp = (char **)malloc(sizeof(char *) * (n + 4));
-    if (envp == NULL) return NULL;
-    for (j = 0; j < n; j++) {
-        const char *e = environ[j];
-        if (strncmp(e, "PAGER=", 6) == 0 || strncmp(e, "GIT_PAGER=", 10) == 0 ||
-            strncmp(e, "GIT_TERMINAL_PROMPT=", 20) == 0) continue;
-        envp[k++] = environ[j];
-    }
-    for (j = 0; g_env_add[j] != NULL; j++) envp[k++] = (char *)g_env_add[j];
-    envp[k] = NULL;
-    return envp;
-}
-
 static void run_child(int out_fd, const char *shell, char *const argv[],
-                      char *const envp[], const sigset_t *mask) {
+                      const sigset_t *mask) {
     static const int sigs[] = { SIGINT, SIGPIPE, SIGTTOU, SIGTTIN, SIGCHLD, 0 };
     struct sigaction sa;
     int fd;
@@ -177,7 +142,7 @@ static void run_child(int out_fd, const char *shell, char *const argv[],
     dup2(out_fd, 2);
     for (fd = 3; fd < 256; fd++) close(fd);   /* sockets, pipe ends */
 
-    execve(shell, argv, envp);
+    execv(shell, argv);
     {
         static const char msg[] = "codeosx: could not exec shell\n";
         if (write(2, msg, sizeof(msg) - 1) < 0) {
@@ -271,8 +236,8 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
     int how;
     int open_pipe;
     const char *shell;
+    const char *err;
     char *argv[4];
-    char **envp;
     sigset_t all;
     sigset_t old_mask;
     struct sigaction old_chld;
@@ -280,7 +245,6 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
     int check_wait;
     strbuf_t sb;
     char summary[160];
-    size_t i;
 
     command = json_str(input, "command");
     if (command == NULL || *command == '\0') {
@@ -291,30 +255,19 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
     if (timeout_s < 1) timeout_s = 1;
     if (timeout_s > MAX_TIMEOUT_S) timeout_s = MAX_TIMEOUT_S;
 
-    if (capture_init(&cap) != 0) {
-        capture_free(&cap);
-        tool_error(out, "Out of memory");
-        return;
-    }
-    if (pipe(fds) != 0) {
-        capture_free(&cap);
-        tool_error(out, "Could not create pipe");
-        return;
-    }
-
+    err = "Out of memory";
+    if (capture_init(&cap) != 0) goto fail;
+    err = "Could not create pipe";
+    if (pipe(fds) != 0) goto fail;
     shell = shell_path();
     argv[0] = (char *)shell;
     argv[1] = (char *)"-c";
     argv[2] = (char *)command;
     argv[3] = NULL;
-    envp = build_envp();
-    if (envp == NULL) {
-        close(fds[0]);
-        close(fds[1]);
-        capture_free(&cap);
-        tool_error(out, "Out of memory");
-        return;
-    }
+    /* The child inherits these (only children of ours read them). */
+    setenv("PAGER", "cat", 1);
+    setenv("GIT_PAGER", "cat", 1);
+    setenv("GIT_TERMINAL_PROMPT", "0", 1);
     have_chld = chld_pipe_ready() == 0;
     if (have_chld) {
         struct sigaction sa;
@@ -337,17 +290,15 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
     sigprocmask(SIG_SETMASK, &all, &old_mask);
     pid = fork();
     if (pid == 0) {
-        run_child(fds[1], shell, argv, envp, &old_mask);
+        run_child(fds[1], shell, argv, &old_mask);
     }
     sigprocmask(SIG_SETMASK, &old_mask, NULL);
-    free(envp);
     if (pid < 0) {
         close(fds[0]);
         close(fds[1]);
-        capture_free(&cap);
         if (have_chld) sigaction(SIGCHLD, &old_chld, NULL);
-        tool_error(out, "Could not fork");
-        return;
+        err = "Could not fork";
+        goto fail;
     }
 
     setpgid(pid, pid);          /* also set in the child; whichever runs first */
@@ -446,29 +397,25 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
     capture_free(&cap);
     if (sb.len > 0 && sb.data[sb.len - 1] != '\n') strbuf_appends(&sb, "\n");
 
-    /* Summary: first line of the command, shortened */
-    for (i = 0; command[i] != '\0' && command[i] != '\n' && i < 60; i++) {
-        summary[i] = command[i];
-    }
-    summary[i] = '\0';
-    if (command[i] != '\0') strcat(summary, "...");
-
+    /* Summary: how it ended, when that is not a plain success. The last
+       line of the text is always one "[...]" note (tool_display hides it). */
+    summary[0] = '\0';
     if (how == END_TIMEOUT) {
         strbuf_appendf(&sb, "[Command timed out after %ld s and was killed]", timeout_s);
-        strcat(summary, " (timed out)");
+        strcpy(summary, "timed out");
         out->is_error = 1;
     } else if (how == END_INTERRUPTED) {
         strbuf_appends(&sb, "[Interrupted by the user]");
-        strcat(summary, " (interrupted)");
+        strcpy(summary, "interrupted");
         out->is_error = 1;
     } else if (WIFEXITED(status)) {
         strbuf_appendf(&sb, "[Exit code %d]", WEXITSTATUS(status));
         if (WEXITSTATUS(status) != 0) {
-            sprintf(summary + strlen(summary), " (exit %d)", WEXITSTATUS(status));
+            sprintf(summary, "exit %d", WEXITSTATUS(status));
         }
     } else if (WIFSIGNALED(status)) {
         strbuf_appendf(&sb, "[Killed by signal %d]", WTERMSIG(status));
-        strcat(summary, " (killed)");
+        strcpy(summary, "killed");
     }
 
     if (sb.oom) {
@@ -481,9 +428,15 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
         int was_error = out->is_error;
         tool_ok(out, strbuf_detach(&sb), summary);
         out->is_error = was_error;
+        out->is_output = 1;
+        out->failed = summary[0] != '\0';
     }
+    return;
+fail:
+    capture_free(&cap);
+    tool_error(out, err);
 }
 
 const tool_t TOOL_BASH = {
-    "bash", BASH_DESC, BASH_SCHEMA, 0, tool_bash
+    "bash", S_BASH_DESC, S_BASH_SCHEMA, 0, tool_bash
 };

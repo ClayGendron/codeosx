@@ -9,6 +9,14 @@ files (items 7 and 11) are fixed. A follow-up pass acted on items 1-16; each ite
 *Status* note. Result: `src/` (without BearSSL and cJSON) went from 11,617 to 10,325 lines and
 the stripped gcc binary from 166,272 to 162,096 bytes.
 
+**Later changes (checked 2026-12-13).** Some code this review names no longer exists, so a few
+*Status* notes below describe an intermediate state. Each affected item has a *Now* note.
+In short: BearSSL is gone (HTTPS through the system's TLS or pqpipe), the vendored cJSON is
+replaced by CodeOSX's own `src/cJSON.c`, `src/ui/` and `tool_approval.c` are deleted (tools
+run without asking), and `ask_user` asks in plain numbered lines. `src/` is now about 12,300
+lines with no third-party code; the arm64 binary is 123,544 bytes. The file map is in
+[docs/reference/source-layout.md](../docs/reference/source-layout.md).
+
 ## Verdict
 
 The core pipeline (net → http → sse/msgstream → api → agent, plus `tools/`) is well layered,
@@ -45,6 +53,7 @@ delete; none adds a framework.
    `tool_display.c` are gone; Markdown and `syntax.c` use the `C_*` set. `ask_user` honours
    `NO_COLOR`, uses ASCII without a UTF-8 locale or on `TERM=dumb`, and prints model text
    through `term_safe` (pty tests). Cursor-movement codes in `ask_user_ui.c` and `ui/` remain.
+   *Now:* `ui/` is deleted, and `ask_user_ui.c` asks in plain lines with no cursor movement.
 
    User-visible effect: `ask_user`'s UI ignores `NO_COLOR` and prints `❯ ← →` without a
    capability check.
@@ -76,6 +85,8 @@ delete; none adds a framework.
    *Status:* the `/cost` comment is fixed. Not done: a separate `strbuf.h` (it would touch
    most files for no reader benefit while `util.h` stays small) and `/control auto|ask`
    (removing or documenting them changes behaviour; left for a decision).
+   *Now:* `/control` is gone with the approval prompts; the commands are listed in
+   [docs/reference/interactive.md](../docs/reference/interactive.md).
 
 ## Simplicity
 
@@ -88,7 +99,7 @@ delete; none adds a framework.
    - The no-op `syntax_init`/`syntax_cleanup` and the unused `token_type_t`.
    *Status: done*, each symbol grepped over `src/` and `tests/` first. `/clear` now calls
    `files_reset_state` (test `clear_forgets_files_read`). `net.c`'s `resumed` field stays: it is
-   set in the TLS handshake code, which this pass did not touch.
+   set in the TLS handshake code, which this pass did not touch. *Now:* gone with BearSSL.
 
    `files_reset_state` is never called, so `/clear` keeps the old conversation's
    read-before-edit bookkeeping. Call it on `/clear`, or delete it.
@@ -113,6 +124,9 @@ delete; none adds a framework.
 
    *Status: done.* `turn_begin`, `turn_rollback`, `refuse_tool_calls`; `call_api` returns the
    `API_F_*` flags of its call. Compaction behaviour unchanged (tests).
+   *Now:* `turn_begin` remains; the rollback is back inline in `agent_run`'s `fail:` block, and
+   `refuse_tool_calls` is gone (a refused reply is never added to the transcript, so there are
+   no tool calls to answer). `run_tools` answers the calls of a cut-off reply with "Not run".
 10. **Repeated cleanup on error paths** in `api_messages` and `http_post_stream`. A single exit
     label would do. Correct as is; consider.
     *Status: skipped.* Correct as is, and `http.c` is being changed by the fuzzing fixes; a
@@ -120,6 +134,8 @@ delete; none adds a framework.
 11. **Docs that mislead a newcomer**: superseded SQLite-era entries in `DECISIONS.md` still say
     "Active", and README's file map omits `sse.c`, `msgstream.c`, `terminal.c` and `util.c`.
     *Status: done.* Superseded entries are marked; the README file map lists every module.
+    *Now:* the README is a short front page; the documentation is in `docs/` and checked
+    against the code by `make test` (`tests/docs.sh`).
 12. **`ask_user_ui.c` debug plumbing**: four `debug_log*` helpers and a setter exist only to
     trace redraws. Delete them.
     *Status: done.* Deleted, with `ask_user_ui_set_debug`.
@@ -136,6 +152,7 @@ delete; none adds a framework.
     *Status: partly.* The unused `tool_name` parameter is gone (`display_tool_arg` is static).
     `headline_arg` is not added: `ask_user`'s headline is nested (`questions[0].question`), so
     the field would still need a special case and would not make the code smaller.
+    *Now:* `tool_approval.c` is deleted; per-tool display knowledge is in `tool_display.c`.
 15. **Three ways to give tools configuration**: the handler's `config_t`,
     `files_set_sync_mode`, and `ask_user_ui_set_debug`. Read `config->fsync_mode` in `files.c`
     and delete the setters.
@@ -149,8 +166,9 @@ delete; none adds a framework.
 - Per-layer result codes.
 - `http.c` knowing three Anthropic headers.
 - Two separate `select` loops.
-- The logo and viewport (kept by decision).
-- `cli.c` reading agent fields directly.
+- The logo and viewport (kept by decision). *Now:* the viewport is gone; the logo is printed
+  once.
+- `cli.c` reading agent fields directly. *Now:* `repl.c`.
 
 ## Top recommendations, by value per effort
 

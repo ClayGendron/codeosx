@@ -1,12 +1,10 @@
 /*
- * ask_user_ui.h - Rich interactive UI for ask_user tool
+ * ask_user_ui.h - Questions for the ask_user tool, in plain lines
  *
- * Provides Claude Code-style question interface with:
- * - Arrow key navigation
- * - Multi-select checkboxes
- * - Tab navigation between questions
- * - Review screen
- * - Custom text input
+ * Each question with its numbered choices, then a prompt where the answer
+ * is typed as a normal line ("2", or "1 3" when several may be chosen);
+ * the last choice is always "Type something". Append-only: nothing is
+ * redrawn.
  *
  * Compatible with: Mac OS X 10.0+ (GNU C89)
  */
@@ -15,45 +13,31 @@
 #define ASK_USER_UI_H
 
 #include "../cJSON.h"
+#include "../util.h"
 
-/* Maximum limits */
 #define ASK_MAX_QUESTIONS 10
 #define ASK_MAX_OPTIONS 20
 
-/*
- * Option structure (parsed from JSON)
- */
+/* Strings point into the tool input, which outlives the state. */
 typedef struct {
-    char *label;
-    char *description;
-    int selected;  /* For multi-select */
+    const char *label;
+    const char *description;
+    int selected;           /* multi-select: picked */
 } ask_option_t;
 
-/*
- * Question structure (parsed from JSON)
- */
 typedef struct {
-    char *question;
-    char *header;
+    const char *question;
+    const char *header;
     int multiSelect;
-    ask_option_t options[ASK_MAX_OPTIONS];
+    ask_option_t options[ASK_MAX_OPTIONS];  /* the last is "Type something" */
     int num_options;
-    int has_custom_option;  /* "Type something" option */
-    int current_selection;  /* Currently highlighted option */
-    char *custom_answer;    /* User's custom text input */
-    char *answer;           /* Final answer (for single-select) */
+    strbuf_t custom_buf;    /* the typed answer ("" if none) */
+    const char *answer;     /* single-select: the label picked */
 } ask_question_t;
 
-/*
- * UI state
- */
 typedef struct {
     ask_question_t questions[ASK_MAX_QUESTIONS];
     int num_questions;
-    int current_question;  /* Currently active question */
-    int in_review;         /* Show review screen */
-    int cancelled;         /* User pressed ESC */
-    int submitted;         /* User submitted answers */
 } ask_state_t;
 
 /*
@@ -63,20 +47,15 @@ typedef struct {
 int ask_parse(const cJSON *input, ask_state_t *state);
 
 /*
- * Run interactive UI
- * Returns 0 on success (submitted), -1 on cancel
+ * Ask the questions in order
+ * Returns 0 when all were answered, -1 when the user gave up
  */
 int ask_run(ask_state_t *state);
 
-/*
- * Build a plain-text summary of the answers for the model
- * (caller must free)
- */
-char* ask_answers_text(ask_state_t *state);
+/* A plain-text summary of the answers for the model (caller frees). */
+char *ask_answers_text(ask_state_t *state);
 
-/*
- * Free UI state
- */
+/* Free UI state */
 void ask_free(ask_state_t *state);
 
 #endif /* ASK_USER_UI_H */

@@ -1,15 +1,26 @@
 # CodeOSX Roadmap: the most minimal agentic CLI for every Mac
 
-## Progress (2026-12-12)
+## Status (2026-12-13)
 
 | Milestone | State |
 |---|---|
-| M0 Truth and hygiene | **Done.** Dead code, SQLite, `src.old/`, unused UI widgets and stale docs deleted (history kept, per decision 5). BearSSL trimmed to `src/` + `inc/`. README rewritten. CI added. |
-| M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, allowlist approval with full previews, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, CA bundle support, clock check. |
-| M2 Testable offline | **Done.** `tests/e2e.py` (44 tests: chunk splits, truncation, 529 retry, max_tokens, pause_turn, refusal, idle timeout, keep-alive, pty approval, API key, compaction, request shape) and `tests/test_stream.py` (55 SSE tests), all also run under ASan/UBSan; 8 fuzz targets in `fuzz/` (libFuzzer in CI, portable driver with `make fuzz-check`). |
-| M3 Get small | **Done for now.** 5 tools, minimal BearSSL profile, probed size flags (`-Oz`, no unwind tables), lazy trust store, packed keyword tables: **162 KB** stripped on x86_64 Linux (from 305 KB); 150 KB with `LTO=1 TLS_SMALL=1`. The 130 KB target below would need dropping the logo or syntax tables, which decision 2 keeps. |
-| M4 Modern API client | **Done.** Retries, caching, server-side fallback, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
-| M5 / M6 | Not started. |
+| M0 Truth and hygiene | **Done.** Dead code, SQLite, unused UI widgets and stale docs deleted from the tree (history kept, per decision 5). CI added. Documentation rewritten as `docs/`, checked against the code by `make test`. |
+| M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, clock check. Two M1 items were later replaced: the allowlist approval (tools now run without asking) and the CA bundle support (BearSSL removed; the system's trust settings or pqpipe's apply). |
+| M2 Testable offline | **Done.** `tests/e2e.py` (62 tests) and `tests/test_stream.py` (72 tests: the e2e suite over SSE plus 13 streaming tests), also run under ASan/UBSan in CI; 8 fuzz targets in `fuzz/`; `tests/docs.sh` checks the docs. One streaming test, `reconstruct_byte_exact_vs_buffered`, times out on macOS 26.5 (open). |
+| M3 Get small | **Done.** 2026-12-13: BearSSL removed (HTTPS through the system's TLS, else pqpipe). `make` on arm64: 123,544 bytes; `make release` slices: arm64 123,968, x86_64 111,640. Every single-architecture build must stay under 128 KiB (131,072 bytes), checked by `make size`, `make release` and CI. Logo and syntax highlighting kept (decision 2). |
+| M4 Modern API client | **Done.** Retries, caching, server-side fallback, compaction, effort, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
+| M5 Every Mac | **Not started.** Nothing has run yet on Mac OS X 10.0 to 10.15, PowerPC, i386 or GCC 2.95. |
+| M6 Ship v0.1.0 | **Not started.** No release, no `SECURITY.md`. |
+| M7 Side quests | Not started. "The 128K Club" is moot: the default build already fits. "A kinder clock error" is partly done (`the system clock is wrong: set the correct date and time`). |
+
+Open, in rough order:
+
+- Run on old Macs (M5): build with `make OLD=1` on 10.0 to 10.3, with `make` on 10.4 to 10.12,
+  and talk to the API through pqpipe there.
+- Fix or explain the streaming test timeout above.
+- `SECURITY.md` with the threat model of tools that run without asking (the docs page
+  `docs/explanation/security.md` is a start).
+- Release v0.1.0 (M6), following `docs/how-to/maintain-release.md`.
 
 ### Performance phase
 
@@ -30,16 +41,17 @@ Results (x86_64 Linux, measured by the spikes before and after each change):
 | `read_file` 100 KB | 518 µs | 52 µs |
 | `edit_file` 10 MB | 19 ms | 9 ms |
 | Untrusted certificate | 12.8 s of retries | 7 ms, clear error |
-| Binary (stripped) | 210 KB | 162 KB (150 KB with `LTO=1 TLS_SMALL=1`) |
+| Binary (stripped) | 210 KB | 162 KB; without BearSSL (2026-12-13) 123,544 bytes arm64 (`make`), 111,640 x86_64 (`make release` slice) |
 
-Still unverified: session resumption, cipher order and ping cadence against the real API (the
-test proxy here terminates TLS), and builds with GCC 2.95.
+Still unverified: builds with GCC 2.95. (Cipher order and session resumption were BearSSL
+questions; BearSSL is gone.)
 
 ---
 
-_The rest of this document was written 2026-11-25 from a full review of `main` at `e7259c9`.
-Sizes below were measured on x86_64 Linux with GCC 13; Mach-O numbers will differ slightly,
-but the proportions hold._
+_The rest of this document was written 2026-11-25 from a full review of `main` at `e7259c9`,
+and is kept as the plan of record. It describes the project as it was then: BearSSL, eleven
+tools, approval prompts. Sizes below were measured on x86_64 Linux with GCC 13. The status
+table above is what is true now; items below marked "Superseded" were replaced later._
 
 ---
 
@@ -282,6 +294,10 @@ _(Sources are in §9. This section is a summary so the plan stands on its own.)_
 
 ### 5.3 TLS: BearSSL is the right call for v0.1, but build a seam
 
+*Superseded 2026-12-13: BearSSL is gone. HTTPS uses the system's TLS (Network.framework,
+SecureTransport) or the separate pqpipe program (TLS 1.3 + X25519MLKEM768); see
+Documentation/DECISIONS.md.*
+
 - BearSSL's last release is **0.6 (2018)**. It supports TLS 1.0–1.2 only, and TLS 1.3 has been
   "planned" for years. curl dropped its BearSSL backend in 2025 because of the missing TLS 1.3.
   It is still the smallest correct, constant-time, C89-friendly client, and it handshakes fine
@@ -321,6 +337,7 @@ Each milestone is shippable on its own and ends with green CI.
 
 ### M1: Stop the bleeding (P0 fixes, ≈2–3 days)
 - Remove `popen` from `glob` (or delete the tool; see M3). Make approval an **allowlist**.
+  *(Superseded: approval was later removed; tools run without asking.)*
 - Rewrite `bash`: `/dev/null` stdin, `setpgid`, both pipes drained under one `select()` with a
   deadline, `killpg(SIGTERM)` then `SIGKILL`, a capped head+tail capture
   (`…[N bytes truncated]…`), and heap buffers.
@@ -335,6 +352,8 @@ Each milestone is shippable on its own and ends with green CI.
 - Add CA bundle support: `SSL_CERT_FILE` / `CODEOSX_CA_FILE`, plus `/etc/ssl/cert.pem` when it's
   present, plus the embedded roots (add ISRG X1 and a second GTS root, and drop sole reliance on
   GlobalSign R1). Print a clear message when the clock is before the build date.
+  *(Superseded 2026-12-13: no CA bundle or embedded roots; the system's trust settings or
+  pqpipe's roots and `PQPIPE_CA_FILE` apply. The clock message remains.)*
 
 ### M2: Make it testable offline (≈2 days)
 - Give `http.c` and `api.c` a transport interface so tests can feed canned bytes, including
@@ -350,11 +369,12 @@ Each milestone is shippable on its own and ends with green CI.
   `grep`, `find_files`, `glob`, `list_directory` and `todos_*` (bash covers search).
 - Plain-text tool results. Compact (`PrintUnformatted`) request JSON, built once.
 - Delete the unused `src/ui/` widgets. Keep the logo animation and syntax highlighting
-  (decided).
+  (decided). *(The logo is now printed once, without animation: output is append-only.)*
 - Use the BearSSL minimal profile and compile only the BearSSL files it needs (no `make` inside
-  BearSSL, no `T0Comp.exe` or tools).
+  BearSSL, no `T0Comp.exe` or tools). *(Superseded 2026-12-13: BearSSL removed.)*
 - Flags: `-Os`, `-ffunction-sections -fdata-sections` plus `-Wl,-dead_strip` (Apple ld) or
   `--gc-sections`, and strip `-x`. The CI gate becomes **≤ 130 KB** on x86_64 and arm64.
+  *(Done: the gate is under 128 KiB, 131,072 bytes, per single-architecture build.)*
 
 ### M4: A modern API client (≈3 days)
 - **SSE streaming**: render text deltas live. Accumulate `input_json_delta` per block, parse
@@ -370,6 +390,7 @@ Each milestone is shippable on its own and ends with green CI.
 - **Defaults:** `anthropic-version: 2026-10-21`. The default model is `claude-opus-5-5`, set with
   `CODEOSX_MODEL` (`claude-sonnet-5-5` and `claude-haiku-5-5` are cheaper alternatives).
   Streaming uses `max_tokens` 64000. Show token usage and estimated cost on `/cost`.
+  *(Token usage is on `/status`; there is no `/cost`.)*
 - `-p "prompt"` one-shot mode (non-interactive, exit code reflects success). No `--resume`:
   the conversation lives in memory and is gone when the program exits (decided).
 
@@ -383,12 +404,30 @@ Each milestone is shippable on its own and ends with green CI.
 - GitHub Release with per-arch tarballs, SHA-256 sums, and install instructions (including the
   Gatekeeper quarantine note for modern macOS).
 - `SECURITY.md` with an honest threat model: the agent runs commands as you, approval is the
-  boundary, and prompt injection from files you read is possible.
+  boundary, and prompt injection from files you read is possible. *(Approval is gone; see
+  `docs/explanation/security.md`.)*
 - A 30-second demo GIF: the same binary on Tiger PPC and on macOS 26 arm64.
 
 **Definition of "ready to share":** a fresh clone gives `make` with no warnings, and the binary
 is ≤ 130 KB and runs on at least one PPC, one Intel, and one Apple Silicon Mac. CI is green, with
 no known P0 issues and a README with nothing false in it.
+
+### M7: Side quests (just for fun, after v0.1.0)
+None of these block a release. They're here because they'd be fun to build and fun to show.
+
+- **The Cheetah Run.** Find a real Mac OS X 10.0 machine (dead PRAM battery and all), build
+  with `make OLD=1` and the native cc, and have CodeOSX fix one of its own bugs on it. Commit
+  the fix from that machine, and put the photo in the README.
+- **The 128K Club.** An opt-in `make TINY=1` build without the logo and syntax tables that fits
+  in 131,072 bytes, the same amount of RAM as the original Macintosh 128K. Decision 2 still
+  holds: the default build keeps both. *(Moot: since 2026-12-13 the default build fits.)*
+- **Hall of Shavings.** A `SIZES.md` that CI appends to whenever a commit makes the binary
+  smaller: date, commit, bytes saved, and who did it. Biggest single cut wins bragging rights.
+- **A kinder clock error.** When the clock reads 1970 or 2001, say so in plain words: "It's
+  1970 on this Mac. The PRAM battery has probably died; set the date and try again."
+  *(Partly done: `the system clock is wrong: set the correct date and time`.)*
+- **The G3 benchmark.** Time-to-first-token on a 233 MHz beige G3 next to an M-series Mac,
+  both in the release notes. Losing by a lot is the point.
 
 ---
 
@@ -421,7 +460,8 @@ Rules that keep this matrix working:
     `strndup`, `strnlen`, `dprintf`, `arc4random_buf`, `clock_gettime`, and `*at()`. Simply
     never use any of them.
 - **Randomness:** BearSSL seeds from `/dev/urandom`. Whether it exists on 10.0 is unverified, so
-  check it on real hardware. Fall back to an *error*, never to a weak seed.
+  check it on real hardware. Fall back to an *error*, never to a weak seed. *(Obsolete for
+  CodeOSX: it has no TLS code. pqpipe has the same question.)*
 - **Old Macs often have a dead PRAM battery,** which means a clock set to 1970/2001 and failed
   certificate validation. Detect `time() < build date` and print a clear instruction rather than
   "TLS error 54".
@@ -438,11 +478,11 @@ Rules that keep this matrix working:
 
 1. **Tool set:** `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`.
 2. **TUI:** keep the logo animation and syntax highlighting. They stay, and are skipped
-   automatically when output is not a terminal.
+   automatically when output is not a terminal. *(The logo is now static.)*
 3. **Oldest OS:** claim Mac OS X 10.0. The code is written so it compiles on the machine itself
    (`make OLD=1` with the native cc); official release binaries target modern Macs only
    (universal arm64 macOS 11+ and x86_64 10.13+, `make release`).
-4. **TLS:** stay on BearSSL (TLS 1.2).
+4. **TLS:** stay on BearSSL (TLS 1.2). *Superseded 2026-12-13: the system's TLS, else pqpipe.*
 5. **SQLite:** dropped from the tree; git history is **not** rewritten.
 6. **Sessions:** no persistence. Nothing is written to disk about the conversation.
 7. **Performance:** after the hardening work, measure everything (spikes) and take every knob

@@ -1,0 +1,82 @@
+# Command line
+
+## Synopsis
+
+```
+codeosx [-p PROMPT] [--debug]
+codeosx --logout
+codeosx -v | -h
+```
+
+With no `-p`, CodeOSX starts an interactive session (see
+[Interactive commands and keys](interactive.md)). With `-p`, it runs
+one prompt, prints the result and exits.
+
+## Usage text
+
+`codeosx -h` prints this (the first line names the program as you
+typed it):
+
+<!-- usage -->
+```
+Usage: codeosx [options]
+
+  -p, --print PROMPT  Run one prompt and exit
+      --logout        Remove the saved API key and exit
+      --debug         Debug output to stderr
+  -v, --version       Show the version
+  -h, --help          Show this help
+
+Environment:
+  ANTHROPIC_API_KEY (else a saved key, else you are asked once),
+  CODEOSX_MODEL, CODEOSX_EFFORT, CODEOSX_MAX_TOKENS, CODEOSX_MAX_ITERATIONS,
+  CODEOSX_TIMEOUT, CODEOSX_BASH_TIMEOUT, CODEOSX_STREAM, CODEOSX_FSYNC,
+  CODEOSX_FALLBACKS, CODEOSX_COMPACT_AT, CODEOSX_KEY_FILE, CODEOSX_TLS,
+  CODEOSX_PQPIPE
+
+HTTPS (CODEOSX_TLS):
+  auto    the system's TLS; pqpipe if it cannot reach the API (default)
+  system  the system's TLS only (Network.framework or SecureTransport)
+  pqpipe  always pqpipe: TLS 1.3 with X25519MLKEM768 key exchange
+  pqpipe is a separate program, found through CODEOSX_PQPIPE, PATH,
+  /usr/local/bin or /opt/homebrew/bin. /status shows the one in use.
+```
+<!-- /usage -->
+
+The list of variables there is short. The full list, with defaults,
+is in [Environment variables](environment.md).
+
+## Options
+
+Options are read left to right. `-v`, `-h` and `--logout` act as soon
+as they are read, so anything after them is ignored.
+
+| Option | Meaning |
+|---|---|
+| `-p PROMPT`, `--print PROMPT` | Run `PROMPT` as one message, with tools, until the model stops; then exit. The next argument is always taken as the prompt, even if it starts with `-`. Given twice, the last one counts. See [Run CodeOSX from a script](../how-to/run-one-shot.md). |
+| `--logout` | Delete the saved API key file and exit. It does not touch `ANTHROPIC_API_KEY`. See [Set up your API key](../how-to/set-up-api-key.md). |
+| `--debug` | Write request sizes, stream statistics, token usage and tool result sizes to standard error, as lines starting `[debug]`. The API key is never printed. |
+| `-v`, `--version` | Print `codeosx 0.1.0-dev` and exit. |
+| `-h`, `--help` | Print the usage text above and exit. |
+| `-y`, `--yes` | Accepted and ignored: tools always run without asking. The option is kept so older scripts still run. |
+
+Any other argument, or `-p` as the last argument, prints
+`Unknown option: ARG`, then the usage text, on standard error.
+
+## Exit status
+
+| Status | When |
+|---|---|
+| 0 | `-p` finished; `-v`, `-h`; `--logout` removed the key or there was none; an interactive session ended with `/quit`, `/exit`, Ctrl-D or Ctrl-C twice. |
+| 1 | A configuration error (an invalid `CODEOSX_*` value, a malformed `ANTHROPIC_API_KEY`), no API key, no usable HTTPS provider at startup, `--logout` could not delete the file, or with `-p`: the request failed (an API error, a network error, a refusal, the tool round limit). |
+| 2 | An unknown option, or `-p` without a prompt. |
+| 130 | With `-p`: interrupted with Ctrl-C. |
+
+An interactive session that hits an error prints it and waits for the
+next message; the error does not change the exit status.
+
+## Standard output and standard error
+
+Replies, tool lines and notes such as `[interrupted]` go to standard
+output. Errors (`Error: ...`), retry notices, warnings and `--debug`
+lines go to standard error. See [Output format](output.md).

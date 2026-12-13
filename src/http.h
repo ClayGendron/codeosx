@@ -26,7 +26,6 @@ typedef struct {
     long retry_after;           /* seconds from Retry-After, or -1 */
     int should_retry;           /* x-should-retry: 1 true, 0 false, -1 absent */
     char request_id[96];        /* request-id header, if any */
-    char content_type[64];      /* Content-Type header, if any */
     int sink_rc;                /* non-zero: the sink stopped the body */
 } http_response_t;
 

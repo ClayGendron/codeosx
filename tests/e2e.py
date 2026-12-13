@@ -13,6 +13,7 @@ Needs only the Python 3 standard library.
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -329,11 +330,11 @@ def parallel_tools_one_user_message():
 
 
 @test
-def approval_denied_without_tty():
-    r = Run([msg([tool("bash", {"command": "touch pwned"})], "tool_use"),
+def tools_run_without_asking():
+    r = Run([msg([tool("bash", {"command": "touch ran"})], "tool_use"),
              msg([text("ok")])], args=())
-    check(not os.path.exists(r.path("pwned")), "command must not run", r)
-    check(len(r.requests) == 1, "stops after denial (no second request)", r)
+    check(os.path.exists(r.path("ran")), "command ran with no prompt and no --yes", r)
+    check(len(r.requests) == 2, "result sent back", r)
     r.cleanup()
 
 
@@ -617,9 +618,8 @@ def clear_forgets_files_read():
 # Interactive (pseudo-terminal) tests
 # --------------------------------------------------------------------------
 
-def run_pty(script, answers, prompt="hi", args=(), env_extra=None, key=None):
-    """Run under a pty; send each answer when the approval prompt appears,
-    and key when the API key prompt appears."""
+def run_pty(script, prompt="hi", args=(), env_extra=None, key=None):
+    """Run under a pty; send key when the API key prompt appears."""
     import pty
     import select
     mock = Mock(script)
@@ -634,8 +634,6 @@ def run_pty(script, answers, prompt="hi", args=(), env_extra=None, key=None):
                          stdin=slave, stdout=slave, stderr=slave, close_fds=True)
     os.close(slave)
     out = b""
-    answers = list(answers)
-    answered = 0
     deadline = time.time() + 20
     while time.time() < deadline:
         r, _, _ = select.select([master], [], [], 0.2)
@@ -647,14 +645,9 @@ def run_pty(script, answers, prompt="hi", args=(), env_extra=None, key=None):
             if not data:
                 break
             out += data
-            if key is not None and b"Enter to quit): " in out:
+            if key is not None and b"Key will be saved at" in out and out.endswith(b"API key: "):
                 os.write(master, key.encode() + b"\n")
                 key = None
-            # Answer each new "Allow? ..." prompt once.
-            if answers and out.count(b"Allow?") > answered \
-                    and out.rstrip().endswith(b"session"):
-                os.write(master, answers.pop(0).encode() + b"\n")
-                answered += 1
         elif p.poll() is not None:
             break
     p.wait(timeout=10)
@@ -664,29 +657,39 @@ def run_pty(script, answers, prompt="hi", args=(), env_extra=None, key=None):
 
 
 @test
-def pty_approval_shows_full_command_and_runs_on_yes():
-    long_cmd = "echo " + "A" * 150 + " && touch approved"
-    code, out, d, reqs = run_pty([msg([tool("bash", {"command": long_cmd})], "tool_use"),
-                                  msg([text("ok")])], ["y"])
-    check(long_cmd in out.replace("\r\n", "\n").replace("$ ", ""), "full command shown:\n" + out)
-    check(os.path.exists(os.path.join(d, "approved")), "ran after yes:\n" + out)
-    shutil.rmtree(d, ignore_errors=True)
-
-
-@test
-def pty_approval_no_does_not_run_and_escapes_control_chars():
-    cmd = "touch denied # \x1b[2K\x1b[1Ahidden"
+def pty_tool_line_escapes_control_chars():
+    cmd = "touch ran # \x1b[2K\x1b[1Ahidden"
     code, out, d, reqs = run_pty([msg([tool("bash", {"command": cmd})], "tool_use"),
-                                  msg([text("ok")])], ["n"])
-    check(not os.path.exists(os.path.join(d, "denied")), "not run after no:\n" + out)
+                                  msg([text("ok")])])
+    check(os.path.exists(os.path.join(d, "ran")), "ran:\n" + out)
     check("\x1b[2K" not in out and "^[[2K" in out, "ESC shown as ^[:\n" + repr(out))
-    check(len(reqs) == 1, "stopped after denial")
     shutil.rmtree(d, ignore_errors=True)
 
 
-def run_pty_keys(script, keys, env_extra):
+def pty_resize(rows, cols):
+    """For run_pty_keys: instead of bytes, resize the terminal (and tell it)."""
+    def go(p, master):
+        import fcntl
+        import signal
+        import struct
+        import termios
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        p.send_signal(signal.SIGWINCH)
+    return go
+
+
+def _ctty():
+    import fcntl
+    import termios
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=False):
     """Run under a pty; keys is a list of (marker, bytes): send the bytes
-    once the marker has appeared in the output (in order)."""
+    (or call them: pty_resize) once the marker has appeared in the output
+    since the last send. size: (rows, cols) of the terminal. ctty: the pty
+    is the controlling terminal (Ctrl-C typed sends SIGINT)."""
     import pty
     import select
     mock = Mock(script)
@@ -697,10 +700,17 @@ def run_pty_keys(script, keys, env_extra):
     env.update(env_extra)
     env = {k: v for k, v in env.items() if v is not None}
     master, slave = pty.openpty()
-    p = subprocess.Popen([BINARY, "-p", "hi"], cwd=d, env=env,
-                         stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+    if size is not None:
+        import fcntl
+        import struct
+        import termios
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", size[0], size[1], 0, 0))
+    p = subprocess.Popen([BINARY] + list(args), cwd=d, env=env,
+                         stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+                         preexec_fn=_ctty if ctty else None)
     os.close(slave)
     out = b""
+    pos = 0
     keys = list(keys)
     deadline = time.time() + 20
     while time.time() < deadline:
@@ -713,8 +723,13 @@ def run_pty_keys(script, keys, env_extra):
             if not data:
                 break
             out += data
-            if keys and keys[0][0] in out:
-                os.write(master, keys.pop(0)[1])
+            if keys and keys[0][0] in out[pos:]:
+                k = keys.pop(0)[1]
+                if callable(k):
+                    k(p, master)
+                else:
+                    os.write(master, k)
+                pos = len(out)
         elif p.poll() is not None:
             break
     p.wait(timeout=10)
@@ -722,6 +737,180 @@ def run_pty_keys(script, keys, env_extra):
     mock.close()
     shutil.rmtree(d, ignore_errors=True)
     return out.decode("utf-8", "replace"), mock.requests
+
+
+@test
+def effort_status_and_shell_commands():
+    r = Run([msg([text("one")]), msg([text("two")])], prompt=None,
+            stdin=b"/effort low\n/status\n!echo hi; exit 2\nfirst\n/effort 5\n"
+                  b"/effort nope\nsecond\n")
+    check(len(r.requests) == 2, "two messages", r)
+    check(r.requests[0][1]["output_config"]["effort"] == "low", "low sent", r)
+    check(r.requests[1][1]["output_config"]["effort"] == "max", "5 is max", r)
+    first = json.dumps(r.requests[0][1]["messages"][-1]["content"])
+    check("<user-shell-command>\\n$ echo hi; exit 2\\nhi\\n" in first
+          and first.rstrip('"]}').endswith("first"), "shell output goes first: " + first)
+    second = json.dumps(r.requests[1][1]["messages"][-1]["content"])
+    check("user-shell-command" not in second, "only with the next message: " + second)
+    check("Effort    low" in r.out and "Tokens    0 in" in r.out, "status", r)
+    check("x Run echo hi; exit 2  exit 2" in r.out and "| hi" in r.out, "shown as a tool", r)
+    check("costs more" in r.out and "Effort is one of" in r.out, "notes", r)
+    r.cleanup()
+
+
+@test
+def pty_lines_typed_ahead_are_sent_one_by_one():
+    """Two lines typed while a command runs: each Enter sends, and the
+    second line, a !command, runs in its turn."""
+    rule = "\u2014\u2014\u2014".encode()
+    keys = [(rule, b"!sleep 1\r"), (b"Run sleep", b"one\r!echo two\r"),
+            (b"| two", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([text("ok one")])], keys,
+                             {"TERM": "xterm", "NO_COLOR": "1",
+                              "LC_ALL": "en_US.UTF-8"}, args=())
+    check(len(reqs) == 1, "one message:\n" + out)
+    sent = json.dumps(reqs[0][1]["messages"][-1]["content"])
+    check(sent.rstrip('"]}').endswith("one") and "echo two" not in sent, "just one: " + sent)
+    check("ok one" in out and "| two" in out, "both handled:\n" + out)
+
+
+@test
+def pty_clear_pushes_screen_up_and_shows_banner():
+    """/clear in a terminal: newlines push the screen into the scrollback,
+    the cursor goes home, the banner is drawn again; nothing is erased."""
+    rule = "\u2014\u2014\u2014".encode()
+    keys = [(rule, b"hello\r"), (b"first answer", b"/clear\r"),
+            (b"Type /help for commands", b"/quit\r")]   # typed during the logo
+    out, reqs = run_pty_keys([msg([text("first answer")])], keys,
+                             {"TERM": "xterm", "NO_COLOR": "1",
+                              "LC_ALL": "en_US.UTF-8"}, args=())
+    check(len(reqs) == 1, "one request:\n" + out)
+    after = out[out.rfind("/clear"):]
+    check("Type /help for commands" in after and "\x1b[H" in after,
+          "banner again at the top:\n" + repr(after))
+    check("\n" * 20 in after.replace("\r", ""), "screen pushed up:\n" + repr(after))
+    check("\x1b[2J" not in out and "\x1b[3J" not in out, "nothing erased")
+    check("Conversation cleared" not in out, "no note in a terminal")
+    check("first answer\r\n\r\n/clear" not in out, "typed-ahead keys not echoed")
+
+
+UI_ENV = {"TERM": "xterm", "NO_COLOR": "1", "LC_ALL": "en_US.UTF-8", "LINES": None,
+          "COLUMNS": None, "TERM_PROGRAM": None, "TERM_PROGRAM_VERSION": None}
+
+
+def ui_env(**extra):
+    e = dict(UI_ENV)
+    e.update(extra)
+    return e
+
+
+@test
+def pty_clear_leaves_one_blank_line_in_the_scrollback():
+    """/clear and Ctrl-L: the blank line above goes into the scrollback (so
+    exactly one blank line separates the old output from the cleared
+    screen), the banner is drawn at the top, and Ctrl-L keeps the draft."""
+    rule = "\u2014\u2014\u2014".encode()
+    keys = [(rule, b"hello\r"), (b"first answer", b"/clear\r"),
+            (b"Type /help for commands", b"draft"), (b"draft", b"\x0c"),
+            (b"Type /help for commands", b"\x15/quit\r")]
+    out, reqs = run_pty_keys([msg([text("first answer")])], keys, ui_env(), args=(),
+                             size=(24, 80))
+    flat = out.replace("\r", "").replace("\x1b[?2004h", "").replace("\x1b[?2004l", "")
+    clear = flat[flat.rfind("> /clear"):]
+    # "> /clear", its newline, then 24 newlines: the blank line below it and the
+    # 23 that leave the row after it at the top of the screen
+    check(clear.startswith("> /clear" + "\n" * 25 + "\x1b[H   ___"),
+          "/clear pushes its blank line up too:\n" + repr(clear[:120]))
+    ctrl_l = flat[flat.find("draft"):]
+    # the box erased (its row is below the blank line), 23 newlines: that row
+    # tops the screen, and the blank line is the last one in the scrollback
+    check(re.search(r"\x1b\[1A\x1b\[J\n{23}\x1b\[H   ___", ctrl_l) is not None,
+          "Ctrl-L pushes the screen up:\n" + repr(ctrl_l[:200]))
+    after = flat[flat.rfind("\x1b[H"):]
+    check("Type /help for commands" in after and "> draft" in after,
+          "Ctrl-L: banner, then the box with the draft:\n" + repr(after[:600]))
+
+
+@test
+def pty_resize_never_moves_above_the_box():
+    """Narrower: on a terminal not known to re-wrap old lines, the box goes
+    back up only as far as it was drawn (re-wrapped rows are not counted,
+    or the output above it would be erased). Terminal.app 10.9+ re-wraps."""
+    rule = "\u2014\u2014\u2014".encode()
+    for env, up in ((ui_env(), "1"),
+                    (ui_env(TERM_PROGRAM="Apple_Terminal", TERM_PROGRAM_VERSION="470"), "2")):
+        keys = [(rule, b"short"), (b"short", pty_resize(24, 50)),
+                (b"\x1b[?25h", b"\x15/quit\r")]
+        out, reqs = run_pty_keys([], keys, env, args=(), size=(24, 80))
+        redraw = out[out.find("short") + 5:]
+        redraw = redraw[redraw.find("\x1b[?25l"):]
+        check(redraw.startswith("\x1b[?25l\r\x1b[%sA\x1b[J" % up),
+              "%s: back up %s row(s):\n%r" % (env.get("TERM_PROGRAM"), up, redraw[:60]))
+        check(redraw.count("\u2014") >= 100, "the box drawn again at 50 columns")
+
+
+@test
+def pty_table_printed_once_complete():
+    """A table is printed when its last row is in (never redrawn in place),
+    its columns as wide as their widest cell; the text after it follows."""
+    md = ("Intro.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| a much wider cell | x |\n\n"
+          "After the table.")
+    step = msg([text(md)])
+    step["sse"] = {"delta": 4, "delta_min": 4, "delay": 0.005}   # rows one by one, over SSE
+    code, out, d, reqs = run_pty([step], env_extra={"NO_COLOR": None})
+    shutil.rmtree(d, ignore_errors=True)
+    check(re.search(r"\x1b\[[0-9]*A", out) is None and "\x1b[J" not in out,
+          "append-only:\n" + repr(out))
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", out).replace("\r", "")
+    check("  | A                 | B   |\n" in plain
+          and "  | 1                 | 2   |\n" in plain
+          and "  | a much wider cell | x   |\n" in plain
+          and plain.count("  +-------------------+-----+\n") == 3,
+          "widest cell sets the width:\n" + plain)
+    check(plain.find("Intro.") < plain.find("| A") < plain.find("After the table."),
+          "in order:\n" + plain)
+
+
+@test
+def model_and_effort_pickers_reject_bad_answers():
+    r = Run([msg([text("x")])], prompt=None,
+            stdin=b"/model\n99\n/model\n/effort\n/model 0\n/effort\n9\n/effort /model\n")
+    check("There is no model 99 in the list." in r.out
+          and "There is no model 0 in the list." in r.out, "numbers out of range", r)
+    check(r.out.count("Not a model name") == 1, "a command is not a model name", r)
+    check(r.out.count("Effort is one of") == 2, "effort: 9 and a command refused", r)
+    check("Model     claude-" in Run([msg([text("x")])], prompt=None,
+                                    stdin=b"/model\n/effort\n/status\n").out,
+          "the model is unchanged")
+    r.cleanup()
+
+
+@test
+def pty_ctrl_c_then_enter_at_the_picker_leaves_one_blank_line():
+    rule = "\u2014\u2014\u2014".encode()
+    keys = [(rule, b"/model\r"), (b"Enter keeps", b"\x03\r"), (rule, b"/quit\r")]
+    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(40, 80), ctty=True)
+    tail = out[out.find("Enter keeps"):].replace("\x1b[?2004h", "").replace("\x1b[?2004l", "")
+    check("^C\r\n\r\n\x1b[?25l" in tail, "one blank line, then the box:\n" + repr(tail[:120]))
+
+
+@test
+def one_line_answers_have_a_blank_line_above():
+    r = Run([], prompt=None, stdin=b"/effort high\n/frob\n!\n/status\n")
+    for line in ("Effort: high", "Unknown command. Type /help.", "Type a command after !",
+                 "  Version   "):
+        i = r.out.find(line)
+        check(i > 2 and r.out[i - 2:i] == "\n\n" and r.out[i - 3] != "\n",
+              "one blank line above %r" % line, r)
+    r.cleanup()
+
+
+@test
+def piped_output_starts_without_a_blank_line():
+    r = Run([msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([text("done")])])
+    check(r.out[0] != "\n" and r.out.split("\n")[0].endswith("Run echo hi"),
+          "no blank line first: %r" % r.out[:40], r)
+    r.cleanup()
 
 
 ASK = {"questions": [{"question": "Which \x1b[2Kone?", "header": "Pick",
@@ -732,13 +921,14 @@ ASK = {"questions": [{"question": "Which \x1b[2Kone?", "header": "Pick",
 
 def ask_user_session(env):
     script = [msg([tool("ask_user", ASK)], "tool_use"), msg([text("ok")])]
-    keys = [(b"Esc: Cancel", b"\r"), (b"Review Your Answers", b"\r")]
+    keys = [(b"Choose", b"x\r"), (b"from 1 to 3", b"1\r")]   # a wrong answer, then 1
     out, reqs = run_pty_keys(script, keys, env)
     check(len(reqs) == 2, "answered:\n" + out)
     res = [b for b in reqs[1][1]["messages"][-1]["content"] if b["type"] == "tool_result"]
     check("-> Alpha" in res[0]["content"], "first option chosen:\n" + repr(res))
     check("\x1b[2K" not in out.replace("\r\x1b[2K", "") and "^[[2K" in out,
           "model text printed safely:\n" + repr(out))
+    check("\x1b[A" not in out and "\x1b[1A" not in out, "append-only (no cursor up):\n" + repr(out))
     return out
 
 
@@ -749,14 +939,14 @@ def pty_ask_user_ascii_without_color():
         out = ask_user_session(env)
         check("\x1b[1m" not in out and "\x1b[0m" not in out, "no colour:\n" + repr(out))
         check(all(ord(c) < 128 for c in out), "ASCII only:\n" + repr(out))
-        check("> " in out and "Up/Down: Navigate" in out, "ASCII glyphs:\n" + repr(out))
+        check("Choose >" in out and "1. Alpha" in out, "ASCII glyphs:\n" + repr(out))
 
 
 @test
 def pty_ask_user_unicode_with_color():
     out = ask_user_session({"TERM": "xterm", "NO_COLOR": None, "LC_CTYPE": "en_US.UTF-8"})
     check("\x1b[1m" in out, "colour on:\n" + repr(out))
-    check("\u276f" in out and "\u2191\u2193" in out, "Unicode glyphs:\n" + repr(out))
+    check("Choose \x1b[2m\u203a" in out, "Mac Roman glyph:\n" + repr(out))
 
 
 # --------------------------------------------------------------------------
@@ -824,7 +1014,7 @@ def pty_asks_for_key_once_saves_it_and_hides_it():
     d = tempfile.mkdtemp(prefix="codeosx-key-")
     p = os.path.join(d, "api_key")
     secret = "sk-typed-0123456789abcdef"
-    code, out, wd, reqs = run_pty([msg([text("ok")])], [],
+    code, out, wd, reqs = run_pty([msg([text("ok")])],
                                   env_extra={"ANTHROPIC_API_KEY": None,
                                              "CODEOSX_KEY_FILE": p},
                                   key="  " + secret + " ")
@@ -835,10 +1025,10 @@ def pty_asks_for_key_once_saves_it_and_hides_it():
     with open(p) as f:
         check(f.read().strip() == secret, "saved content")
     # Second start: no prompt, saved key used.
-    code, out, wd2, reqs = run_pty([msg([text("ok")])], [],
+    code, out, wd2, reqs = run_pty([msg([text("ok")])],
                                    env_extra={"ANTHROPIC_API_KEY": None,
                                               "CODEOSX_KEY_FILE": p})
-    check("API key (input hidden" not in out, "not asked again")
+    check("Please input Anthropic API Key" not in out, "not asked again")
     check(reqs and reqs[0][0].get("x-api-key") == secret, "saved key used")
     # --logout removes it.
     e = dict(os.environ, CODEOSX_KEY_FILE=p)
@@ -850,21 +1040,25 @@ def pty_asks_for_key_once_saves_it_and_hides_it():
 
 
 @test
-def pty_keychain_round_trip_on_macos():
-    """Real macOS Keychain; runs only with CODEOSX_TEST_KEYCHAIN=1 (CI)."""
-    if os.environ.get("CODEOSX_TEST_KEYCHAIN") != "1":
-        return
-    secret = "sk-keychain-test-0123456789"
-    env = {"ANTHROPIC_API_KEY": None, "CODEOSX_KEY_FILE": None}
-    subprocess.run([BINARY, "--logout"], stdout=subprocess.PIPE)
-    code, out, wd, reqs = run_pty([msg([text("ok")])], [], env_extra=env, key=secret)
-    check("macOS Keychain" in out, "Keychain is the store: " + out)
+def pty_default_key_file_round_trip():
+    """No CODEOSX_KEY_FILE: the key goes in $HOME/.codeosx/api_key (0600),
+    never the Keychain, and is read back without asking."""
+    home = tempfile.mkdtemp(prefix="codeosx-home-")
+    secret = "sk-default-file-0123456789"
+    env = {"ANTHROPIC_API_KEY": None, "CODEOSX_KEY_FILE": None, "HOME": home}
+    path = os.path.join(home, ".codeosx", "api_key")
+    code, out, wd, reqs = run_pty([msg([text("ok")])], env_extra=env, key=secret)
+    check(path in out and "Keychain" not in out, "key file is the store: " + out)
+    check(os.path.exists(path) and (os.stat(path).st_mode & 0o777) == 0o600,
+          "saved 0600 in ~/.codeosx")
     check(reqs and reqs[0][0].get("x-api-key") == secret, "typed key used: " + out)
-    code, out, wd2, reqs = run_pty([msg([text("ok")])], [], env_extra=env)
-    check("API key (input hidden" not in out, "not asked again: " + out)
-    check(reqs and reqs[0][0].get("x-api-key") == secret, "key read back from Keychain")
-    lo = subprocess.run([BINARY, "--logout"], stdout=subprocess.PIPE)
-    check(b"Removed" in lo.stdout, "--logout removes it")
+    code, out, wd2, reqs = run_pty([msg([text("ok")])], env_extra=env)
+    check("Please input Anthropic API Key" not in out, "not asked again: " + out)
+    check(reqs and reqs[0][0].get("x-api-key") == secret, "key read back from the file")
+    lo = subprocess.run([BINARY, "--logout"], env=dict(os.environ, HOME=home),
+                        stdout=subprocess.PIPE)
+    check(b"Removed" in lo.stdout and not os.path.exists(path), "--logout removes it")
+    shutil.rmtree(home, ignore_errors=True)
     shutil.rmtree(wd, ignore_errors=True)
     shutil.rmtree(wd2, ignore_errors=True)
 
@@ -920,6 +1114,132 @@ def refusal_names_its_category():
     m["json"]["stop_details"] = {"type": "refusal", "category": "cyber"}
     r = Run([m])
     check(r.code != 0 and "cyber" in r.err + r.out, "category shown", r)
+    r.cleanup()
+
+
+# --------------------------------------------------------------------------
+# HTTPS providers (CODEOSX_TLS). A stand-in for pqpipe: it prints pqpipe's
+# -v handshake lines and relays stdin/stdout to host:port over plain TCP,
+# so the helper plumbing is tested offline on every platform.
+# --------------------------------------------------------------------------
+
+FAKE_PQPIPE = r"""
+import os, select, socket, sys
+fail = os.environ.get("FAKE_PQPIPE_FAIL")
+log = os.environ.get("FAKE_PQPIPE_LOG")
+if log:
+    open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
+if sys.argv[1:2] != ["-v"] or len(sys.argv) != 3:
+    sys.stderr.write("pqpipe: usage\n"); sys.exit(2)
+host, _, port = sys.argv[2].rpartition(":")
+if fail:
+    sys.stderr.write("pqpipe: %s:%s: %s\n" % (host, port, fail)); sys.exit(1)
+s = socket.create_connection((host, int(port)))
+sys.stderr.write("pqpipe: connected to %s:%s (127.0.0.1), name %s\n" % (host, port, host))
+sys.stderr.write("pqpipe: TLS 1.3, TLS_CHACHA20_POLY1305_SHA256, group X25519MLKEM768 (0x11ec)\n")
+sys.stderr.write("pqpipe: chain: 3 certificates sent, 2 verified up to anchor \"Test\"\n")
+sys.stderr.flush()
+open_in = True
+while True:
+    r, _, _ = select.select([s] + ([0] if open_in else []), [], [])
+    if s in r:
+        b = s.recv(65536)
+        if not b:
+            sys.exit(0)
+        os.write(1, b)
+    if 0 in r:
+        b = os.read(0, 65536)
+        if b:
+            s.sendall(b)
+        else:
+            open_in = False
+            s.shutdown(socket.SHUT_WR)
+"""
+
+
+def fake_pqpipe(d):
+    path = os.path.join(d, "pqpipe")
+    with open(path, "w") as f:
+        f.write("#!" + sys.executable + "\n" + FAKE_PQPIPE)
+    os.chmod(path, 0o755)
+    return path
+
+
+def pq_env(d, **extra):
+    e = {"CODEOSX_USE_HTTPS": "1", "CODEOSX_TLS": "pqpipe",
+         "CODEOSX_PQPIPE": fake_pqpipe(d), "CODEOSX_API_HOST": "localhost"}
+    e.update(extra)
+    return e
+
+
+@test
+def keepalive_through_the_pqpipe_helper():
+    d = tempfile.mkdtemp(prefix="codeosx-pq-")
+    log = os.path.join(d, "calls")
+    r = Run([msg([tool("bash", {"command": "true"}, "t1")], "tool_use"),
+             msg([text("done")]), msg([text("again")])], prompt=None,
+            stdin=b"go\nmore\n/status\n", keepalive=True,
+            env=pq_env(d, FAKE_PQPIPE_LOG=log))
+    check(r.code == 0 and "done" in r.out and "again" in r.out, "replies arrive", r)
+    check(len(r.requests) == 3 and r.connections == 1,
+          "one helper, one connection (got %d)" % r.connections, r)
+    calls = open(log).read().split("\n")
+    check(calls[0] == "-v localhost:%d" % r.mock.port and len(calls) == 2,
+          "argv as given, no shell: %r" % calls, r)
+    check("TLS       pqpipe, TLS 1.3, X25519MLKEM768 (" in r.out, "/status names it", r)
+    r.cleanup()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pqpipe_failure_line_is_shown_and_not_retried():
+    d = tempfile.mkdtemp(prefix="codeosx-pq-")
+    r = Run([msg([text("never")])],
+            env=pq_env(d, FAKE_PQPIPE_FAIL="certificate not trusted (no path to a trust anchor)"))
+    check(r.code != 0 and "certificate not trusted (no path to a trust anchor)" in r.err,
+          "pqpipe's own message", r)
+    check("Retrying" not in r.err and r.connections == 0, "not retried", r)
+    r.cleanup()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pqpipe_error_mentioning_tls_is_not_a_handshake():
+    # Only a line starting "pqpipe: TLS 1." means the handshake is done.
+    d = tempfile.mkdtemp(prefix="codeosx-pq-")
+    m = "the server only speaks TLS 1.2 (alert 70, protocol_version)"
+    r = Run([msg([text("never")])], env=pq_env(d, FAKE_PQPIPE_FAIL=m))
+    check(r.code != 0 and m in r.err, "pqpipe's error, not a connection", r)
+    check(r.connections == 0, "no request sent", r)
+    r.cleanup()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pqpipe_missing_or_bad_path_is_explained():
+    r = Run([], env={"CODEOSX_USE_HTTPS": "1", "CODEOSX_TLS": "pqpipe",
+                     "CODEOSX_PQPIPE": "/nonexistent/pqpipe"})
+    check(r.code != 0 and "CODEOSX_PQPIPE=/nonexistent/pqpipe is not an executable file"
+          in r.err and len(r.requests) == 0, "bad path", r)
+    r.cleanup()
+    if any(os.access(os.path.join(p, "pqpipe"), os.X_OK)
+           for p in ("/usr/local/bin", "/opt/homebrew/bin")):
+        return          # installed here: the search would find it
+    r = Run([], env={"CODEOSX_USE_HTTPS": "1", "CODEOSX_TLS": "pqpipe",
+                     "CODEOSX_PQPIPE": None, "PATH": "/nonexistent"})
+    check(r.code != 0 and "pqpipe was not found" in r.err
+          and "https://github.com/ClayGendron/pqpipe" in r.err
+          and "make && sudo make install" in r.err, "install instructions", r)
+    r.cleanup()
+
+
+@test
+def tls_setting_is_checked():
+    r = Run([], env={"CODEOSX_TLS": "bearssl"})
+    check(r.code != 0 and "CODEOSX_TLS must be auto, system or pqpipe" in r.err, "rejected", r)
+    r.cleanup()
+    r = Run([msg([text("x")])], prompt=None, stdin=b"/status\n")
+    check("TLS       off (CODEOSX_USE_HTTPS=0)" in r.out, "plain HTTP shown", r)
     r.cleanup()
 
 

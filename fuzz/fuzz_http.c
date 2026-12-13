@@ -156,7 +156,6 @@ static int run(const unsigned char *data, size_t size, int mode, unsigned long h
                           err, sizeof(err));
     FUZZ_ASSERT(!g_fake.open || rc == 0);   /* failures close the connection */
     FUZZ_ASSERT(strlen(resp.request_id) < sizeof(resp.request_id));
-    FUZZ_ASSERT(strlen(resp.content_type) < sizeof(resp.content_type));
     if (rc == 0) {
         FUZZ_ASSERT(resp.status >= 200 && resp.status <= 599);
         if (resp.body != NULL) {
@@ -170,7 +169,6 @@ static int run(const unsigned char *data, size_t size, int mode, unsigned long h
             resp.retry_after, resp.should_retry, resp.sink_rc);
     fuzz_buf_adds(log, tmp);
     fuzz_buf_adds(log, resp.request_id);
-    fuzz_buf_adds(log, resp.content_type);
     fuzz_buf_adds(log, err);
     fuzz_buf_add(log, s.body.data, s.body.len);
     fuzz_buf_adds(log, "|");

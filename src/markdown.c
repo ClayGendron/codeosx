@@ -1,10 +1,29 @@
 /*
- * markdown.c - Markdown output, whole or streamed, with syntax highlighting
+ * markdown.c - Markdown output, streamed line by line, with syntax highlighting
+ *
+ * Text is rendered one complete line at a time, whether it arrives whole
+ * (md_print) or in pieces (md_stream_*): both go through md_line, so they
+ * print the same thing. Nothing waits for a block to end: each line of a
+ * fenced code block is highlighted as it arrives (syntax.c keeps the lexer
+ * state between lines). A table is the exception: its rows are kept until
+ * the line after it, then it is printed once, its columns as wide as their
+ * widest cell (output is never redrawn).
+ *
+ * Prose is word-wrapped at MD_WRAP columns (or the terminal width if that
+ * is narrower; it is read again for each output line). Code blocks and
+ * tables are never wrapped, and a word too long for a line (a URL) is kept
+ * whole. A paragraph that comes as one long line is not held back until it
+ * ends: each output line is printed as soon as the next word does not fit
+ * on it.
+ *
+ * Until the first line is printed the spinner keeps running; the first
+ * line takes its place, so the cursor never moves back and forth.
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
 
 #include "markdown.h"
+#include "spinner.h"
 #include "term.h"
 #include "util.h"
 #include "syntax.h"
@@ -12,36 +31,63 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-/* ------------------------------------------------------------------ */
-/* Markdown                                                            */
-/* ------------------------------------------------------------------ */
-
-/* Inline formatting that is open */
-typedef struct {
-    int code;           /* `code` */
-    int bold;           /* **bold** */
-    int italic;         /* *italic* */
-} md_fmt_t;
-
-/* Markdown rendering state */
-typedef struct {
-    md_fmt_t fmt;
-    int line_start;
-    int width;
-    int col;
-    int first_line;     /* First line of output (for AI prefix) */
-    int needs_margin;   /* Whether to print margin before next char */
-} md_state_t;
+/* Wrap prose at this many columns, margin included */
+#define MD_WRAP 90
 
 /* AI message prefix and continuation margin */
 #define AI_PREFIX    "* "
 #define AI_MARGIN    "  "
+#define MARGIN_W     2
 
 /* Tables: rows and columns rendered as one table, bytes shown per cell */
 #define TABLE_ROWS 100
 #define TABLE_COLS 20
 #define CELL_MAX   255
+
+/* Inline formatting that is open */
+typedef struct {
+    char code;          /* `code` */
+    char bold;          /* **bold** */
+    char italic;        /* *italic* */
+} md_fmt_t;
+
+typedef struct {
+    md_fmt_t fmt;
+    int width;          /* wrap prose here */
+    int col;            /* columns printed on the current line */
+    int first_line;     /* the next line starts with the AI prefix */
+    int started;        /* something visible was printed */
+    int gap;            /* print a blank line before the first output */
+    int blank;          /* a blank line is pending (printed before the next) */
+
+    /* Continuation of wrapped lines: after the margin, cont_w columns */
+    const char *cont;   /* NULL: spaces; else this (a dim "| ") */
+    int cont_w;
+
+    /* Prose line being built: printed an output line at a time */
+    strbuf_t out;       /* the output line so far */
+    int prose;          /* a prose line has begun and not ended */
+    int pgap;           /* its blank line above is not printed yet */
+    int base;           /* column of its first word (no wrap before it) */
+    int done;           /* bytes of the source line already laid out */
+    int scan;           /* bytes of it looked at for a word break */
+
+    /* Fenced code block */
+    int in_fence;
+    int fence_indent;
+    int fence_known;    /* the language is known: highlight */
+    syntax_state_t syn;
+
+    /* Table being received */
+    strbuf_t tbl;       /* its rows as received, '\n'-terminated */
+    int tbl_rows;
+} md_state_t;
+
+/* ------------------------------------------------------------------ */
+/* Columns and inline formatting                                       */
+/* ------------------------------------------------------------------ */
 
 /*
  * If t[i] is an inline marker (` code, ** bold, * italic), toggle it, set
@@ -71,163 +117,215 @@ static const char *md_mark(md_fmt_t *f, const char *t, int i, int len, int *n)
 }
 
 /*
- * Format t[0..len) on its own (a table cell) into out, which may be NULL
- * to only measure. Returns the visible width: the bytes that are not markers.
+ * Inline text t[0..len) with formatting state *f: append it to out (NULL
+ * to only measure) and return its width in columns, markers excluded.
  */
-static int md_inline(strbuf_t *out, const char *t, int len)
+static int md_inline(md_fmt_t *f, strbuf_t *out, const char *t, int len)
 {
-    md_fmt_t f;
     const char *code;
+    unsigned long cp;
     int i = 0;
     int n;
     int width = 0;
 
-    memset(&f, 0, sizeof(f));
     while (i < len) {
-        code = md_mark(&f, t, i, len, &n);
+        code = md_mark(f, t, i, len, &n);
         if (code != NULL) {
             if (out != NULL) strbuf_appends(out, code);
             i += n;
-        } else {
-            if (out != NULL) strbuf_append(out, t + i, 1);
-            width++;
-            i++;
+            continue;
         }
+        cp = term_utf8_next(t + i, (size_t)(len - i), &n);
+        if (out != NULL) strbuf_append(out, t + i, n);
+        width += term_cp_width(cp);
+        i += n;
     }
     return width;
 }
 
-/* Print margin/prefix if needed at start of line */
-static void md_ensure_margin(md_state_t *state) {
-    if (state->needs_margin) {
-        if (state->first_line) {
-            printf("%s", AI_PREFIX);
-            state->first_line = 0;
-        } else {
-            printf("%s", AI_MARGIN);
-        }
-        state->needs_margin = 0;
-        state->col = 2;  /* Margin is 2 chars wide */
-    }
-}
-
-/* The next output starts a new line (after the margin). */
-static void md_newline_state(md_state_t *st)
+/* Turn off inline formatting left open (a stray * should not run on). */
+static void md_reset_fmt(md_state_t *st)
 {
-    st->col = 0;
-    st->line_start = 1;
-    st->needs_margin = 1;
+    if (st->fmt.code || st->fmt.bold || st->fmt.italic) fputs(C_RESET, stdout);
+    memset(&st->fmt, 0, sizeof(st->fmt));
 }
 
-static void md_putchar(md_state_t *state, char c) {
-    if (c == '\n') {
+/* ------------------------------------------------------------------ */
+/* Lines                                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Before a visible line: the blank line above it, if one is due. The
+ * first one takes the spinner's place, which is already a line down.
+ */
+static void md_gap(md_state_t *st)
+{
+    if (!st->started) {
+        st->started = 1;
+        if (!spinner_clear() && !spinner_blank() && st->gap) putchar('\n');
+    } else if (st->blank) {
         putchar('\n');
-        md_newline_state(state);
+    }
+    st->blank = 0;
+}
+
+/* Every line is built in st->out and printed whole (prose: an output line). */
+static void md_put_spaces(md_state_t *st, int n)
+{
+    if (n > 0) strbuf_appendf(&st->out, "%*s", n, "");
+}
+
+static void md_flush(md_state_t *st)
+{
+    if (st->pgap) {
+        st->pgap = 0;
+        md_gap(st);
+    }
+    if (st->out.len > 0) {
+        fwrite(st->out.data, 1, st->out.len, stdout);
+        st->out.len = 0;
+        st->out.data[0] = '\0';
+    }
+}
+
+static void md_endline(md_state_t *st)
+{
+    md_flush(st);
+    putchar('\n');
+    st->col = 0;
+}
+
+/* Prose wraps at the terminal's width now (it may have changed), at most MD_WRAP. */
+static void md_width(md_state_t *st)
+{
+    st->width = term_width();
+    if (st->width > MD_WRAP) st->width = MD_WRAP;
+}
+
+/* The margin (or the AI prefix on the first line), into st->out. */
+static void md_put_margin(md_state_t *st)
+{
+    md_width(st);
+    strbuf_appends(&st->out, st->first_line ? AI_PREFIX : AI_MARGIN);
+    st->first_line = 0;
+    st->col = MARGIN_W;
+}
+
+/* Wrap: print the full line, start the next with the continuation indent. */
+static void md_wrap(md_state_t *st)
+{
+    md_endline(st);
+    md_put_margin(st);
+    if (st->cont != NULL) {
+        strbuf_appends(&st->out, st->cont);
     } else {
-        md_ensure_margin(state);
-        putchar(c);
-        state->col++;
-        state->line_start = 0;
+        md_put_spaces(st, st->cont_w);
     }
-}
-
-/* Print multi-line content with margins (for code blocks, etc.) */
-static void md_print_with_margin(md_state_t *state, const char *content) {
-    const char *p;
-
-    for (p = content; *p; p++) {
-        md_putchar(state, *p);
-    }
-}
-
-/* Index just past the end of the line holding t[i]. */
-static int md_skip_line(const char *t, int len, int i)
-{
-    while (i < len && t[i] != '\n') i++;
-    return i < len ? i + 1 : i;
-}
-
-/* 1 if p[0..n) starts with ``` */
-static int md_is_fence(const char *p, size_t n)
-{
-    return n >= 3 && p[0] == '`' && p[1] == '`' && p[2] == '`';
+    st->col += st->cont_w;
 }
 
 /*
- * A ``` fenced block starting at t[i]: syntax-highlighted as a whole.
- * Returns the index after the closing fence's line (or the end).
+ * Prose t[0..len), word-wrapped from the current column. With partial,
+ * t is the start of a line still arriving: a last word with nothing after
+ * it may not be whole yet, so it waits. Returns the bytes laid out (up to
+ * the end of the last word taken).
  */
-static int md_fence(md_state_t *st, const char *t, int len, int i)
+static int md_words(md_state_t *st, const char *t, int len, int partial)
 {
-    char lang[64];
-    int lang_start;
-    int lang_end;
-    int code_start;
-    int code_end;
-    char *code;
-    char *highlighted;
+    md_fmt_t f;
+    int i = 0;
+    int j;
+    int k;
+    int w;
 
-    /* The language name after the opening fence */
-    lang_start = i + 3;
-    lang_end = lang_start;
-    while (lang_end < len && t[lang_end] != '\n') lang_end++;
-    lang[0] = '\0';
-    if (lang_end > lang_start && lang_end - lang_start < 63) {
-        memcpy(lang, t + lang_start, lang_end - lang_start);
-        lang[lang_end - lang_start] = '\0';
-    }
-    i = lang_end < len ? lang_end + 1 : lang_end;
-
-    /* The closing ``` at a line start */
-    code_start = i;
-    for (code_end = code_start; code_end < len; code_end++) {
-        if ((code_end == 0 || t[code_end - 1] == '\n')
-            && md_is_fence(t + code_end, len - code_end)) {
-            break;
+    while (i < len) {
+        for (j = i; j < len && (t[j] == ' ' || t[j] == '\t'); j++) {
         }
-    }
-
-    if (code_end > code_start) {
-        code = (char *)malloc(code_end - code_start + 1);
-        if (code != NULL) {
-            memcpy(code, t + code_start, code_end - code_start);
-            code[code_end - code_start] = '\0';
-            highlighted = syntax_highlight(code, syntax_detect_language(lang));
-            printf("%s", C_DIM);
-            md_print_with_margin(st, highlighted != NULL ? highlighted : code);
-            printf("%s", C_RESET);
-            free(highlighted);
-            free(code);
+        if (j >= len) break;
+        for (k = j; k < len && t[k] != ' ' && t[k] != '\t'; k++) {
         }
+        if (partial && k == len) break;
+        f = st->fmt;
+        w = md_inline(&f, NULL, t + j, k - j);
+        if (st->col > st->base && st->col + (j - i) + w > st->width) {
+            md_wrap(st);
+        } else {
+            md_put_spaces(st, j - i);
+            st->col += j - i;
+        }
+        md_inline(&st->fmt, &st->out, t + j, k - j);
+        st->col += w;
+        i = k;
     }
-
-    i = code_end;
-    if (i < len && t[i] == '`') {
-        i = md_skip_line(t, len, i + 3);
-    }
-    md_newline_state(st);
     return i;
 }
 
-/* A # header line at t[i]: bold (and underlined for # and ##), no markers. */
-static int md_header(md_state_t *st, const char *t, int len, int i)
+/* 1 if t[0..len) opens or closes a fence: ``` or ~~~ after the indent. */
+static int md_is_fence(const char *t, int len)
 {
-    int level = 0;
+    int i = 0;
 
-    while (i < len && t[i] == '#') {
-        level++;
-        i++;
-    }
-    if (i < len && t[i] == ' ') i++;
-    md_ensure_margin(st);
-    printf("%s%s", C_BOLD, level <= 2 ? C_UNDERLINE : "");
-    for (; i < len && t[i] != '\n'; i++) {
-        if (t[i] != '*' && t[i] != '`') putchar(t[i]);
-    }
-    printf("%s\n", C_RESET);
-    md_newline_state(st);
-    return i < len ? i + 1 : i;
+    while (i < len && i < 8 && t[i] == ' ') i++;
+    return len - i >= 3 && (t[i] == '`' || t[i] == '~') && t[i + 1] == t[i]
+           && t[i + 2] == t[i];
 }
+
+static void md_fence_open(md_state_t *st, const char *t, int len)
+{
+    char info[64];
+    int i = 0;
+    int n;
+
+    while (i < len && t[i] == ' ') i++;
+    st->fence_indent = i;
+    i += 3;
+    while (i < len && (t[i] == '`' || t[i] == '~')) i++;
+    n = len - i < (int)sizeof(info) - 1 ? len - i : (int)sizeof(info) - 1;
+    memcpy(info, t + i, n);
+    info[n] = '\0';
+    st->fence_known = syntax_begin(&st->syn, info);
+    st->in_fence = 1;
+    md_reset_fmt(st);
+}
+
+/* One line of a code block: highlighted, never wrapped. */
+static void md_code_line(md_state_t *st, const char *t, int len)
+{
+    int i = 0;
+
+    while (i < len && i < st->fence_indent && t[i] == ' ') i++;
+    md_gap(st);
+    md_put_margin(st);
+    if (st->fence_known) {
+        syntax_line(&st->syn, t + i, (size_t)(len - i), &st->out);
+    } else {
+        strbuf_appends(&st->out, C_DIM);
+        strbuf_append(&st->out, t + i, (size_t)(len - i));
+        strbuf_appends(&st->out, C_RESET);
+    }
+    md_endline(st);
+}
+
+/* A # header: bold (and underlined for # and ##), markers dropped. */
+static void md_header(md_state_t *st, const char *t, int len, int level)
+{
+    int i = (int)strspn(t, " \t") + level;
+
+    while (i < len && t[i] == ' ') i++;
+    md_gap(st);
+    md_reset_fmt(st);
+    md_put_margin(st);
+    strbuf_appends(&st->out, level <= 2 ? C_BOLD C_UNDERLINE : C_BOLD);
+    for (; i < len; i++) {
+        if (t[i] != '*' && t[i] != '`') strbuf_append(&st->out, t + i, 1);
+    }
+    strbuf_appends(&st->out, C_RESET);
+    md_endline(st);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tables                                                              */
+/* ------------------------------------------------------------------ */
 
 /* The cells of one table row (trimmed, at most CELL_MAX bytes each). */
 typedef struct {
@@ -237,8 +335,8 @@ typedef struct {
     int is_sep;         /* only -, : and spaces: a separator row */
 } md_row_t;
 
-/* Parse the table row starting at t[i]; returns where the next line starts. */
-static int md_table_row(const char *t, int len, int i, md_row_t *row)
+/* Parse the row t[0..len) (it starts with '|' after the indent). */
+static void md_table_row(const char *t, int len, md_row_t *row)
 {
     int ci;
     int cell;
@@ -248,13 +346,16 @@ static int md_table_row(const char *t, int len, int i, md_row_t *row)
 
     row->n = 0;
     row->is_sep = 1;
-    cell = i + 1;
-    for (ci = i + 1; ci < len && t[ci] != '\n' && row->n < TABLE_COLS; ci++) {
-        if (t[ci] != '|') continue;
+    for (ci = 0; ci < len && t[ci] != '|'; ci++) {
+    }
+    cell = ci + 1;
+    for (ci = cell; ci <= len && row->n < TABLE_COLS; ci++) {
+        if (ci < len && t[ci] != '|') continue;
         cs = cell;
         while (cs < ci && t[cs] == ' ') cs++;
         ce = ci - 1;
-        while (ce > cs && t[ce] == ' ') ce--;
+        while (ce >= cs && t[ce] == ' ') ce--;
+        if (ci == len && ce < cs) break;        /* nothing after the last | */
         row->start[row->n] = cs;
         row->len[row->n] = ce - cs + 1 > CELL_MAX ? CELL_MAX : ce - cs + 1;
         for (k = cs; k < cs + row->len[row->n]; k++) {
@@ -263,197 +364,299 @@ static int md_table_row(const char *t, int len, int i, md_row_t *row)
         row->n++;
         cell = ci + 1;
     }
-    return md_skip_line(t, len, i);
 }
 
-/* +-----+---+ */
-static void md_table_border(md_state_t *st, const int *widths, int ncols)
+/* Row r of the stored table: *len gets its length. */
+static const char *md_tbl_line(md_state_t *st, int r, int *len)
 {
-    int c;
-    int k;
+    const char *p = st->tbl.data;
+    const char *nl;
 
-    md_ensure_margin(st);
-    printf("%s+", C_DIM);
-    for (c = 0; c < ncols; c++) {
-        for (k = 0; k < widths[c] + 2; k++) putchar('-');
-        putchar('+');
+    for (;;) {
+        nl = strchr(p, '\n');
+        if (r-- == 0) break;
+        p = nl + 1;
     }
-    printf("%s\n", C_RESET);
-    st->needs_margin = 1;
+    *len = (int)(nl - p);
+    return p;
 }
 
-/*
- * The table (lines starting with |) at t[i], in boxes. Two passes over
- * the text: measure the columns, then render. Returns the index after it.
- */
-static int md_table(md_state_t *st, const char *t, int len, int i)
+static void md_table_widths(md_state_t *st, int *w, int *ncols)
 {
-    int widths[TABLE_COLS];
     md_row_t row;
-    strbuf_t cell;
-    int ncols = 0;
-    int nrows = 0;
-    int end = i;
+    md_fmt_t f;
+    const char *t;
+    int len;
     int r;
     int c;
-    int w;
+    int cw;
 
-    memset(widths, 0, sizeof(widths));
-    while (end < len && nrows < TABLE_ROWS && t[end] == '|') {
-        end = md_table_row(t, len, end, &row);
+    memset(w, 0, sizeof(int) * TABLE_COLS);
+    *ncols = 0;
+    for (r = 0; r < st->tbl_rows; r++) {
+        t = md_tbl_line(st, r, &len);
+        md_table_row(t, len, &row);
+        if (row.n > *ncols) *ncols = row.n;
+        if (row.is_sep) continue;
         for (c = 0; c < row.n; c++) {
-            w = md_inline(NULL, t + row.start[c], row.len[c]);
-            if (w > widths[c]) widths[c] = w;
+            memset(&f, 0, sizeof(f));
+            cw = md_inline(&f, NULL, t + row.start[c], row.len[c]);
+            if (cw > w[c]) w[c] = cw;
         }
-        if (row.n > ncols) ncols = row.n;
-        nrows++;
     }
-    for (c = 0; c < ncols; c++) {
-        if (widths[c] < 3) widths[c] = 3;
+    for (c = 0; c < *ncols; c++) {
+        if (w[c] < 3) w[c] = 3;
     }
-
-    md_table_border(st, widths, ncols);
-    for (r = 0; r < nrows; r++) {
-        i = md_table_row(t, len, i, &row);
-        if (row.is_sep) {
-            md_table_border(st, widths, ncols);
-            continue;
-        }
-        md_ensure_margin(st);
-        printf("%s|%s", C_DIM, C_RESET);
-        for (c = 0; c < ncols; c++) {
-            strbuf_init(&cell);
-            w = c < row.n ? md_inline(&cell, t + row.start[c], row.len[c]) : 0;
-            printf(" %s%*s%s%s|%s", cell.data != NULL ? cell.data : "",
-                   widths[c] - w + 1, "", C_RESET, C_DIM, C_RESET);
-            strbuf_free(&cell);
-        }
-        putchar('\n');
-        st->needs_margin = 1;
-    }
-    md_table_border(st, widths, ncols);
-    md_newline_state(st);
-    return end;
 }
 
+/* Row r of the stored table, or a +-----+---+ border if r < 0. */
+static void md_table_line(md_state_t *st, int r, const int *w, int ncols)
+{
+    md_row_t row;
+    md_fmt_t f;
+    const char *t = NULL;
+    int len;
+    int c;
+    int k;
+    int cw;
+
+    if (r >= 0) {
+        t = md_tbl_line(st, r, &len);
+        md_table_row(t, len, &row);
+        if (row.is_sep) r = -1;
+    }
+    md_put_margin(st);
+    strbuf_appends(&st->out, r < 0 ? C_DIM "+" : C_DIM "|" C_RESET);
+    for (c = 0; c < ncols; c++) {
+        if (r < 0) {
+            for (k = 0; k < w[c] + 2; k++) strbuf_append(&st->out, "-", 1);
+            strbuf_append(&st->out, "+", 1);
+            continue;
+        }
+        strbuf_append(&st->out, " ", 1);
+        memset(&f, 0, sizeof(f));
+        cw = c < row.n ? md_inline(&f, &st->out, t + row.start[c], row.len[c]) : 0;
+        md_put_spaces(st, w[c] - cw + 1);
+        strbuf_appends(&st->out, C_RESET C_DIM "|" C_RESET);
+    }
+    if (r < 0) strbuf_appends(&st->out, C_RESET);
+    md_endline(st);
+}
+
+/* The table received, printed whole between two borders. */
+static void md_table_end(md_state_t *st)
+{
+    int w[TABLE_COLS];
+    int ncols;
+    int r;
+
+    if (st->tbl_rows == 0 || st->tbl.oom) {     /* out of memory: dropped */
+        strbuf_free(&st->tbl);
+        st->tbl_rows = 0;
+        return;
+    }
+    md_table_widths(st, w, &ncols);
+    md_gap(st);
+    for (r = -1; r <= st->tbl_rows; r++) {
+        md_table_line(st, r < st->tbl_rows ? r : -1, w, ncols);
+    }
+    st->tbl.len = 0;
+    st->tbl.data[0] = '\0';
+    st->tbl_rows = 0;
+}
+
+static void md_table_add(md_state_t *st, const char *t, int len)
+{
+    if (st->tbl_rows == TABLE_ROWS) md_table_end(st);
+    if (st->tbl_rows == 0) md_reset_fmt(st);
+    strbuf_append(&st->tbl, t, len);
+    strbuf_appends(&st->tbl, "\n");
+    st->tbl_rows++;
+}
+
+/* ------------------------------------------------------------------ */
+/* One line of Markdown                                                */
+/* ------------------------------------------------------------------ */
+
 /*
- * A list marker at a line start (t[i]): "- ", "* ", indented ones, or
- * "12. ". Prints the bullet or number and returns the index after the
- * marker, or i if there is none.
+ * A list marker at t[i]: "- ", "* ", "+ " or "12. ". Puts the bullet or
+ * number in st->out and returns the index after the marker, or i if none.
  */
 static int md_list_marker(md_state_t *st, const char *t, int len, int i)
 {
     int p = i;
-    int j;
+    int m = 0;              /* digits and the . or ), 0 for a bullet */
 
-    if (t[i] == '-' || t[i] == '*' || t[i] == ' ') {
-        while (p < len && t[p] == ' ') p++;
-        if (p + 1 < len && (t[p] == '-' || t[p] == '*') && t[p + 1] == ' ') {
-            md_ensure_margin(st);
-            for (j = 0; j < (p - i) / 2 + 1; j++) printf("  ");
-            printf("%s*%s ", C_BOLD, C_RESET);
-            st->line_start = 0;
-            return p + 2;
-        }
-    } else if (t[i] >= '1' && t[i] <= '9') {
+    if (t[p] != '-' && t[p] != '*' && t[p] != '+') {
         while (p < len && t[p] >= '0' && t[p] <= '9') p++;
-        if (p + 1 < len && t[p] == '.' && t[p + 1] == ' ') {
-            md_ensure_margin(st);
-            printf("  %.*s. ", p - i, t + i);
-            st->line_start = 0;
-            return p + 2;
+        if (p == i || p - i >= 10 || p + 1 >= len || (t[p] != '.' && t[p] != ')')) {
+            return i;
         }
+        m = p - i + 1;
     }
-    return i;
+    if (p + 1 >= len || t[p + 1] != ' ') return i;
+    strbuf_appendf(&st->out, m ? "%*s%.*s " : "%*s" C_BOLD "*" C_RESET " ", i + 2, "",
+                   m, t + i);
+    st->cont_w = i + 2 + (m ? m + 1 : 2);
+    st->col += st->cont_w;
+    return p + 2;
 }
 
 /*
- * Render text, continuing from *st. Callers that render a text in pieces
- * must cut it where no construct spans the cut (see the stream below).
+ * Begin a prose line (a paragraph, quote or list item): its margin and
+ * marker go in st->out. Returns the index of its first word.
  */
-static void md_render_part(md_state_t *st, const char *t, int len)
+static int md_prose_begin(md_state_t *st, const char *t, int len)
 {
-    const char *code;
-    int i = 0;
+    int lead;
+    int i;
+
+    lead = (int)strspn(t, " \t");      /* t[len] is a newline or the NUL */
+    if (st->tbl_rows > 0) md_table_end(st);
+    st->prose = 1;
+    st->pgap = 1;
+    md_put_margin(st);
+    st->cont = NULL;
+    st->cont_w = 0;
+    if (t[lead] == '>' && (lead + 1 == len || t[lead + 1] == ' ')) {
+        st->cont = C_DIM "|" C_RESET " ";
+        st->cont_w = 2;
+        strbuf_appends(&st->out, st->cont);
+        st->col += 2;
+        i = lead + 1 < len ? lead + 2 : lead + 1;
+    } else {
+        i = md_list_marker(st, t, len, lead);
+        if (i == lead) {                /* plain text: keep its indent */
+            md_put_spaces(st, lead);
+            st->col += lead;
+            st->cont_w = lead;
+        }
+    }
+    st->base = st->col;
+    return i;
+}
+
+/* The rest of the prose line t[0..len) (it has ended), from st->done. */
+static void md_prose_end(md_state_t *st, const char *t, int len)
+{
+    md_words(st, t + st->done, len - st->done, 0);
+    md_endline(st);
+    st->prose = 0;
+    st->done = 0;
+    st->scan = 0;
+}
+
+/* What a line is (md_kind) */
+#define K_PROSE  0
+#define K_BLANK  1
+#define K_FENCE  2
+#define K_TABLE  3
+#define K_RULE   4
+#define K_WAIT   5      /* unfinished: cannot tell yet */
+#define K_HEADER 10     /* plus the level */
+
+/*
+ * What the line t[0..len) is. With partial it is still arriving: it is
+ * K_PROSE only if its first word is whole and it cannot become a header,
+ * rule, fence or table row.
+ */
+static int md_kind(const char *t, int len, int partial)
+{
+    int lead = (int)strspn(t, " \t");   /* t[len] is a newline or the NUL */
+    int i;
     int n;
 
-    while (i < len) {
-        if (st->line_start && md_is_fence(t + i, len - i)) {
-            i = md_fence(st, t, len, i);
-            continue;
+    if (partial) {
+        for (i = lead; i < len && t[i] != ' ' && t[i] != '\t'; i++) {
         }
-        if (t[i] == '`' && !md_is_fence(t + i, len - i)) {
-            printf("%s", md_mark(&st->fmt, t, i, len, &n));
-            st->line_start = 0;
-            i += n;
-            continue;
+        if (i == len) return K_WAIT;                    /* first word unfinished */
+    } else if (lead == len) {
+        return K_BLANK;
+    }
+    if (md_is_fence(t, len)) return K_FENCE;
+    if (lead < 4 && t[lead] == '|') return K_TABLE;
+    /* --- *** ___ : a rule */
+    if (t[lead] == '-' || t[lead] == '*' || t[lead] == '_') {
+        for (i = lead, n = 0; i < len && (t[i] == t[lead] || t[i] == ' '); i++) {
+            if (t[i] == t[lead]) n++;
         }
-        if (st->fmt.code) {
-            md_putchar(st, t[i++]);     /* verbatim */
-            continue;
+        if (i == len && (partial || n >= 3)) return K_RULE;
+    }
+    /* # header */
+    for (n = 0; lead + n < len && t[lead + n] == '#'; n++) {
+    }
+    if (n >= 1 && n <= 6 && (lead + n == len || t[lead + n] == ' ')) return K_HEADER + n;
+    return K_PROSE;
+}
+
+/*
+ * A line that has not ended: if it is prose and long enough, print the
+ * output lines it has filled. The rest is laid out when more arrives.
+ */
+static void md_partial(md_state_t *st, const char *t, int len)
+{
+    int k;
+
+    if (st->in_fence) return;
+    /* Only something new with a space in it can complete a word. */
+    for (k = st->scan; k < len && t[k] != ' ' && t[k] != '\t'; k++) {
+    }
+    st->scan = len;
+    if (k == len) return;
+    if (!st->prose) {
+        /* Margin and markers add at most 4 columns to the bytes. */
+        if (len + 4 <= st->width || md_kind(t, len, 1) != K_PROSE) return;
+        st->done = md_prose_begin(st, t, len);
+    }
+    st->done += md_words(st, t + st->done, len - st->done, 1);
+}
+
+static void md_line(md_state_t *st, const char *t, int len)
+{
+    int k;
+
+    if (st->prose) {
+        md_prose_end(st, t, len);
+        return;
+    }
+    st->scan = 0;
+    if (st->in_fence) {
+        if (md_is_fence(t, len)) {
+            st->in_fence = 0;
+        } else {
+            md_code_line(st, t, len);
         }
-        if (st->line_start) {
-            if (t[i] == '#') {
-                i = md_header(st, t, len, i);
-                continue;
-            }
-            if (i + 2 < len && (t[i] == '-' || t[i] == '*' || t[i] == '_')
-                && t[i + 1] == t[i] && t[i + 2] == t[i]) {
-                i = md_skip_line(t, len, i);        /* --- *** ___: no rule */
-                md_newline_state(st);
-                continue;
-            }
-            if (t[i] == '>' && i + 1 < len && t[i + 1] == ' ') {
-                md_ensure_margin(st);
-                printf("%s|%s ", C_DIM, C_RESET);
-                i += 2;
-                st->line_start = 0;
-                st->col += 2;
-                continue;
-            }
-            if (t[i] == '|') {
-                i = md_table(st, t, len, i);
-                continue;
-            }
-            n = md_list_marker(st, t, len, i);
-            if (n != i) {
-                i = n;
-                continue;
-            }
-        }
-        code = t[i] == '*' ? md_mark(&st->fmt, t, i, len, &n) : NULL;
-        if (code != NULL) {
-            printf("%s", code);
-            st->line_start = 0;
-            i += n;
-            continue;
-        }
-        /* Word wrapping */
-        if (t[i] != '\n' && st->col >= st->width - 1 && t[i] != ' ') {
-            putchar('\n');
-            st->col = 0;
-            st->needs_margin = 1;
-        }
-        md_putchar(st, t[i++]);
+        return;
+    }
+    k = md_kind(t, len, 0);
+    if (st->tbl_rows > 0 && k != K_TABLE) md_table_end(st);
+    if (k == K_BLANK || k == K_RULE) {  /* a rule is not drawn: a blank line */
+        if (st->started) st->blank = 1;
+        if (k == K_BLANK) md_reset_fmt(st);
+    } else if (k == K_FENCE) {
+        md_gap(st);
+        md_fence_open(st, t, len);
+    } else if (k == K_TABLE) {
+        md_table_add(st, t, len);
+    } else if (k > K_HEADER) {
+        md_header(st, t, len, k - K_HEADER);
+    } else {
+        st->done = md_prose_begin(st, t, len);
+        md_prose_end(st, t, len);
     }
 }
 
-static void md_init(md_state_t *st)
-{
-    memset(st, 0, sizeof(*st));
-    st->width = term_width();
-    st->line_start = 1;
-    st->first_line = 1;
-    st->needs_margin = 1;
-}
+/* ------------------------------------------------------------------ */
+/* Streaming                                                           */
+/* ------------------------------------------------------------------ */
 
-/* End a rendered text: reset formatting, finish the line. */
-static void md_finish(md_state_t *st)
-{
-    printf("%s", C_RESET);
-    if (st->col > 0) putchar('\n');
-    fflush(stdout);
-}
+static struct {
+    md_state_t st;
+    strbuf_t pend;          /* received, not yet rendered (no complete line) */
+    int open;
+    int color;
+    int plain_col;          /* plain mode: the last byte out was not a newline */
+} g_md;
 
 /* Append text without control characters other than newline and tab. */
 static void md_append_clean(strbuf_t *sb, const char *text, size_t len)
@@ -473,137 +676,82 @@ static void md_append_clean(strbuf_t *sb, const char *text, size_t len)
     }
 }
 
-/*
- * Model text can echo escape sequences from files it read; strip control
- * characters before they reach the terminal. Without a colour terminal,
- * print the text as-is (it is Markdown already), control characters as ^X.
- */
-void md_print(const char *text)
-{
-    strbuf_t clean;
-    md_state_t st;
-
-    if (text == NULL) return;
-    if (!term_color()) {
-        term_safe(text, 0);
-        printf("\n");
-        fflush(stdout);
-        return;
-    }
-    strbuf_init(&clean);
-    md_append_clean(&clean, text, strlen(text));
-    if (!clean.oom) {
-        md_init(&st);
-        md_render_part(&st, clean.data != NULL ? clean.data : "", (int)clean.len);
-        md_finish(&st);
-    }
-    strbuf_free(&clean);
-}
-
-/* ------------------------------------------------------------------ */
-/* Streaming Markdown                                                  */
-/* ------------------------------------------------------------------ */
-
-/*
- * Text arrives in deltas cut anywhere. We render as soon as a piece can be
- * rendered on its own and look the same as in a whole-text render:
- *   - complete lines, except
- *   - a ``` fenced block is held until its closing fence (it is
- *     syntax-highlighted as a whole), and a table (lines starting with '|')
- *     until the first line after it (column widths need every row);
- *   - inside an ordinary line, everything up to the last space, unless the
- *     line starts with a character that may open a construct (#, -, *, 1.,
- *     >, |, `, indentation): those lines wait for their newline.
- * Cutting just after a space is safe: the renderer only looks one character
- * ahead, and never past a space.
- */
-static struct {
-    md_state_t st;
-    strbuf_t pend;          /* received, not yet rendered */
-    size_t scan;            /* pend[0..scan) is held (fence or table) */
-    int open;
-    int color;
-    int in_fence;
-    int in_table;
-    int mid_line;           /* part of the current line is already out */
-} g_md;
-
-static void md_stream_render(size_t n)
+/* Plain mode: the raw text, a line at a time, control characters as ^X. */
+static void md_plain_out(const char *s, size_t n)
 {
     if (n == 0) return;
-    md_render_part(&g_md.st, g_md.pend.data, (int)n);
-    g_md.mid_line = g_md.pend.data[n - 1] != '\n';
-    memmove(g_md.pend.data, g_md.pend.data + n, g_md.pend.len - n + 1);
-    g_md.pend.len -= n;
-    g_md.scan = g_md.scan > n ? g_md.scan - n : 0;
+    md_gap(&g_md.st);
+    term_safe_n(s, n);
+    g_md.plain_col = s[n - 1] != '\n';
 }
 
+/*
+ * Plain mode: of a long line still arriving, print what fills the
+ * terminal's width, up to a space (the terminal wraps it).
+ */
+static void md_plain_partial(void)
+{
+    const char *p = g_md.pend.data;
+    size_t n = g_md.pend.len;
+
+    if (n < (size_t)g_md.st.width) return;
+    while (n > 0 && p[n - 1] != ' ' && p[n - 1] != '\t') n--;
+    if (n == 0) return;
+    md_plain_out(p, n);
+    memmove(g_md.pend.data, p + n, g_md.pend.len - n + 1);
+    g_md.pend.len -= n;
+}
+
+/* Render (or print) every complete line received. */
 static void md_stream_pump(void)
 {
-    char *p;
+    char *p = g_md.pend.data;
     char *nl;
-    size_t ls;
-    size_t k;
-    int at_start;
+    size_t done = 0;
 
-    for (;;) {
-        ls = g_md.scan;
-        p = g_md.pend.data + ls;
-        nl = (char *)memchr(p, '\n', g_md.pend.len - ls);
-        if (nl == NULL) break;
-        at_start = ls > 0 || !g_md.mid_line;
-        g_md.scan = (size_t)(nl - g_md.pend.data) + 1;
-        if (g_md.in_fence) {
-            if (at_start && md_is_fence(p, (size_t)(nl - p))) {
-                g_md.in_fence = 0;
-                md_stream_render(g_md.scan);
-            }
-            continue;
+    if (p == NULL) return;
+    while ((nl = (char *)memchr(p + done, '\n', g_md.pend.len - done)) != NULL) {
+        size_t n = (size_t)(nl - (p + done));
+        if (g_md.color) {
+            md_line(&g_md.st, p + done, (int)n);
+        } else {
+            md_plain_out(p + done, n + 1);
         }
-        if (at_start && md_is_fence(p, (size_t)(nl - p))) {
-            md_stream_render(ls);
-            g_md.in_fence = 1;
-            continue;
+        done += n + 1;
+    }
+    if (done > 0) {
+        memmove(p, p + done, g_md.pend.len - done + 1);
+        g_md.pend.len -= done;
+    }
+    /* A long line still arriving: the output lines it has filled */
+    if (g_md.pend.len > 0) {
+        if (g_md.color) {
+            md_partial(&g_md.st, p, (int)g_md.pend.len);
+        } else {
+            md_plain_partial();
         }
-        if (at_start && *p == '|') {
-            g_md.in_table = 1;
-            continue;
-        }
-        g_md.in_table = 0;
-        md_stream_render(g_md.scan);
     }
-    /* The unfinished last line. */
-    if (g_md.in_fence || g_md.in_table || g_md.scan != 0 || g_md.pend.len == 0) {
-        return;
-    }
-    p = g_md.pend.data;
-    if (!g_md.mid_line && strchr("#|`>-*_+ \t0123456789", p[0]) != NULL) {
-        return;
-    }
-    for (k = g_md.pend.len; k > 0 && p[k - 1] != ' '; k--) {
-    }
-    if (k > 0) md_stream_render(k);
 }
 
 void md_stream_begin(void)
 {
     if (g_md.open) md_stream_end();
     memset(&g_md, 0, sizeof(g_md));
-    strbuf_init(&g_md.pend);
     g_md.color = term_color();
     g_md.open = 1;
-    if (g_md.color) md_init(&g_md.st);
+    g_md.st.gap = isatty(STDOUT_FILENO);
+    md_width(&g_md.st);
+    g_md.st.first_line = 1;
 }
 
 void md_stream_feed(const char *text, size_t len)
 {
     if (!g_md.open) md_stream_begin();
-    if (!g_md.color) {
-        term_safe_n(text, len);
-        fflush(stdout);
-        return;
+    if (g_md.color) {
+        md_append_clean(&g_md.pend, text, len);
+    } else {
+        strbuf_append(&g_md.pend, text, len);
     }
-    md_append_clean(&g_md.pend, text, len);
     md_stream_pump();
     fflush(stdout);
 }
@@ -612,17 +760,31 @@ void md_stream_end(void)
 {
     if (!g_md.open) return;
     if (g_md.color) {
-        md_stream_render(g_md.pend.len);
-        md_finish(&g_md.st);
+        if (g_md.pend.len > 0) md_line(&g_md.st, g_md.pend.data, (int)g_md.pend.len);
+        md_table_end(&g_md.st);
+        md_reset_fmt(&g_md.st);
+        printf("%s", C_RESET);
     } else {
-        printf("\n");
-        fflush(stdout);
+        md_plain_out(g_md.pend.data, g_md.pend.len);
+        if (g_md.plain_col) putchar('\n');
     }
+    fflush(stdout);
     strbuf_free(&g_md.pend);
+    strbuf_free(&g_md.st.tbl);
+    strbuf_free(&g_md.st.out);
     g_md.open = 0;
 }
 
 int md_stream_active(void)
 {
     return g_md.open;
+}
+
+/* A whole text: the same renderer, fed at once. */
+void md_print(const char *text)
+{
+    if (text == NULL) return;
+    md_stream_begin();
+    md_stream_feed(text, strlen(text));
+    md_stream_end();
 }

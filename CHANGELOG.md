@@ -10,8 +10,11 @@ Nothing has been released yet. This is the state of the tree.
 ### Tools
 - Five tools: `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`.
   Removed `glob`, `grep`, `find_files`, `list_directory`, `todos_read`, `todos_write`.
-- Approval is an allowlist (only read-only tools skip it) and prompts show the full command,
-  content or diff, with control characters escaped.
+- Tools run without asking: the approval prompts, `/auto` and `tool_approval.c` are gone
+  (`-y`/`--yes` is still accepted and does nothing). Control characters in what is shown are
+  escaped.
+- `ask_user` asks in plain lines: numbered choices, the answer typed as a normal line, nothing
+  redrawn.
 - Atomic writes; edits require a prior read and are refused if the file changed on disk.
 - `bash`: process group, stdin from /dev/null, merged output, timeout and Ctrl-C kill the whole
   group, head+tail capture, background jobs cannot hang the agent.
@@ -25,32 +28,97 @@ Nothing has been released yet. This is the state of the tree.
 - API version 2026-10-21 and the current models (Opus 5.5, Fable 5.2, Mythos 5.2, Sonnet 5.5,
   Haiku 5.5): `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
   streaming, `eager_input_streaming` on every tool, no sampling parameters.
-- `-p` one-shot mode, `--yes`, `/clear`, `/auto`, `/usage`; Ctrl-C interrupts a turn.
+- `-p` one-shot mode, `/clear`, `/usage`; Ctrl-C interrupts a turn.
 - API key: `ANTHROPIC_API_KEY` first (never saved), then a saved key, else asked once at
-  startup (hidden input) and saved in the macOS Keychain (10.6+) or a 0600 key file
-  (`CODEOSX_KEY_FILE`); `--logout` removes it. A rejected saved key says how to replace it.
+  startup (hidden input) and saved in a 0600 key file, `~/.codeosx/api_key` or
+  `CODEOSX_KEY_FILE`. Not the macOS Keychain, which asked for the login password at every
+  start of a rebuilt binary; `--logout` removes it. A rejected saved key says how to replace it.
 - Long sessions compact: the API summarises older turns once a request's input reaches 500K
   tokens (server-side compaction, `CODEOSX_COMPACT_AT`). Later requests start at the summary
   and the older messages are freed.
 
+### Terminal output
+- Replies stream a line at a time, never word by word. Code blocks are highlighted line by
+  line as they arrive. A table is printed once its last row is in, its columns as wide as
+  their widest cell; output already printed is never redrawn.
+- Prose wraps at 90 columns (or the terminal's width, read again for each line) on whole
+  words; code, tables and over-long words (URLs) are not broken.
+- Syntax highlighting for 11 languages (C, C++, Objective-C, Swift, Go, Python, JavaScript,
+  TypeScript, shell, JSON and diff), from one table-driven lexer.
+- A long paragraph sent as one line is shown an output line at a time as it fills.
+- A blank line before each reply. The spinner, in the normal text colour, sits a blank line
+  below your message and stays until the reply starts, which takes its place; later spinners
+  sit right under the tool lines. The cursor never moves up for them.
+- Tool calls are one line each: a status glyph (`•` done, `x` failed, `?` asks you), the
+  tool, its target and a summary, cut to fit. The glyph spins while it runs and the line is
+  redrawn in place. Under it: the ends of a command's output, an edit's diff with line
+  numbers, the start of a new file, or the error. A non-zero exit shows as a failure. One
+  blank line between calls. Every glyph is ASCII or Mac Roman, so it looks the same
+  on Mac OS X 10.0.
+- An input box with a rule above and below, gone when you send and back when the reply ends.
+  A small line editor: cursor keys, word moves, history, multi-line input, bracketed paste.
+- The message you send is redrawn in grey, `>` included.
+- Keys typed while a reply runs are not echoed into it; they wait and show up in the next
+  input box, and Enter typed then sends the message. Terminal.app no longer shows its
+  password (key) icon while a reply runs. Lines typed ahead are sent one by one; a paste
+  typed ahead stays one message where the terminal marks pastes. Ctrl-Z, `fg` and Ctrl-\ during
+  a reply leave the terminal as it should be.
+- `/effort` sets the effort level (low ... max) at any time, from a list or by name.
+  `/status` shows version, model, effort, folder, tokens and where the API key comes from
+  (`/usage` is now an alias). `!COMMAND` runs a shell command yourself, shown like the
+  model's, and sends the command and its output with your next message. `/help` lists the
+  keys, a label then the key. Every answer to a command sits one blank line below it.
+- `/clear` pushes the screen up into the scrollback (nothing is erased, and one blank line
+  stays below the old output) and shows the logo at the top again, with an empty input box.
+  Ctrl-L does the same and keeps what you were typing.
+- `/model` chooses the model at the start of a chat (from a list, by number or by name; a
+  number not in the list or a command is refused).
+- Messages (`/help`, `/status`, notes, errors) wrap on whole words at the terminal's width.
+  Below 43 columns the banner leaves out the logo.
+- Resizing the terminal never erases output above the input box: the box counts re-wrapped
+  rows only on terminals known to re-wrap (Terminal.app from OS X 10.9, iTerm2).
+- Output into a pipe (`-p`) does not start with a blank line.
+
 ### Network
-- New socket/TLS layer with idle timeouts; minimal BearSSL TLS 1.2 profile.
+- New socket layer with idle timeouts and Ctrl-C.
+- HTTPS through the system's TLS (Network.framework on macOS 10.14+: TLS 1.3, and
+  X25519MLKEM768 on macOS 26; SecureTransport before that and in GCC builds: TLS 1.2 from
+  10.9), or through the separate pqpipe program (TLS 1.3 + X25519MLKEM768).
+  `CODEOSX_TLS=auto` (default) switches to pqpipe for the session after a TLS-level failure
+  of the system's TLS; `system` and `pqpipe` force one. `CODEOSX_PQPIPE` gives pqpipe's path
+  (else `PATH`, `/usr/local/bin`, `/opt/homebrew/bin`). With neither, CodeOSX explains how to
+  install pqpipe. `/status` shows the provider and what it negotiated, or why the last
+  connection failed. A server that answers a TLS handshake in plain text is reported as not
+  speaking TLS, not as needing a newer TLS version.
+- Removed the bundled BearSSL, the embedded trust anchors and `CODEOSX_CA_FILE` /
+  `SSL_CERT_FILE` (the system's trust settings, or pqpipe's roots and `PQPIPE_CA_FILE`, apply).
 - Strict HTTP/1.1 parsing (chunked, Content-Length), truncation detection.
-- Trust anchors: GTS R1/R3/R4 and ISRG X1/X2, plus `CODEOSX_CA_FILE` / `SSL_CERT_FILE`.
 - Clear message when the system clock is wrong.
 
 ### Build and tests
-- One Makefile; BearSSL compiled directly; `-Oz`/`-Os` with section GC, no unwind tables or
-  stack protector (`HARDEN=1` keeps them). 162 KB stripped on x86_64 Linux (was 305 KB);
-  `LTO=1 TLS_SMALL=1` gives 150 KB. Compiler flags are probed, so one Makefile serves GCC 2.95
-  through current clang.
-- `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`.
+- One Makefile; `-Oz`/`-Os` with section GC, LTO on Darwin, no unwind tables or stack
+  protector (`HARDEN=1` keeps them). Without BearSSL: 123,544 bytes on arm64 (was 153,928)
+  and 111,640 on x86_64 (was 164,256, of which 19 KB was a signature x86_64 does not need;
+  only arm64 binaries are signed now). `make size` and `make release` fail at 128 KiB.
+  Compiler flags are probed, so one Makefile serves GCC 2.95 through current clang.
+- `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`, `make SYSTLS=0`
+  (pqpipe only), `make NW=0` (SecureTransport only).
 - Fuzz targets (`make fuzz`, `make fuzz-run`; libFuzzer in CI, a portable driver elsewhere) for
-  SSE, stream reassembly, HTTP parsing, cJSON, the Markdown renderer and sanitiser, UTF-8
+  SSE, stream reassembly, HTTP parsing, cJSON printing, the Markdown renderer and sanitiser, UTF-8
   cleaning and read/edit_file. Fixed what they found: a use-after-free on a `message_delta`
-  carrying `content`, JSON bodies misread as SSE, ±DBL_MAX re-serialised as `null`, DEL
-  reaching the terminal, and streamed Markdown differing from the whole render
-  (see `fuzz/README.md`).
+  carrying `content`, JSON bodies misread as SSE, ±DBL_MAX re-serialised as `null` (in the
+  vendored cJSON, since replaced), DEL reaching the terminal, and streamed Markdown differing
+  from the whole render (see `fuzz/README.md`).
+- The vendored cJSON 1.7 is replaced by CodeOSX's own small JSON reader and writer with the
+  same API (`src/cJSON.c`). Numbers keep their source text, so they go back to the API exactly
+  as they came.
+- Long constant strings (system prompt, tool descriptions and schemas, usage, help, logo) live
+  in `src/strings.txt`; `scripts/strpack.py` packs them into `src/strpack.c` (about 3 KB
+  smaller).
+- Documentation in `docs/`: tutorials, how-to guides, reference and explanation. `make test`
+  first runs `tests/docs.sh`, which checks the docs against the code and the binary (usage,
+  `/help`, commands, environment variables and defaults, make targets, every user-visible
+  message, links); `make test-docs` runs it alone. The README is a short front page.
 - Offline end-to-end tests against a scripted mock API, plus pty tests; CI on Linux (gcc, clang,
   sanitizers) and macOS (universal build).
 
@@ -63,13 +131,12 @@ Nothing has been released yet. This is the state of the tree.
   `CODEOSX_STREAM=0` falls back to plain JSON.
 - `bash` wakes on a SIGCHLD self-pipe and captures output without extra copies; line-based
   `read_file` (518 → 52 µs for 100 KB); faster edits. `CODEOSX_FSYNC` selects durability.
-- Trust store built on the first TLS connection with a streaming PEM reader (3.9× faster,
-  accepts CRLF bundles); plain-HTTP runs never parse it.
-- TLS record layer: portable ChaCha20-Poly1305 offered first, constant-time AES-GCM second,
-  no RSA key exchange.
-- An untrusted certificate or unreadable CA bundle fails at once instead of being retried.
+- An untrusted certificate or a failed handshake fails at once instead of being retried.
 - Syntax-highlighting keyword tables packed into strings (about 400 fewer relocations).
 
 ### Removed
 - SQLite and session persistence (conversations live in memory only).
+- BearSSL (`src/bearssl/`), `certs.c`, `certs_data.h`, `scripts/gen_certs.py`, the
+  `CODEOSX_TLS_*` build knobs and `CODEOSX_CA_FILE`.
 - Unused UI widget framework, old HTTP/TLS client, stale documents and debug files.
+- The vendored cJSON (replaced, see Build and tests).

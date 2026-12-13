@@ -5,50 +5,52 @@
  */
 
 #include "repl.h"
+#include "strpack.h"
 #include "agent.h"
 #include "apikey.h"
+#include "lineedit.h"
+#include "net.h"
+#include "spinner.h"
 #include "term.h"
+#include "tool_display.h"
 #include "util.h"
 #include "tools/files.h"
-#include "ui/ui_logo.h"
+#include "tools/registry.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 
 /* ------------------------------------------------------------------ */
 /* Banner                                                              */
 /* ------------------------------------------------------------------ */
 
+/* Printed once: no animation, nothing redrawn. */
 static void print_banner(void)
 {
-    ui_logo_t logo;
+    const char *t = "\nCodeOSX: A terminal agent for Mac OS X (v" CODEOSX_VERSION ")\n"
+                    "Type /help for commands\n\n";
 
-    if (term_is_dumb() || !isatty(STDOUT_FILENO)) {
-        ui_logo_render_static();
-        return;
+    /* The logo is 42 columns wide: a narrower terminal gets the text alone */
+    if (term_width() > 42) {
+        fputs(str_get(S_LOGO), stdout);
+    } else {
+        t++;
     }
-    ui_logo_init(&logo);
-    ui_logo_start(&logo);
-    while (!ui_logo_is_done(&logo) && !util_interrupted()) {
-        ui_logo_render(&logo);
-        util_sleep_ms(ui_logo_get_delay(&logo));
-        ui_logo_tick(&logo);
-    }
-    ui_logo_finish(&logo);
+    term_wrap(stdout, t, 0);
 }
 
-static void print_status_line(const config_t *config)
+/* A line (or more) for the user, word-wrapped; dim: as a note. */
+static void say(int dim, const char *fmt, const char *a, const char *b)
 {
-    printf("%scodeosx %s  model %s", term_c(C_DIM), CODEOSX_VERSION, config->model);
-    if (config->fallbacks) printf("  (server-side fallback on; CODEOSX_FALLBACKS=0 disables)");
-    printf("%s\n", term_c(C_RESET));
-    if (config->auto_approve) {
-        printf("%sTools run without asking (--yes).%s\n", term_c(C_YELLOW),
-               term_c(C_RESET));
-    }
-    printf("%sType /help for commands. Ctrl-C interrupts; Ctrl-D exits.%s\n",
-           term_c(C_DIM), term_c(C_RESET));
+    char buf[640];
+
+    snprintf(buf, sizeof(buf), fmt, a, b);
+    fputs(term_c(dim ? C_DIM : ""), stdout);
+    term_wrap(stdout, buf, 0);
+    printf("%s\n", term_c(dim ? C_RESET : ""));
 }
 
 /* ------------------------------------------------------------------ */
@@ -65,84 +67,315 @@ static void print_status_line(const config_t *config)
  */
 static int read_input(strbuf_t *out)
 {
-    char chunk[1024];
+    int c;
+    char ch;
 
     strbuf_init(out);
     for (;;) {
-        size_t n;
-        if (fgets(chunk, sizeof(chunk), stdin) == NULL) {
-            int intr = util_interrupted();
+        c = getchar();
+        if (c == EOF) {
+            c = util_interrupted();
             clearerr(stdin);
-            if (intr) return READ_INTR;
+            if (c) return READ_INTR;
             return out->len > 0 ? READ_OK : READ_EOF;
         }
-        n = strlen(chunk);
-        if (n > 0 && chunk[n - 1] == '\n') {
-            chunk[--n] = '\0';
-            if (n > 0 && chunk[n - 1] == '\\') {
-                strbuf_append(out, chunk, n - 1);
-                strbuf_appends(out, "\n");
-                printf(". ");
-                fflush(stdout);
-                continue;
-            }
-            strbuf_append(out, chunk, n);
-            return READ_OK;
+        if (c == '\n') {
+            if (out->len == 0 || out->data[out->len - 1] != '\\') return READ_OK;
+            out->data[out->len - 1] = '\n';
+            printf(". ");
+            fflush(stdout);
+            continue;
         }
-        strbuf_append(out, chunk, n);
+        ch = (char)c;
+        strbuf_append(out, &ch, 1);
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* /model, /effort                                                     */
+/* ------------------------------------------------------------------ */
+
+static const char *const MODELS[] = {
+    "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2",
+    "claude-sonnet-5-5", "claude-haiku-5-5", NULL
+};
+
+/* Index of s in list, or the list's length if it is not there. */
+static int find(const char *const *list, const char *s)
+{
+    int i;
+
+    for (i = 0; list[i] != NULL && strcmp(list[i], s) != 0; i++) {
+    }
+    return i;
+}
+
+/*
+ * The list, numbered (cur in bold), then "<what> number or name (Enter
+ * keeps <keeps>): " and one line read into buf. Returns it without
+ * surrounding spaces, or NULL if nothing was typed.
+ */
+static const char *pick(const char *const *list, const char *cur, const char *what,
+                        const char *keeps, char *buf, size_t size)
+{
+    char line[160];
+    size_t n;
+    char *s;
+    int i;
+    int k = find(list, cur);
+    int c;
+
+    for (i = 0; list[i] != NULL; i++) {
+        printf("  %s%d. %s%s%s\n", i == k ? term_c(C_BOLD) : "", i + 1, list[i],
+               i == k ? "  (current)" : "", i == k ? term_c(C_RESET) : "");
+    }
+    snprintf(line, sizeof(line), "\n%s number or name (Enter keeps %s): ", what, keeps);
+    term_wrap(stdout, line, 0);
+    fflush(stdout);
+    if (fgets(buf, (int)size, stdin) == NULL) {
+        clearerr(stdin);
+        util_clear_interrupt();
+        /* Ctrl-C, then Enter before we got here: the terminal echoed it */
+        if (ioctl(STDIN_FILENO, FIONREAD, &k) == 0 && k > 0) {
+            tcflush(STDIN_FILENO, TCIFLUSH);
+        } else {
+            printf("\n");
+        }
+        return NULL;
+    }
+    n = strlen(buf);
+    if (n > 0 && buf[n - 1] != '\n') {     /* longer than buf: drop the rest */
+        while ((c = getchar()) != EOF && c != '\n') {
+        }
+    }
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ')) buf[--n] = '\0';
+    for (s = buf; *s == ' '; s++) {
+    }
+    return *s != '\0' ? s : NULL;
+}
+
+/* "1".."9": that entry of list if there is one; else arg itself. */
+static const char *by_number(const char *const *list, const char *arg)
+{
+    int i = arg[0] - '1';
+
+    if (i >= 0 && i < 9 && arg[1] == '\0' && i < find(list, "")) return list[i];
+    return arg;
+}
+
+static void model_command(agent_t *ag, const char *arg)
+{
+    char buf[MAX_MODEL_LEN + 2];
+    const char *model = ag->config->model;
+    const char *name;
+    size_t i;
+
+    if (ag->transcript.n > 0) {
+        say(0, "Model: %s", model, "");
+        say(1, "The model is chosen at the start of a chat. Type /clear to start a new "
+               "chat, then /model.", "", "");
+        return;
+    }
+    if (*arg == '\0' && (arg = pick(MODELS, model, "Model", model, buf, sizeof(buf))) == NULL) {
+        return;
+    }
+    name = by_number(MODELS, arg);
+    if (name == arg && arg[strspn(arg, "0123456789")] == '\0') {
+        say(0, "There is no model %s in the list.", arg, "");
+        return;
+    }
+    for (i = 0; name[i] > ' ' && (unsigned char)name[i] < 0x7f; i++) {
+    }
+    if (name[i] != '\0' || i == 0 || i >= MAX_MODEL_LEN || name[0] == '/') {
+        say(0, "Not a model name: one word, no spaces, not a command.", "", "");
+        return;
+    }
+    if (agent_set_model(ag, name) != 0) {
+        say(0, "Could not change the model (out of memory).", "", "");
+        return;
+    }
+    say(0, "Model: %s%s", name, MODELS[find(MODELS, name)] == NULL
+        ? "  (not in the list; the first request will tell if it exists)" : "");
+}
+
+static void effort_command(agent_t *ag, const char *arg)
+{
+    char buf[16];
+    const char *e = ag->config->effort;
+    const char *cur = e[0] != '\0' ? e : "the default";
+    size_t n;
+
+    if (*arg == '\0' && (arg = pick(config_efforts, e, "Effort", cur, buf, sizeof(buf))) == NULL) {
+        return;
+    }
+    arg = by_number(config_efforts, arg);
+    if (strlen(arg) >= sizeof(buf)) arg = "?";
+    memmove(buf, arg, strlen(arg) + 1);
+    n = strlen(buf);
+    while (n > 0 && buf[n - 1] == ' ') buf[--n] = '\0';
+    if (!config_effort_ok(buf)) {
+        say(0, "Effort is one of low, medium, high, xhigh, max.", "", "");
+        return;
+    }
+    if (strcmp(buf, e) == 0) {
+        say(0, "Effort: %s (unchanged)", cur, "");
+        return;
+    }
+    if (agent_set_effort(ag, buf) != 0) {
+        say(0, "Could not change the effort (out of memory).", "", "");
+        return;
+    }
+    say(0, "Effort: %s", buf[0] != '\0' ? buf : "the default (none sent)", "");
+    if (!agent_takes_effort(ag)) {
+        say(1, "%s does not take an effort level; it is not sent.", ag->config->model, "");
+    } else if (ag->transcript.n > 0) {
+        say(1, "The next message re-reads the chat without the cache, so it costs more.",
+            "", "");
+    }
+}
+
+static void status_command(agent_t *ag)
+{
+    const config_t *c = ag->config;
+    char cwd[1024];
+    char tls[512];
+    char out[2600];
+
+    if (getcwd(cwd, sizeof(cwd)) == NULL) strcpy(cwd, "?");
+    if (c->use_https) {
+        net_tls_status(tls, sizeof(tls));
+    } else {
+        strcpy(tls, "off (CODEOSX_USE_HTTPS=0)");
+    }
+    snprintf(out, sizeof(out), "  Version   %s\n  Model     %s%s\n  Effort    %s%s\n"
+             "  Folder    %s\n  Tokens    %ld in (%ld from cache), %ld out\n"
+             "  API key   %s\n  TLS       %s\n",
+             CODEOSX_VERSION, c->model, c->fallbacks ? "  (server-side fallback on)" : "",
+             c->effort[0] != '\0' ? c->effort : "default",
+             agent_takes_effort(ag) ? "" : "  (not sent: this model has none)", cwd,
+             ag->usage_in, ag->usage_cache_read, ag->usage_out,
+             c->api_key_source == KEY_FROM_ENV ? "ANTHROPIC_API_KEY" : apikey_store_name(),
+             tls);
+    term_wrap(stdout, out, 0);
 }
 
 static void print_help(void)
 {
-    printf("\nCommands:\n"
-           "  /help        Show this help\n"
-           "  /clear       Start a new conversation\n"
-           "  /auto on     Run tools without asking (off: ask again)\n"
-           "  /usage       Tokens used so far\n"
-           "  /quit        Exit (or Ctrl-D)\n"
-           "\nEnd a line with \\ to continue the message on the next line.\n"
-           "Ctrl-C interrupts the model or a running command.\n");
+    term_wrap(stdout, str_get(S_HELP_CMDS), 0);
+    term_wrap(stdout, str_get(S_HELP_KEYS), 0);
+    term_wrap(stdout, str_get(S_HELP_KEYS2), 0);
 }
 
-/* Returns 1 to exit, 0 otherwise. */
-static int handle_command(agent_t *ag, const char *cmd)
+/*
+ * !COMMAND: run it the way the model's shell tool does, shown the same way,
+ * and keep the command and its output for the next message.
+ */
+static void shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
 {
-    if (strcmp(cmd, "/quit") == 0 || strcmp(cmd, "/exit") == 0) {
-        return 1;
+    cJSON *input = cJSON_CreateObject();
+    tool_result_t res;
+    double t0;
+
+    while (*cmd == ' ') cmd++;
+    if (input == NULL || cJSON_AddStringToObject(input, "command", cmd) == NULL) {
+        cJSON_Delete(input);
+        fprintf(stderr, "Error: out of memory\n");
+        return;
+    }
+    tool_result_init(&res);
+    term_echo(0);               /* keys typed now wait for the next box */
+    tool_display_reset();
+    tool_display_start("bash", input, 0);
+    t0 = util_now_ms();
+    registry_execute("bash", input, ag->config, &res);
+    tool_display_end("bash", input, &res, (util_now_ms() - t0) / 1000.0);
+    util_clear_interrupt();
+    strbuf_appends(pending, "<user-shell-command>\n$ ");
+    strbuf_appends(pending, cmd);
+    strbuf_appends(pending, "\n");
+    strbuf_appends(pending, res.text != NULL ? res.text : "");
+    strbuf_appends(pending, "\n</user-shell-command>\n\n");
+    tool_result_free(&res);
+    cJSON_Delete(input);
+}
+
+/*
+ * Like the terminal's clear, without erasing anything: from the start of
+ * a line below a blank one, newlines push the screen up into the
+ * scrollback (that line becomes the screen's first, so the blank line
+ * stays in the scrollback), the cursor goes to the top, then the banner.
+ * Ctrl-L in the input box, too.
+ */
+static void clear_screen(void)
+{
+    int rows = term_height();
+
+    if (rows < 2) rows = 24;
+    while (--rows > 0) putchar('\n');
+    printf("\033[H");
+    print_banner();
+}
+
+#define CMD_DONE     0
+#define CMD_QUIT     1
+#define CMD_CLEARED  2      /* the banner is up and ends with a blank line */
+
+/* cmd is name alone or name, spaces, an argument: the argument; else NULL. */
+static const char *word(const char *cmd, const char *name)
+{
+    size_t n = strlen(name);
+
+    if (strncmp(cmd, name, n) != 0 || (cmd[n] != '\0' && cmd[n] != ' ')) return NULL;
+    for (cmd += n; *cmd == ' '; cmd++) {
+    }
+    return cmd;
+}
+
+static int handle_command(agent_t *ag, const char *cmd, strbuf_t *pending)
+{
+    const char *arg;
+
+    if (strcmp(cmd, "/quit") == 0 || strcmp(cmd, "/exit") == 0) return CMD_QUIT;
+    putchar('\n');             /* a blank line between the command and its answer */
+    if ((arg = word(cmd, "/model")) != NULL) {
+        model_command(ag, arg);
     } else if (strcmp(cmd, "/help") == 0) {
         print_help();
     } else if (strcmp(cmd, "/clear") == 0) {
+        strbuf_free(pending);
         agent_reset(ag);
         files_reset_state();    /* files read before do not count as read now */
+        if (isatty(STDOUT_FILENO) && !term_is_dumb()) {
+            term_echo(0);       /* keys typed now wait for the input box */
+            clear_screen();     /* the blank line above stays in the scrollback */
+            return CMD_CLEARED;
+        }
         printf("Conversation cleared.\n");
-    } else if (strcmp(cmd, "/auto on") == 0 || strcmp(cmd, "/control auto") == 0) {
-        approval_set_auto(&ag->approval, 1);
-        printf("Tools now run without asking.\n");
-    } else if (strcmp(cmd, "/auto off") == 0 || strcmp(cmd, "/control ask") == 0) {
-        approval_set_auto(&ag->approval, 0);
-        approval_reset(&ag->approval);
-        printf("Tools that change things will ask first.\n");
-    } else if (strcmp(cmd, "/usage") == 0) {
-        printf("Tokens: %ld in (%ld from cache), %ld out\n",
-               ag->usage_in, ag->usage_cache_read, ag->usage_out);
+    } else if ((arg = word(cmd, "/effort")) != NULL) {
+        effort_command(ag, arg);
+    } else if (strcmp(cmd, "/status") == 0 || strcmp(cmd, "/usage") == 0) {
+        status_command(ag);
     } else {
-        printf("Unknown command. Type /help.\n");
+        say(0, "Unknown command. Type /help.", "", "");
     }
-    return 0;
+    return CMD_DONE;
 }
 
 static void report(agent_t *ag, int rc)
 {
+    /* A blank line above, unless the spinner left one */
+    const char *gap = rc != AGENT_OK && spinner_blank() ? "" : "\n";
+
     if (rc == AGENT_INTERRUPTED) {
-        printf("\n%s[interrupted]%s\n", term_c(C_YELLOW), term_c(C_RESET));
+        printf("%s%s[interrupted]%s\n", gap, term_c(C_YELLOW), term_c(C_RESET));
     } else if (rc != AGENT_OK) {
-        fprintf(stderr, "\n%sError:%s %s\n", term_c(C_RED), term_c(C_RESET),
-                agent_error(ag));
+        fflush(stdout);
+        fputs(gap, stderr);
+        term_error(agent_error(ag));
         if (strstr(agent_error(ag), "API error 401") != NULL
             && ag->config->api_key_source >= KEY_FROM_SAVED) {
-            fprintf(stderr, "The saved API key was rejected. Run codeosx --logout, then "
-                            "start codeosx again to enter a new one.\n");
+            term_wrap(stderr, "The saved API key was rejected. Run codeosx --logout, then "
+                              "start codeosx again to enter a new one.\n", 0);
         }
     }
 }
@@ -151,62 +384,106 @@ int repl_run_interactive(config_t *config)
 {
     agent_t ag;
     strbuf_t line;
+    strbuf_t pending;               /* !COMMAND output for the next message */
     int r;
     int ctrl_c = 0;
+    int box = lineedit_usable();    /* the input box; else a plain prompt */
+    int again;
+    int gap;
 
+    strbuf_init(&pending);
+    strbuf_init(&line);
     if (agent_init(&ag, config) != 0) {
         fprintf(stderr, "Error: out of memory\n");
         return 1;
     }
     print_banner();
+    lineedit_clear = clear_screen;
+    term_echo(1);
     util_clear_interrupt();
     if (apikey_resolve(config, 1) != 0) {
         agent_cleanup(&ag);
         return 1;
     }
-    print_status_line(config);
+    /* The banner ends with a blank line; the key prompt does not. */
+    again = config->api_key_source != KEY_FROM_PROMPT;
 
-    for (;;) {
-        printf("\n%s>%s ", term_c(C_BOLD), term_c(C_RESET));
-        fflush(stdout);
-        r = read_input(&line);
-        if (r == READ_EOF) {
-            strbuf_free(&line);
-            printf("\n");
-            break;
+    for (;; strbuf_free(&line)) {
+        /* A blank line, then the input box (or a plain "> " prompt) */
+        gap = !again;
+        again = 0;
+        r = LE_FAIL;
+        if (box) {
+            if (gap) printf("\n");
+            r = lineedit_read(&line, ctrl_c ? "Press Ctrl-C again to exit" : NULL);
+            if (r == LE_FAIL) {
+                strbuf_free(&line);
+                box = 0;
+            }
+        }
+        if (r == LE_FAIL) {
+            term_echo(1);
+            printf("%s%s>%s ", gap ? "\n" : "", term_c(C_BOLD), term_c(C_RESET));
+            fflush(stdout);
+            r = read_input(&line);
+            if (r == READ_OK && !isatty(STDIN_FILENO)) {
+                /* Piped: nothing echoed it, and output starts on a new line */
+                term_safe(line.data != NULL ? line.data : "", 0);
+                printf("\n");
+            }
         }
         if (r == READ_INTR) {
-            strbuf_free(&line);
             util_clear_interrupt();
-            if (ctrl_c) {
-                printf("\n");
-                break;
+            if (!ctrl_c) {
+                ctrl_c = 1;
+                if (box) {
+                    again = 1;          /* the box again, in the same place */
+                } else {
+                    printf("\n%s(Ctrl-C again or /quit to exit)%s", term_c(C_DIM),
+                           term_c(C_RESET));
+                }
+                continue;
             }
-            ctrl_c = 1;
-            printf("\n%s(Ctrl-C again or /quit to exit)%s", term_c(C_DIM),
-                   term_c(C_RESET));
-            continue;
+        }
+        if (r != READ_OK) {             /* EOF, or Ctrl-C twice */
+            if (!box) printf("\n");
+            break;
         }
         ctrl_c = 0;
-        if (line.oom) {
-            strbuf_free(&line);
-            fprintf(stderr, "Error: out of memory\n");
-            continue;
-        }
-        if (line.len == 0) {
-            strbuf_free(&line);
-            continue;
-        }
+        if (line.oom) goto oom;
+        if (line.len == 0) continue;
         if (line.data[0] == '/') {
-            int quit = handle_command(&ag, line.data);
-            strbuf_free(&line);
-            if (quit) break;
+            r = handle_command(&ag, line.data, &pending);
+            if (r == CMD_QUIT) break;
+            again = r == CMD_CLEARED;
             continue;
         }
-        report(&ag, agent_run(&ag, line.data));
-        strbuf_free(&line);
+        if (line.data[0] == '!') {
+            if (line.data[strspn(line.data + 1, " \t") + 1] == '\0') {
+                say(0, "\nType a command after !, for example !ls", "", "");
+            } else {
+                shell_command(&ag, line.data + 1, &pending);
+            }
+            util_clear_interrupt();
+            continue;
+        }
+        if (pending.len > 0) {      /* what the user ran, then the message */
+            strbuf_appends(&pending, line.data);
+            strbuf_free(&line);
+            line = pending;
+            strbuf_init(&pending);
+            if (line.oom) goto oom;
+        }
+        term_echo(0);               /* keys typed now wait for the next box */
+        report(&ag, agent_run(&ag, line.data)); /* echo stays off until the next box */
         util_clear_interrupt();
+        continue;
+oom:
+        fprintf(stderr, "Error: out of memory\n");
     }
+    strbuf_free(&line);
+    term_echo(1);
+    strbuf_free(&pending);
     agent_cleanup(&ag);
     return 0;
 }
@@ -223,6 +500,7 @@ int repl_run_once(config_t *config, const char *prompt)
         fprintf(stderr, "Error: out of memory\n");
         return 1;
     }
+    tool_display_top = !isatty(STDOUT_FILENO);
     rc = agent_run(&ag, prompt);
     report(&ag, rc);
     agent_cleanup(&ag);

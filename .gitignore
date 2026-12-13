@@ -5,9 +5,6 @@ build/
 *.so
 *.dylib
 
-# BearSSL build artifacts
-src/bearssl/build/
-
 # Executables (outside build/)
 codeosx
 
@@ -18,10 +15,6 @@ codeosx
 *.swo
 *~
 .DS_Store
-
-# Dependencies (if vendored)
-deps/bearssl/build/
-deps/sqlite/build/
 
 # Session database
 *.db

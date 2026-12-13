@@ -19,7 +19,7 @@
 
 #define API_VERSION "2026-10-21"
 
-/* Initialise TLS trust anchors. Returns 0 or -1 (message printed). */
+/* Choose the HTTPS provider (net_init). Returns 0 or -1 (message printed). */
 int api_init(const config_t *config);
 void api_cleanup(void);
 

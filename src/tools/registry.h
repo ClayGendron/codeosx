@@ -16,13 +16,19 @@
 #include "../config.h"
 
 /* Tool flags */
-#define TOOL_READ_ONLY   1  /* never needs approval */
+#define TOOL_READ_ONLY   1  /* changes nothing */
 #define TOOL_INTERACTIVE 2  /* talks to the terminal itself (no spinner) */
 
 typedef struct {
     char *text;             /* malloc'd result text for the model (UTF-8 clean) */
     int is_error;
-    char summary[160];      /* one-line summary for the terminal */
+    char summary[160];      /* short summary for the terminal ("12 lines", "exit 2") */
+    int is_output;          /* text is a command's output: the terminal shows its ends */
+    int failed;             /* failed for the terminal (exit != 0), even if not is_error */
+    int created;            /* write_file made a new file */
+    long line;              /* edit_file: line where the change starts, 0 if unknown */
+    char *old_lines;        /* edit_file: the whole lines changed, before... */
+    char *new_lines;        /* ...and after (malloc'd, or NULL) */
 } tool_result_t;
 
 typedef void (*tool_handler_fn)(const cJSON *input, const config_t *config,
@@ -30,8 +36,8 @@ typedef void (*tool_handler_fn)(const cJSON *input, const config_t *config,
 
 typedef struct {
     const char *name;
-    const char *description;
-    const char *schema;     /* JSON Schema text */
+    short description;      /* str_get() ids (strpack.h) */
+    short schema;           /* JSON Schema text */
     int flags;
     tool_handler_fn handler;
 } tool_t;

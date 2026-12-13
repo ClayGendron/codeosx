@@ -14,6 +14,7 @@
 #include "files.h"
 #include "../util.h"
 #include "../compat.h"
+#include "../strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,41 +37,11 @@
 /* Descriptions and schemas                                            */
 /* ------------------------------------------------------------------ */
 
-static const char READ_FILE_DESC[] =
-    "Read a text file, returned with line numbers (cat -n style). "
-    "For a directory, lists its entries (directories end with '/'). "
-    "Reads up to 2000 lines starting at 'offset' (1-based). "
-    "Read a file before editing or overwriting it.";
 
-static const char READ_FILE_SCHEMA[] =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"filePath\":{\"type\":\"string\",\"description\":\"Path to the file or directory\"},"
-    "\"offset\":{\"type\":\"integer\",\"description\":\"First line to read (1-based, default 1)\"},"
-    "\"limit\":{\"type\":\"integer\",\"description\":\"Maximum lines to read (default 2000)\"}"
-    "},\"required\":[\"filePath\"]}";
 
-static const char WRITE_FILE_DESC[] =
-    "Create a file or replace its entire contents. The parent directory must exist. "
-    "An existing file must be read first. Prefer edit_file for changes to existing files.";
 
-static const char WRITE_FILE_SCHEMA[] =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"filePath\":{\"type\":\"string\",\"description\":\"Path to the file\"},"
-    "\"content\":{\"type\":\"string\",\"description\":\"Complete new file contents\"}"
-    "},\"required\":[\"filePath\",\"content\"]}";
 
-static const char EDIT_FILE_DESC[] =
-    "Replace exact text in a file. oldString must match the file exactly, including "
-    "whitespace, and must be unique unless replaceAll is true. Include enough "
-    "surrounding lines to make it unique. The file must be read first.";
 
-static const char EDIT_FILE_SCHEMA[] =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"filePath\":{\"type\":\"string\",\"description\":\"Path to the file\"},"
-    "\"oldString\":{\"type\":\"string\",\"description\":\"Exact text to replace\"},"
-    "\"newString\":{\"type\":\"string\",\"description\":\"Replacement text\"},"
-    "\"replaceAll\":{\"type\":\"boolean\",\"description\":\"Replace every occurrence (default false)\"}"
-    "},\"required\":[\"filePath\",\"oldString\",\"newString\"]}";
 
 /* ------------------------------------------------------------------ */
 /* Path + staleness bookkeeping                                        */
@@ -90,30 +61,17 @@ static int g_seen_next = 0;
 
 void files_reset_state(void)
 {
-    int i;
-
-    for (i = 0; i < g_seen_count; i++) {
-        free(g_seen[i].path);
-    }
-    memset(g_seen, 0, sizeof(g_seen));
-    g_seen_count = 0;
+    while (g_seen_count > 0) free(g_seen[--g_seen_count].path);
     g_seen_next = 0;
 }
 
-/* Make an absolute path (no normalization). Caller frees. */
-static char *abs_path(const char *path)
+/* An error naming path (fmt takes path, then strerror(errno)). */
+static void err(tool_result_t *out, const char *fmt, const char *path)
 {
-    char cwd[MAX_PATH_LEN];
-    strbuf_t sb;
+    char msg[512];
 
-    if (util_is_absolute_path(path) || getcwd(cwd, sizeof(cwd)) == NULL) {
-        return util_strdup(path);
-    }
-    strbuf_init(&sb);
-    strbuf_appends(&sb, cwd);
-    strbuf_appends(&sb, "/");
-    strbuf_appends(&sb, path);
-    return strbuf_detach(&sb);
+    snprintf(msg, sizeof(msg), fmt, path, strerror(errno));
+    tool_error(out, msg);
 }
 
 static seen_t *seen_find(const char *path)
@@ -121,9 +79,7 @@ static seen_t *seen_find(const char *path)
     int i;
 
     for (i = 0; i < g_seen_count; i++) {
-        if (strcmp(g_seen[i].path, path) == 0) {
-            return &g_seen[i];
-        }
+        if (strcmp(g_seen[i].path, path) == 0) return &g_seen[i];
     }
     return NULL;
 }
@@ -133,9 +89,7 @@ static void seen_record(const char *path)
     struct stat st;
     seen_t *s;
 
-    if (stat(path, &st) != 0) {
-        return;
-    }
+    if (stat(path, &st) != 0) return;
     s = seen_find(path);
     if (s == NULL) {
         if (g_seen_count < SEEN_MAX) {
@@ -152,225 +106,188 @@ static void seen_record(const char *path)
 }
 
 /*
- * Returns NULL if it is safe to modify an existing file, else a message.
- * Non-existent files are always fine.
+ * filePath made absolute (no normalization), or NULL with out set: out of
+ * memory, or (stale) an existing file not read, or changed since it was read.
  */
-static const char *stale_check(const char *path)
+static char *target(const char *arg, tool_result_t *out, int stale)
 {
+    char cwd[MAX_PATH_LEN];
+    char *path;
     struct stat st;
     seen_t *s;
+    const char *why = NULL;
 
-    if (stat(path, &st) != 0) {
+    if (util_is_absolute_path(arg) || getcwd(cwd, sizeof(cwd)) == NULL) {
+        path = util_strdup(arg);
+    } else {
+        path = (char *)malloc(strlen(cwd) + strlen(arg) + 2);
+        if (path != NULL) sprintf(path, "%s/%s", cwd, arg);
+    }
+    if (path == NULL) {
+        tool_error(out, "out of memory");
         return NULL;
     }
-    s = seen_find(path);
-    if (s == NULL) {
-        return "File exists but has not been read in this session. "
-               "Read it with read_file first.";
+    if (stale && stat(path, &st) == 0) {
+        s = seen_find(path);
+        if (s == NULL) {
+            why = "File exists but has not been read in this session. "
+                  "Read it with read_file first.";
+        } else if (s->mtime != st.st_mtime || s->size != st.st_size) {
+            why = "File changed on disk since it was last read. "
+                  "Read it again before modifying it.";
+        }
     }
-    if (s->mtime != st.st_mtime || s->size != st.st_size) {
-        return "File changed on disk since it was last read. "
-               "Read it again before modifying it.";
+    if (why != NULL) {
+        tool_error(out, why);
+        free(path);
+        return NULL;
     }
-    return NULL;
+    return path;
 }
 
 /* ------------------------------------------------------------------ */
 /* Whole-file I/O                                                      */
 /* ------------------------------------------------------------------ */
 
+/* read() until len bytes or EOF; returns bytes read or -1. */
+static long read_full(int fd, char *buf, size_t len)
+{
+    size_t got = 0;
+    ssize_t n;
+
+    while (got < len) {
+        n = read(fd, buf + got, len - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    return (long)got;
+}
+
 /*
- * Read an entire regular file into one allocation sized from st_size
- * (grows only if the file grows while we read). Returns 0, or -1 with msg.
+ * Read an entire regular file of at most EDIT_MAX_FILE bytes into one
+ * allocation sized from st_size. Returns 0, or -1 with out set.
  */
-static int slurp(const char *path, strbuf_t *out, long max, char *msg, size_t msz)
+static int slurp(const char *path, strbuf_t *buf, tool_result_t *out)
 {
     int fd;
-    ssize_t n;
+    long n;
     struct stat st;
+    char msg[512];
 
+    strbuf_init(buf);
     fd = open(path, O_RDONLY);
     if (fd < 0) {
-        snprintf(msg, msz, "Cannot open %s: %s", path, strerror(errno));
+        err(out, "Cannot open %s: %s", path);
         return -1;
     }
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        snprintf(msg, msz, "%s is not a regular file", path);
+        err(out, "%s is not a regular file", path);
         close(fd);
         return -1;
     }
-    if ((long)st.st_size > max) {
-        snprintf(msg, msz, "%s is too large to edit (%lu bytes)", path,
-                 (unsigned long)st.st_size);
-        close(fd);
-        return -1;
-    }
-    strbuf_init(out);
-    strbuf_reserve(out, (size_t)st.st_size + 1);
-    for (;;) {
-        if (out->oom) {
-            break;
+    /* Sized from st_size; grows only if the file grows while we read. */
+    n = 0;
+    if ((long)st.st_size <= EDIT_MAX_FILE) {
+        strbuf_reserve(buf, (size_t)st.st_size + 1);
+        while (!buf->oom && (long)buf->len <= EDIT_MAX_FILE) {
+            size_t room = buf->cap - buf->len - 1;
+            if ((n = read_full(fd, buf->data + buf->len, room)) < 0) break;
+            buf->len += (size_t)n;
+            buf->data[buf->len] = '\0';
+            if ((size_t)n < room) break;
+            strbuf_reserve(buf, 65536);
         }
-        if (out->cap - out->len <= 1) {
-            strbuf_reserve(out, 65536);
-            continue;
-        }
-        n = read(fd, out->data + out->len, out->cap - out->len - 1);
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            if (n < 0) {
-                snprintf(msg, msz, "Error reading %s", path);
-                close(fd);
-                strbuf_free(out);
-                return -1;
-            }
-            break;
-        }
-        out->len += (size_t)n;
-        out->data[out->len] = '\0';
     }
     close(fd);
-    if (out->oom) {
-        snprintf(msg, msz, "Error reading %s", path);
-        strbuf_free(out);
-        return -1;
+    if (n < 0 || buf->oom) {
+        err(out, "Error reading %s", path);
+    } else if ((long)st.st_size > EDIT_MAX_FILE || (long)buf->len > EDIT_MAX_FILE) {
+        snprintf(msg, sizeof(msg), "%s is too large to edit (%lu bytes)", path,
+                 buf->data != NULL ? (unsigned long)buf->len : (unsigned long)st.st_size);
+        tool_error(out, msg);
+    } else {
+        return 0;
     }
-    if ((long)out->len > max) {
-        snprintf(msg, msz, "%s is too large to edit (%lu bytes)", path,
-                 (unsigned long)out->len);
-        strbuf_free(out);
-        return -1;
-    }
-    return 0;
+    strbuf_free(buf);
+    return -1;
 }
 
 /* Make fd's data durable; mode is config_t.fsync_mode (CODEOSX_FSYNC). */
 static int sync_fd(int fd, int mode)
 {
-    switch (mode) {
-    case FILES_SYNC_NONE:
-        return 0;
+    if (mode == FILES_SYNC_NONE) return 0;
 #ifdef F_FULLFSYNC
-    case FILES_SYNC_FULL:
-        if (fcntl(fd, F_FULLFSYNC) == 0) return 0;
-        return fsync(fd);       /* not supported by this filesystem */
+    if (mode == FILES_SYNC_FULL && fcntl(fd, F_FULLFSYNC) == 0) return 0;
 #endif
-    default:
-        return fsync(fd);
-    }
-}
-
-/* A piece of the data to write; write_atomic takes several. */
-typedef struct {
-    const char *data;
-    size_t len;
-} seg_t;
-
-static int write_segs(int fd, const seg_t *segs, int nsegs)
-{
-    int i;
-    for (i = 0; i < nsegs; i++) {
-        if (segs[i].len > 0 && util_write_all(fd, segs[i].data, segs[i].len) != 0) {
-            return -1;
-        }
-    }
-    return 0;
+    return fsync(fd);
 }
 
 /*
  * Write data atomically: temp file in the same directory, sync, rename.
  * Symlinks are written through in place so the link is preserved.
- * The data is given as segments so edit_file can write prefix, replacement
- * and suffix straight from the file buffer without building a copy.
+ * Returns 0, or -1 with out set.
  */
-static int write_atomic_segs(const char *path, const seg_t *segs, int nsegs,
-                             int sync_mode, char *msg, size_t msz)
+static int write_atomic(const char *path, const char *data, size_t len, int sync_mode,
+                        tool_result_t *out)
 {
     struct stat st;
-    strbuf_t tmp;
+    char *tmp = NULL;
     int fd;
-    int exists;
-    mode_t mode;
+    int exists = lstat(path, &st) == 0;
+    mode_t mode = 0666;
 
-    exists = lstat(path, &st) == 0;
     if (exists && S_ISLNK(st.st_mode)) {
         fd = open(path, O_WRONLY | O_TRUNC);
-        if (fd < 0) {
-            snprintf(msg, msz, "Cannot write %s: %s", path, strerror(errno));
+    } else {
+        if (exists && !S_ISREG(st.st_mode)) {
+            err(out, "%s is not a regular file", path);
             return -1;
         }
-        if (write_segs(fd, segs, nsegs) != 0) {
-            snprintf(msg, msz, "Write failed for %s: %s", path, strerror(errno));
-            close(fd);
+        if (exists) mode = st.st_mode & 07777;
+        tmp = (char *)malloc(strlen(path) + 40);
+        if (tmp == NULL) {
+            tool_error(out, "out of memory");
             return -1;
         }
-        close(fd);
-        return 0;
+        sprintf(tmp, "%s.codeosx-%lu.tmp", path, (unsigned long)getpid());
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, mode);
+        /* umask must not change an existing mode */
+        if (fd >= 0 && exists) fchmod(fd, mode);
     }
-    if (exists && !S_ISREG(st.st_mode)) {
-        snprintf(msg, msz, "%s is not a regular file", path);
-        return -1;
-    }
-    mode = exists ? (st.st_mode & 07777) : 0666;
-
-    strbuf_init(&tmp);
-    strbuf_appendf(&tmp, "%s.codeosx-%lu.tmp", path, (unsigned long)getpid());
-    if (tmp.oom) {
-        snprintf(msg, msz, "out of memory");
-        return -1;
-    }
-    fd = open(tmp.data, O_WRONLY | O_CREAT | O_EXCL, mode);
     if (fd < 0) {
-        snprintf(msg, msz, "Cannot write %s: %s", path, strerror(errno));
-        strbuf_free(&tmp);
+        err(out, "Cannot write %s: %s", path);
+        free(tmp);
         return -1;
     }
-    if (exists) {
-        fchmod(fd, mode);           /* umask must not change an existing mode */
-    }
-    if (write_segs(fd, segs, nsegs) != 0 || sync_fd(fd, sync_mode) != 0) {
-        snprintf(msg, msz, "Write failed for %s: %s", path, strerror(errno));
+    if ((len > 0 && util_write_all(fd, data, len) != 0) ||
+        (tmp != NULL && sync_fd(fd, sync_mode) != 0)) {
+        err(out, "Write failed for %s: %s", path);
         close(fd);
-        unlink(tmp.data);
-        strbuf_free(&tmp);
-        return -1;
+    } else {
+        close(fd);
+        if (tmp == NULL) return 0;
+        if (rename(tmp, path) == 0) {
+            free(tmp);
+            return 0;
+        }
+        err(out, "Cannot replace %s: %s", path);
     }
-    close(fd);
-    if (rename(tmp.data, path) != 0) {
-        snprintf(msg, msz, "Cannot replace %s: %s", path, strerror(errno));
-        unlink(tmp.data);
-        strbuf_free(&tmp);
-        return -1;
-    }
-    strbuf_free(&tmp);
-    return 0;
-}
-
-static int write_atomic(const char *path, const char *data, size_t len,
-                        int sync_mode, char *msg, size_t msz)
-{
-    seg_t one;
-    one.data = data;
-    one.len = len;
-    return write_atomic_segs(path, &one, 1, sync_mode, msg, msz);
+    if (tmp != NULL) unlink(tmp);
+    free(tmp);
+    return -1;
 }
 
 static long count_lines(const char *s, size_t len)
 {
-    long n;
+    long n = 0;
     size_t i;
 
-    n = 0;
     for (i = 0; i < len; i++) {
-        if (s[i] == '\n') {
-            n++;
-        }
+        if (s[i] == '\n') n++;
     }
-    if (len > 0 && s[len - 1] != '\n') {
-        n++;
-    }
+    if (len > 0 && s[len - 1] != '\n') n++;
     return n;
 }
 
@@ -389,19 +306,16 @@ static void list_directory(const char *path, tool_result_t *out)
     struct dirent *e;
     struct stat st;
     char **names;
-    int n;
+    int n = 0;
     int i;
-    int more;
-    strbuf_t full;
+    int more = 0;
     strbuf_t res;
-    char summary[64];
+    char msg[1024];
 
     d = opendir(path);
     if (d == NULL) {
-        strbuf_init(&res);
-        strbuf_appendf(&res, "Cannot open directory %s: %s", path, strerror(errno));
-        tool_error(out, res.data ? res.data : "Cannot open directory");
-        strbuf_free(&res);
+        snprintf(msg, sizeof(msg), "Cannot open directory %s: %s", path, strerror(errno));
+        tool_error(out, msg);
         return;
     }
     names = (char **)malloc(sizeof(char *) * LIST_MAX_ENTRIES);
@@ -410,93 +324,45 @@ static void list_directory(const char *path, tool_result_t *out)
         tool_error(out, "out of memory");
         return;
     }
-    n = 0;
-    more = 0;
+    strbuf_init(&res);
     while ((e = readdir(d)) != NULL) {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
-            continue;
-        }
+        char *name;
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         if (n >= LIST_MAX_ENTRIES) {
             more++;
             continue;
         }
-        strbuf_init(&full);
-        strbuf_appendf(&full, "%s/%s", path, e->d_name);
-        strbuf_init(&res);
-        strbuf_appends(&res, e->d_name);
-        if (full.data != NULL && stat(full.data, &st) == 0 && S_ISDIR(st.st_mode)) {
-            strbuf_appends(&res, "/");
+        res.len = 0;
+        strbuf_appendf(&res, "%s/%s", path, e->d_name);
+        name = (char *)malloc(strlen(e->d_name) + 2);
+        if (name == NULL) continue;
+        strcpy(name, e->d_name);
+        if (res.data != NULL && stat(res.data, &st) == 0 && S_ISDIR(st.st_mode)) {
+            strcat(name, "/");
         }
-        strbuf_free(&full);
-        names[n++] = strbuf_detach(&res);
+        names[n++] = name;
     }
     closedir(d);
     qsort(names, (size_t)n, sizeof(char *), cmp_str);
 
-    strbuf_init(&res);
+    strbuf_free(&res);
     for (i = 0; i < n; i++) {
         strbuf_appends(&res, names[i]);
         strbuf_appends(&res, "\n");
         free(names[i]);
     }
     free(names);
-    if (more > 0) {
-        strbuf_appendf(&res, "... and %d more entries\n", more);
-    }
-    if (n == 0) {
-        strbuf_appends(&res, "(empty directory)\n");
-    }
-    sprintf(summary, "Listed %d entries", n + more);
-    tool_ok(out, strbuf_detach(&res), summary);
-}
-
-/* read() until len bytes or EOF; returns bytes read or -1. */
-static long read_full(int fd, char *buf, size_t len)
-{
-    size_t got = 0;
-    ssize_t n;
-
-    while (got < len) {
-        n = read(fd, buf + got, len - got);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return -1;
-        }
-        if (n == 0) {
-            break;
-        }
-        got += (size_t)n;
-    }
-    return (long)got;
-}
-
-/* Append "%6ld\t" without going through vsnprintf. */
-static void append_lineno(strbuf_t *sb, long line)
-{
-    char tmp[24];
-    char *p = tmp + sizeof(tmp);
-    unsigned long v = (unsigned long)line;
-    int digits = 0;
-
-    *--p = '\t';
-    do {
-        *--p = (char)('0' + (v % 10));
-        v /= 10;
-        digits++;
-    } while (v != 0);
-    while (digits++ < 6) {
-        *--p = ' ';
-    }
-    strbuf_append(sb, p, (size_t)(tmp + sizeof(tmp) - p));
+    if (more > 0) strbuf_appendf(&res, "... and %d more entries\n", more);
+    if (n == 0) strbuf_appends(&res, "(empty directory)\n");
+    sprintf(msg, "%d entries", n + more);
+    tool_ok(out, strbuf_detach(&res), msg);
 }
 
 #define READ_CHUNK 65536
 
 static void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *out)
 {
-    const char *arg;
+    const char *arg = json_str(input, "filePath");
     char *path;
     long offset;
     long limit;
@@ -507,44 +373,27 @@ static void tool_read_file(const cJSON *input, const config_t *config, tool_resu
     const char *p;
     const char *e;
     const char *q;
-    long line;
-    long shown;
-    long col;
-    int at_line_start;
-    int truncated_line;
-    int stopped;
-    int has_more;
-    size_t line_start_len;
-    size_t est;
-    size_t chunk;
+    long line = 1;
+    long shown = 0;
+    long col = -1;          /* -1 at the start of a line */
+    int has_more = 0;
+    size_t ls = 0;
     strbuf_t res;
-    char summary[96];
     char msg[512];
 
     COMPAT_UNUSED(config);
-    has_more = 0;
-    arg = json_str(input, "filePath");
     if (arg == NULL || *arg == '\0') {
         tool_error(out, "Missing required parameter: filePath");
         return;
     }
     offset = json_long(input, "offset", 1);
     limit = json_long(input, "limit", READ_DEFAULT_LIMIT);
-    if (offset < 1) {
-        offset = 1;
-    }
-    if (limit < 1) {
-        limit = READ_DEFAULT_LIMIT;
-    }
+    if (offset < 1) offset = 1;
+    if (limit < 1) limit = READ_DEFAULT_LIMIT;
 
-    path = abs_path(arg);
-    if (path == NULL) {
-        tool_error(out, "out of memory");
-        return;
-    }
-    if (stat(path, &st) != 0) {
-        snprintf(msg, sizeof(msg), "Cannot open %s: %s", path, strerror(errno));
-        tool_error(out, msg);
+    if ((path = target(arg, out, 0)) == NULL) return;
+    if (stat(path, &st) != 0 || (!S_ISDIR(st.st_mode) && (fd = open(path, O_RDONLY)) < 0)) {
+        err(out, "Cannot open %s: %s", path);
         free(path);
         return;
     }
@@ -553,18 +402,7 @@ static void tool_read_file(const cJSON *input, const config_t *config, tool_resu
         free(path);
         return;
     }
-    fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        snprintf(msg, sizeof(msg), "Cannot open %s: %s", path, strerror(errno));
-        tool_error(out, msg);
-        free(path);
-        return;
-    }
-    chunk = (st.st_size >= 0 && st.st_size < READ_CHUNK) ? (size_t)st.st_size + 1 : READ_CHUNK;
-    if (chunk < BINARY_SNIFF + 1 && st.st_size >= BINARY_SNIFF) {
-        chunk = BINARY_SNIFF + 1;
-    }
-    buf = (char *)malloc(chunk);
+    buf = (char *)malloc(READ_CHUNK);
     if (buf == NULL) {
         close(fd);
         tool_error(out, "out of memory");
@@ -573,131 +411,84 @@ static void tool_read_file(const cJSON *input, const config_t *config, tool_resu
     }
 
     /* First chunk doubles as the binary sniff: no rewind, no second read. */
-    n = read_full(fd, buf, chunk);
-    if (n < 0) {
-        n = 0;
-    }
+    n = read_full(fd, buf, READ_CHUNK);
+    if (n < 0) n = 0;
     if (memchr(buf, '\0', (size_t)(n < BINARY_SNIFF ? n : BINARY_SNIFF)) != NULL) {
         snprintf(msg, sizeof(msg), "%s is a binary file (%lu bytes); not shown.",
                  path, (unsigned long)st.st_size);
-        tool_ok(out, util_strdup(msg), "Binary file");
-        close(fd);
-        free(buf);
-        seen_record(path);
-        free(path);
-        return;
+        tool_ok(out, util_strdup(msg), "binary file");
+        goto done;
     }
 
-    /* One allocation in the common case: shown bytes + ~8 per line. */
     strbuf_init(&res);
-    est = (size_t)st.st_size + (size_t)st.st_size / 4 + 128;
-    if (est > (size_t)READ_MAX_OUTPUT + READ_MAX_LINE + 256) {
-        est = (size_t)READ_MAX_OUTPUT + READ_MAX_LINE + 256;
-    }
-    strbuf_reserve(&res, est);
-
-    line = 1;
-    shown = 0;
-    col = 0;
-    at_line_start = 1;
-    truncated_line = 0;
-    stopped = 0;
-    line_start_len = 0;
-    while (!stopped && n > 0) {
-        p = buf;
-        e = buf + n;
-        while (p < e) {
+    for (; n > 0; n = read_full(fd, buf, READ_CHUNK)) {
+        for (p = buf, e = buf + n; p < e; line++) {
             q = (const char *)memchr(p, '\n', (size_t)(e - p));
-            if (line < offset) {            /* skipping: whole lines at a time */
-                if (q == NULL) {
-                    p = e;
-                    break;
-                }
-                p = q + 1;
-                line++;
-                continue;
-            }
-            if (at_line_start) {
-                line_start_len = res.len;
-                append_lineno(&res, line);
-                at_line_start = 0;
-                col = 0;
-                truncated_line = 0;
-            }
-            {
+            if (line >= offset) {
                 size_t seg = (size_t)((q ? q : e) - p);
                 size_t take = 0;
+                if (col < 0) {
+                    if (line >= offset + limit) {
+                        has_more = 1;
+                        goto stop;
+                    }
+                    ls = res.len;
+                    strbuf_appendf(&res, "%6ld\t", line);
+                    col = 0;
+                }
                 if (col < READ_MAX_LINE) {
                     take = (size_t)(READ_MAX_LINE - col);
-                    if (take > seg) {
-                        take = seg;
-                    }
+                    if (take > seg) take = seg;
                     strbuf_append(&res, p, take);
                     col += (long)take;
                 }
-                if (seg > take && !truncated_line) {
+                if (seg > take && col <= READ_MAX_LINE) {
                     strbuf_appends(&res, " [line truncated]");
-                    truncated_line = 1;
+                    col = READ_MAX_LINE + 1;
                 }
             }
-            if (q == NULL) {
-                p = e;
-                break;
-            }
-            strbuf_append(&res, "\n", 1);
+            if (q == NULL) break;   /* the line goes on in the next chunk */
             p = q + 1;
-            at_line_start = 1;
-            if ((long)res.len > READ_MAX_OUTPUT) {
+            if (col >= 0) {
+                strbuf_append(&res, "\n", 1);
                 /* Never cut a line: drop it whole and resume from it. */
-                res.len = line_start_len;
-                res.data[res.len] = '\0';
-                stopped = 1;
-                has_more = 1;
-                break;
-            }
-            shown++;
-            line++;
-            if (line >= offset + limit) {
-                stopped = 1;
-                has_more = (p < e) || read_full(fd, buf, 1) == 1;
-                break;
+                if ((long)res.len > READ_MAX_OUTPUT) goto full;
+                shown++;
+                col = -1;
             }
         }
-        if (!stopped) {
-            n = read_full(fd, buf, chunk);
-        }
     }
-    if (!stopped && !at_line_start && line >= offset) {
-        strbuf_append(&res, "\n", 1);       /* last line had no newline */
-        if ((long)res.len > READ_MAX_OUTPUT) {
-            res.len = line_start_len;
-            res.data[res.len] = '\0';
-            has_more = 1;
-        } else {
-            shown++;
-        }
+    if (col >= 0) {             /* the last line had no newline */
+        strbuf_append(&res, "\n", 1);
+        if ((long)res.len > READ_MAX_OUTPUT) goto full;
+        shown++;
     }
-    close(fd);
-    free(buf);
-    /* Is there more after what we showed? */
+    goto stop;
+full:
+    res.len = ls;
+    res.data[ls] = '\0';
+    has_more = 1;
+stop:
     if (has_more) {
         strbuf_appendf(&res, "\n(File continues. Read more with offset=%ld.)\n",
                        offset + shown);
     }
-
     if (shown == 0 && st.st_size > 0 && !has_more) {
         strbuf_free(&res);
         snprintf(msg, sizeof(msg), "offset %ld is past the end of %s", offset, path);
         tool_error(out, msg);
+        close(fd);
+        free(buf);
         free(path);
         return;
     }
-    if (st.st_size == 0) {
-        strbuf_appends(&res, "(empty file)\n");
-    }
+    if (st.st_size == 0) strbuf_appends(&res, "(empty file)\n");
+    sprintf(msg, "%ld line%s", shown, shown == 1 ? "" : "s");
+    tool_ok(out, strbuf_detach(&res), msg);
+done:
+    close(fd);
+    free(buf);
     seen_record(path);
-    sprintf(summary, "Read %ld line%s", shown, shown == 1 ? "" : "s");
-    tool_ok(out, strbuf_detach(&res), summary);
     free(path);
 }
 
@@ -707,47 +498,33 @@ static void tool_read_file(const cJSON *input, const config_t *config, tool_resu
 
 static void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *out)
 {
-    const char *arg;
-    const char *content;
+    const char *arg = json_str(input, "filePath");
+    const char *content = json_str(input, "content");
     char *path;
-    const char *stale;
     struct stat st;
     int existed;
     size_t len;
+    long lines;
     char msg[512];
     char summary[128];
 
-    arg = json_str(input, "filePath");
-    content = json_str(input, "content");
     if (arg == NULL || *arg == '\0' || content == NULL) {
         tool_error(out, "Missing required parameters: filePath and content");
         return;
     }
-    path = abs_path(arg);
-    if (path == NULL) {
-        tool_error(out, "out of memory");
-        return;
-    }
-    stale = stale_check(path);
-    if (stale != NULL) {
-        tool_error(out, stale);
-        free(path);
-        return;
-    }
+    if ((path = target(arg, out, 1)) == NULL) return;
     existed = stat(path, &st) == 0;
     len = strlen(content);
-    if (write_atomic(path, content, len, config->fsync_mode, msg, sizeof(msg)) != 0) {
-        tool_error(out, msg);
-        free(path);
-        return;
+    if (write_atomic(path, content, len, config->fsync_mode, out) == 0) {
+        seen_record(path);
+        lines = count_lines(content, len);
+        snprintf(msg, sizeof(msg), "%s %s (%lu bytes, %ld lines)",
+                 existed ? "Overwrote" : "Created", path, (unsigned long)len, lines);
+        snprintf(summary, sizeof(summary), "%s, %ld line%s",
+                 existed ? "overwrote" : "created", lines, lines == 1 ? "" : "s");
+        tool_ok(out, util_strdup(msg), summary);
+        out->created = !existed;
     }
-    seen_record(path);
-    snprintf(msg, sizeof(msg), "%s %s (%lu bytes, %ld lines)",
-             existed ? "Overwrote" : "Created", path,
-             (unsigned long)len, count_lines(content, len));
-    snprintf(summary, sizeof(summary), "%s %lu bytes",
-             existed ? "Overwrote" : "Created", (unsigned long)len);
-    tool_ok(out, util_strdup(msg), summary);
     free(path);
 }
 
@@ -762,47 +539,33 @@ static const char *find_bytes(const char *hay, size_t hlen,
     const char *p;
     const char *end;
 
-    if (nlen == 0 || nlen > hlen) {
-        return NULL;
-    }
+    if (nlen > hlen) return NULL;
     end = hay + (hlen - nlen);
     for (p = hay; p <= end; p++) {
         p = (const char *)memchr(p, needle[0], (size_t)(end - p) + 1);
-        if (p == NULL) {
-            return NULL;
-        }
-        if (memcmp(p, needle, nlen) == 0) {
-            return p;
-        }
+        if (p == NULL) return NULL;
+        if (memcmp(p, needle, nlen) == 0) return p;
     }
     return NULL;
 }
 
 static void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *out)
 {
-    const char *arg;
-    const char *old_s;
-    const char *new_s;
-    int replace_all;
+    const char *arg = json_str(input, "filePath");
+    const char *old_s = json_str(input, "oldString");
+    const char *new_s = json_str(input, "newString");
     char *path;
-    const char *stale;
     strbuf_t file;
     strbuf_t result;
     const char *p;
     const char *hit;
-    const char *first;
+    const char *first = NULL;
     const char *end;
-    int rc;
     size_t old_len;
     size_t new_len;
-    long count;
+    long count = 0;
     char msg[512];
-    char summary[96];
 
-    arg = json_str(input, "filePath");
-    old_s = json_str(input, "oldString");
-    new_s = json_str(input, "newString");
-    replace_all = json_bool(input, "replaceAll", 0);
     if (arg == NULL || *arg == '\0' || old_s == NULL || new_s == NULL) {
         tool_error(out, "Missing required parameters: filePath, oldString, newString");
         return;
@@ -817,104 +580,80 @@ static void tool_edit_file(const cJSON *input, const config_t *config, tool_resu
         tool_error(out, "oldString and newString are identical; nothing to change.");
         return;
     }
-
-    path = abs_path(arg);
-    if (path == NULL) {
-        tool_error(out, "out of memory");
-        return;
-    }
-    stale = stale_check(path);
-    if (stale != NULL) {
-        tool_error(out, stale);
-        free(path);
-        return;
-    }
-    if (slurp(path, &file, EDIT_MAX_FILE, msg, sizeof(msg)) != 0) {
-        tool_error(out, msg);
+    if ((path = target(arg, out, 1)) == NULL) return;
+    if (slurp(path, &file, out) != 0) {
         free(path);
         return;
     }
 
+    /* One pass: the new contents, and the count for the checks. */
+    strbuf_init(&result);
     end = file.data + file.len;
-    first = find_bytes(file.data, file.len, old_s, old_len);
-    if (first == NULL) {
+    for (p = file.data; (hit = find_bytes(p, (size_t)(end - p), old_s, old_len)) != NULL;
+         p = hit + old_len) {
+        if (count++ == 0) first = hit;
+        strbuf_append(&result, p, (size_t)(hit - p));
+        strbuf_append(&result, new_s, new_len);
+    }
+    strbuf_append(&result, p, (size_t)(end - p));
+    if (count == 0) {
         tool_error(out, "oldString was not found in the file. It must match exactly, "
                         "including whitespace and indentation. Read the file again.");
-        strbuf_free(&file);
-        free(path);
-        return;
-    }
-    /* Scan the rest once: uniqueness check, count for replaceAll / the error. */
-    count = 1;
-    p = first + old_len;
-    while ((hit = find_bytes(p, (size_t)(end - p), old_s, old_len)) != NULL) {
-        count++;
-        p = hit + old_len;
-    }
-    if (count > 1 && !replace_all) {
+    } else if (count > 1 && !json_bool(input, "replaceAll", 0)) {
         snprintf(msg, sizeof(msg),
                  "oldString occurs %ld times. Add surrounding lines to make it unique, "
                  "or set replaceAll to true.", count);
         tool_error(out, msg);
-        strbuf_free(&file);
-        free(path);
-        return;
-    }
-
-    strbuf_init(&result);
-    if (count == 1) {
-        /* prefix + replacement + suffix, written straight from the file buffer */
-        seg_t segs[3];
-        segs[0].data = file.data;
-        segs[0].len = (size_t)(first - file.data);
-        segs[1].data = new_s;
-        segs[1].len = new_len;
-        segs[2].data = first + old_len;
-        segs[2].len = (size_t)(end - (first + old_len));
-        rc = write_atomic_segs(path, segs, 3, config->fsync_mode, msg, sizeof(msg));
-    } else {
-        /* exact size: one allocation, no doubling */
-        strbuf_reserve(&result, file.len + (size_t)count * new_len
-                       - (size_t)count * old_len);
-        p = file.data;
-        while ((hit = find_bytes(p, (size_t)(end - p), old_s, old_len)) != NULL) {
-            strbuf_append(&result, p, (size_t)(hit - p));
-            strbuf_append(&result, new_s, new_len);
-            p = hit + old_len;
+    } else if (result.oom) {
+        tool_error(out, "out of memory");
+    } else if (write_atomic(path, result.data, result.len, config->fsync_mode, out) == 0) {
+        seen_record(path);
+        snprintf(msg, sizeof(msg), "Edited %s: replaced %ld occurrence%s.",
+                 path, count, count == 1 ? "" : "s");
+        tool_ok(out, util_strdup(msg), "");
+        if (count > 1) {
+            sprintf(out->summary, "%ld places", count);
+        } else {
+            /* The line the change starts on and the whole lines it touches, for
+               the terminal's diff (oldString can start or end mid-line) */
+            const char *ls = first;
+            const char *le = first + old_len;
+            strbuf_t a;
+            strbuf_t b;
+            while (ls > file.data && ls[-1] != '\n') ls--;
+            if (le[-1] != '\n') {
+                while (le < end && *le != '\n') le++;
+            }
+            strbuf_init(&a);
+            strbuf_init(&b);
+            strbuf_append(&a, ls, (size_t)(le - ls));
+            strbuf_append(&b, ls, (size_t)(first - ls));
+            strbuf_append(&b, new_s, new_len);
+            strbuf_append(&b, first + old_len, (size_t)(le - (first + old_len)));
+            if (a.oom || b.oom) {
+                strbuf_free(&a);
+                strbuf_free(&b);
+            } else {
+                out->line = 1;
+                for (p = file.data; p < first; p++) {
+                    if (*p == '\n') out->line++;
+                }
+                out->old_lines = a.data;
+                out->new_lines = b.data;
+            }
         }
-        strbuf_append(&result, p, (size_t)(end - p));
-        if (result.oom) {
-            strbuf_free(&result);
-            strbuf_free(&file);
-            tool_error(out, "out of memory");
-            free(path);
-            return;
-        }
-        rc = write_atomic(path, result.data, result.len, config->fsync_mode, msg,
-                              sizeof(msg));
-    }
-    strbuf_free(&file);
-    if (rc != 0) {
-        strbuf_free(&result);
-        tool_error(out, msg);
-        free(path);
-        return;
     }
     strbuf_free(&result);
-    seen_record(path);
-    snprintf(msg, sizeof(msg), "Edited %s: replaced %ld occurrence%s.",
-             path, count, count == 1 ? "" : "s");
-    sprintf(summary, "Replaced %ld occurrence%s", count, count == 1 ? "" : "s");
-    tool_ok(out, util_strdup(msg), summary);
+    strbuf_free(&file);
     free(path);
 }
 
 const tool_t TOOL_READ_FILE = {
-    "read_file", READ_FILE_DESC, READ_FILE_SCHEMA, TOOL_READ_ONLY, tool_read_file
+    "read_file", S_READ_FILE_DESC, S_READ_FILE_SCHEMA, TOOL_READ_ONLY, tool_read_file
 };
 const tool_t TOOL_WRITE_FILE = {
-    "write_file", WRITE_FILE_DESC, WRITE_FILE_SCHEMA, 0, tool_write_file
+    "write_file", S_WRITE_FILE_DESC, S_WRITE_FILE_SCHEMA, 0, tool_write_file
 };
 const tool_t TOOL_EDIT_FILE = {
-    "edit_file", EDIT_FILE_DESC, EDIT_FILE_SCHEMA, 0, tool_edit_file
+    "edit_file", S_EDIT_FILE_DESC, S_EDIT_FILE_SCHEMA, 0, tool_edit_file
 };

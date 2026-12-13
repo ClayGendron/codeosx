@@ -9,6 +9,7 @@
 #include "files.h"
 #include "shell.h"
 #include "ask_user.h"
+#include "../strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,7 +47,7 @@ cJSON *registry_tools_json(void)
         return NULL;
     }
     for (i = 0; i < NTOOLS; i++) {
-        schema = cJSON_Parse(TOOLS[i]->schema);
+        schema = cJSON_Parse(str_get(TOOLS[i]->schema));
         if (schema == NULL) {
             /* A broken built-in schema is a programming error; fail loudly. */
             fprintf(stderr, "internal error: bad schema for tool %s\n",
@@ -56,7 +57,7 @@ cJSON *registry_tools_json(void)
         }
         obj = cJSON_CreateObject();
         cJSON_AddStringToObject(obj, "name", TOOLS[i]->name);
-        cJSON_AddStringToObject(obj, "description", TOOLS[i]->description);
+        cJSON_AddStringToObject(obj, "description", str_get(TOOLS[i]->description));
         cJSON_AddItemToObject(obj, "input_schema", schema);
         cJSON_AddItemToArray(arr, obj);
     }
@@ -93,9 +94,7 @@ void registry_execute(const char *name, const cJSON *input, const config_t *conf
 
 void tool_result_init(tool_result_t *out)
 {
-    out->text = NULL;
-    out->is_error = 0;
-    out->summary[0] = '\0';
+    memset(out, 0, sizeof(*out));
 }
 
 void tool_ok(tool_result_t *out, char *text_owned, const char *summary)
@@ -117,7 +116,11 @@ void tool_error(tool_result_t *out, const char *message)
 void tool_result_free(tool_result_t *out)
 {
     free(out->text);
+    free(out->old_lines);
+    free(out->new_lines);
     out->text = NULL;
+    out->old_lines = NULL;
+    out->new_lines = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -140,29 +143,6 @@ void tool_utf8_sanitize(char *s, size_t len)
     i = 0;
     while (i < len) {
         c = p[i];
-        /*
-         * Fast path: skip whole words of printable-ish ASCII (no byte with the
-         * high bit set and no NUL). Only tried at aligned positions, so
-         * mostly non-ASCII text pays almost nothing for it; memcpy keeps it
-         * aliasing-safe and compiles to a single load.
-         */
-        if (c != 0 && c < 0x80 && len - i >= sizeof(unsigned long) * 2 &&
-            ((unsigned long)(p + i) & (sizeof(unsigned long) - 1)) == 0) {
-            unsigned long w;
-            const unsigned long ones = (unsigned long)-1 / 0xFF;
-            const unsigned long highs = ones * 0x80;
-            while (len - i >= sizeof(unsigned long)) {
-                memcpy(&w, p + i, sizeof(w));
-                if (((w | (w - ones)) & highs) != 0) {
-                    break;
-                }
-                i += sizeof(unsigned long);
-            }
-            if (i >= len) {
-                break;
-            }
-            c = p[i];
-        }
         if (c < 0x80) {
             if (c == 0) {
                 p[i] = '?';

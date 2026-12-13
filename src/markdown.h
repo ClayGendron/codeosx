@@ -15,9 +15,10 @@
 void md_print(const char *text);
 
 /*
- * Markdown for text that arrives in pieces (streamed text deltas). Output
- * matches md_print on the whole text; lines are shown as soon as
- * they are complete (code fences and tables when they are complete).
+ * Markdown for text that arrives in pieces (streamed text deltas). Each
+ * line is shown as soon as it is complete, inside code blocks and tables
+ * too; on a terminal a table is redrawn in place when a later row widens
+ * a column. Off a terminal the output matches md_print on the whole text.
  */
 void md_stream_begin(void);
 void md_stream_feed(const char *text, size_t len);

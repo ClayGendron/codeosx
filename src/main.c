@@ -13,63 +13,58 @@
 #include "util.h"
 #include "api.h"
 #include "repl.h"
+#include "strpack.h"
 #include "spinner.h"
 
 static void print_usage(const char *prog)
 {
-    printf("Usage: %s [options]\n"
-           "\n"
-           "  -p, --print PROMPT  Run one prompt and exit\n"
-           "  -y, --yes           Run tools without asking for approval\n"
-           "      --logout        Remove the saved API key and exit\n"
-           "      --debug         Debug output to stderr\n"
-           "  -v, --version       Show the version\n"
-           "  -h, --help          Show this help\n"
-           "\n"
-           "Environment:\n"
-           "  ANTHROPIC_API_KEY (else a saved key, else you are asked once),\n"
-           "  CODEOSX_MODEL, CODEOSX_MAX_TOKENS, CODEOSX_MAX_ITERATIONS,\n"
-           "  CODEOSX_TIMEOUT, CODEOSX_BASH_TIMEOUT, CODEOSX_CA_FILE, CODEOSX_STREAM,\n"
-           "  CODEOSX_FSYNC, CODEOSX_FALLBACKS, CODEOSX_COMPACT_AT, CODEOSX_KEY_FILE\n",
-           prog);
+    printf(str_get(S_USAGE), prog);
+    fputs(str_get(S_ENVHELP), stdout);
 }
 
 int main(int argc, char *argv[])
 {
+    /* In pairs: the same option, short and long; then --logout, --debug */
+    static const char OPTS[] = "-v\0--version\0-h\0--help\0-y\0--yes\0-p\0--print\0"
+                               "--logout\0--debug";
     config_t config;
     const char *prompt = NULL;
-    int yes = 0;
+    const char *o;
     int debug = 0;
     int i;
+    int k;
     int rc;
 
     for (i = 1; i < argc; i++) {
-        const char *a = argv[i];
-        if (strcmp(a, "--version") == 0 || strcmp(a, "-v") == 0) {
+        for (k = 0, o = OPTS; k < 10 && strcmp(argv[i], o) != 0; k++) o += strlen(o) + 1;
+        switch (k >> 1) {
+        case 0:
             printf("codeosx %s\n", CODEOSX_VERSION);
             return 0;
-        } else if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
+        case 1:
             print_usage(argv[0]);
             return 0;
-        } else if (strcmp(a, "--yes") == 0 || strcmp(a, "-y") == 0) {
-            yes = 1;
-        } else if (strcmp(a, "--logout") == 0) {
-            return apikey_forget() == 0 ? 0 : 1;
-        } else if (strcmp(a, "--debug") == 0) {
-            debug = 1;
-        } else if ((strcmp(a, "-p") == 0 || strcmp(a, "--print") == 0) && i + 1 < argc) {
-            prompt = argv[++i];
-        } else {
-            fprintf(stderr, "Unknown option: %s\n\n", a);
+        case 2:
+            break;      /* --yes: tools never ask any more; still accepted */
+        case 3:
+            if (i + 1 < argc) {
+                prompt = argv[++i];
+                break;
+            }
+            /* fall through */
+        default:
+            fprintf(stderr, "Unknown option: %s\n\n", argv[i]);
             print_usage(argv[0]);
             return 2;
+        case 4:
+            if (k == 8) return apikey_forget() == 0 ? 0 : 1;
+            debug = 1;
         }
     }
 
     if (config_load(&config) != 0) {
         return 1;
     }
-    config.auto_approve = yes;
     config.debug = debug;
 
     util_install_signals();
@@ -77,13 +72,7 @@ int main(int argc, char *argv[])
     if (api_init(&config) != 0) {
         return 1;
     }
-
-    if (prompt != NULL) {
-        rc = repl_run_once(&config, prompt);
-    } else {
-        rc = repl_run_interactive(&config);
-    }
-
+    rc = prompt != NULL ? repl_run_once(&config, prompt) : repl_run_interactive(&config);
     api_cleanup();
     return rc;
 }

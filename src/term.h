@@ -1,5 +1,5 @@
 /*
- * term.h - The terminal: colour, width, raw keys, printing untrusted text
+ * term.h - The terminal: colour, width, echo, printing untrusted text
  *
  * Colour is on only when stdout is a terminal, TERM is not dumb and
  * NO_COLOR is unset; print every code through term_c() so that "off"
@@ -12,6 +12,7 @@
 #define TERM_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #define C_RESET     "\033[0m"
 #define C_BOLD      "\033[1m"
@@ -37,8 +38,23 @@ const char *term_c(const char *code);
 /* 1 if the terminal can show non-ASCII glyphs: not dumb, UTF-8 locale. */
 int term_utf8(void);
 
+/*
+ * The code point of the UTF-8 sequence at s (n > 0 bytes left); *len gets
+ * its length in bytes (1 for a malformed byte, which decodes as U+FFFD).
+ */
+unsigned long term_utf8_next(const char *s, size_t n, int *len);
+
+/*
+ * Columns a code point takes: 2 for East Asian wide characters and emoji,
+ * 0 for combining marks, zero-width joiners/spaces and variation selectors.
+ */
+int term_cp_width(unsigned long cp);
+
 /* Columns of stdout's terminal ($COLUMNS, else 80, if unknown). */
 int term_width(void);
+
+/* Rows of stdout's terminal ($LINES, else 24, if unknown). */
+int term_height(void);
 
 /*
  * Print untrusted text to stdout with control characters (including ESC)
@@ -49,21 +65,34 @@ int term_width(void);
 void term_safe(const char *s, size_t max_bytes);
 void term_safe_n(const char *s, size_t len);
 
-/* Keys returned by term_read_key (other keys are returned as their byte). */
-#define KEY_ENTER       '\n'
-#define KEY_ESC         27
-#define KEY_TAB         '\t'
-#define KEY_SPACE       ' '
-#define KEY_ARROW_UP    1000
-#define KEY_ARROW_DOWN  1001
-#define KEY_ARROW_LEFT  1002
-#define KEY_ARROW_RIGHT 1003
+/*
+ * Print s to f, word-wrapped at the terminal's width if f is a terminal,
+ * col columns into the current line. A line that starts with spaces keeps
+ * them as the margin of its continuation rows, or continues under the text
+ * after a column gap (two or more spaces after its first word; 2 columns
+ * in from the margin if that leaves too little room). A word too long for
+ * a row is not moved. Control characters (ESC included) show as ^X: the
+ * text may be untrusted.
+ */
+void term_wrap(FILE *f, const char *s, int col);
 
-/* Raw mode on stdin (no echo, no line buffering). Returns 0 or -1. */
-int term_raw_on(void);
-void term_raw_off(void);
+/* "Error: msg" on stderr, "Error:" in red, msg wrapped as by term_wrap. */
+void term_error(const char *msg);
 
-/* Read one key in raw mode; arrow keys as KEY_ARROW_*, -1 on error. */
-int term_read_key(void);
+/*
+ * Typed keys not echoed (on = 0) while output is going on, so they cannot
+ * land in it; they wait in the terminal, unprocessed (Return stays \r),
+ * for the input box, which takes over with term_echo_handoff(). on = 1 puts
+ * the terminal back as it was. Returns 1 if echo was off before, 0 if on, -1 if not a tty.
+ */
+int term_echo(int on);
+
+/*
+ * The input box starting: fill *orig with the terminal as it was before
+ * term_echo(0) (or as it is now) and take over restoring it. The keys
+ * typed meanwhile stay unread and unechoed. Returns 0 or -1.
+ */
+struct termios;
+int term_echo_handoff(struct termios *orig);
 
 #endif /* TERM_H */

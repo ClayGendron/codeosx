@@ -15,7 +15,6 @@
 #include "config.h"
 #include "cJSON.h"
 #include "tools/registry.h"
-#include "tool_approval.h"
 
 #define AGENT_OK            0
 #define AGENT_ERR          -1
@@ -44,7 +43,6 @@ typedef struct {
 
 typedef struct {
     config_t *config;
-    approval_t approval;
     transcript_t transcript;
     char *req_prefix;       /* {"model":..,"system":..,"tools":[..],"messages":[ */
     size_t req_prefix_len;
@@ -62,6 +60,22 @@ int agent_init(agent_t *ag, config_t *config);
 
 /* Send one user message and work until the model is done. */
 int agent_run(agent_t *ag, const char *user_text);
+
+/*
+ * Use another model from the next request on. Only at the start of a
+ * conversation: returns -1 if it has messages, -2 if out of memory (the
+ * model is then unchanged), else 0.
+ */
+int agent_set_model(agent_t *ag, const char *model);
+
+/*
+ * Use another effort level from the next request on, at any time. Returns
+ * 0, or -1 if out of memory (the level is then unchanged).
+ */
+int agent_set_effort(agent_t *ag, const char *effort);
+
+/* 1 if the current model takes an effort level (it is sent), else 0. */
+int agent_takes_effort(const agent_t *ag);
 
 /* Forget the transcript, for a new conversation (keeps settings). */
 void agent_reset(agent_t *ag);

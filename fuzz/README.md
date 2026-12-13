@@ -8,7 +8,7 @@ what the model writes. They are test code: none of it is linked into `build/code
 | `fuzz_sse` | `src/sse.c` | response body | same events for every chunking |
 | `fuzz_msgstream` | `src/msgstream.c` (+ `sse.c`, `cJSON.c`) | SSE stream or plain JSON body | same message, state, error and callbacks for every chunking; message serialises and parses back |
 | `fuzz_http` | `src/http.c` | everything the server sends: status, headers, chunked / Content-Length / until-EOF body | same status, headers and body for every chunking |
-| `fuzz_json` | `src/cJSON.c` | JSON text (no NUL after it) | print parses back; printing is idempotent; duplicate prints the same |
+| `fuzz_json` | `src/cJSON.c` | JSON text (no NUL after it) | print parses back; printing is idempotent (CodeOSX's cJSON prints unformatted only) |
 | `fuzz_markdown` | `md_print`, `md_stream_*`, `syntax.c`, `term_safe` (colour terminal) | model text | no control byte but LF/TAB, no DEL, ESC only in our own SGR sequences; streamed render equals whole render |
 | `fuzz_markdown_plain` | the same without colour | model text | no ESC or control bytes at all |
 | `fuzz_utf8` | `tool_utf8_sanitize` (`tools/registry.c`) | tool output | equals a byte-by-byte reference at every alignment; result is valid UTF-8 without NUL |
@@ -62,10 +62,11 @@ When you fix a bug a fuzzer found, add the (minimised) input as
 - `msgstream.c`: a plain JSON body was taken for an event stream when its leading
   blanks came in a read of their own. The JSON/SSE decision is now made on the first
   non-blank byte, whatever read it is in. (`regress-json-sniff-leading-blank`)
-- `cJSON.c`: ±DBL_MAX printed with 15 digits, which overflows to infinity when read back,
-  so a re-serialised message (tool input from the model) said `null` or was rejected.
-  `print_number` now falls back to 17 digits when the short form overflows.
-  (`regress-dbl-max-print`)
+- `cJSON.c` (the vendored cJSON 1.7, since replaced): ±DBL_MAX printed with 15 digits, which
+  overflows to infinity when read back, so a re-serialised message (tool input from the model)
+  said `null` or was rejected. The fix was a fallback to 17 digits. CodeOSX's own `cJSON.c`
+  keeps each number's source text and prints it unchanged, so the problem cannot occur; the
+  input stays as a regression test. (`regress-dbl-max-print`)
 - `cli.c` (now `markdown.c`): DEL (0x7f) from the model reached the terminal in colour mode. It is now
   dropped like the other control characters. (`regress-del-byte`)
 - `cli.c` (now `markdown.c`): `*`, `**` or a backtick at the start of a line left the renderer at "line
@@ -73,6 +74,7 @@ When you fix a bug a fuzzer found, add the (minimised) input as
   render but not in the streamed one, which broke the promise that both look the same.
   (`regress-toggle-then-table`, `regress-toggle-then-fence`)
 
-Known and left alone (vendored cJSON, no effect on CodeOSX): a UTF-8 BOM is skipped only
-when 5 bytes are available, so `cJSON_ParseWithLength` rejects a BOM plus one byte; and
-`cJSON_Minify` (unused here) mistakes the quote in `"\\"` for an escaped one.
+`src/cJSON.c` is CodeOSX's own JSON reader and writer with the cJSON API; it replaced the
+vendored cJSON 1.7, whose known quirks (a UTF-8 BOM skipped only when 5 bytes were available,
+`cJSON_Minify` misreading `"\\"`) went with it. The new reader skips a BOM whenever its 3
+bytes are there.

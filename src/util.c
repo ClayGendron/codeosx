@@ -41,9 +41,7 @@ void util_install_signals(void)
     sigaction(SIGINT, &sa, NULL);
 
     /* A dropped connection must surface as a write error, not kill us. */
-    memset(&sa, 0, sizeof(sa));
     sa.sa_handler = SIG_IGN;
-    sigemptyset(&sa.sa_mask);
     sigaction(SIGPIPE, &sa, NULL);
 }
 
@@ -114,19 +112,26 @@ int util_sleep_ms(long ms)
 
 void strbuf_init(strbuf_t *sb)
 {
-    sb->data = NULL;
-    sb->len = 0;
-    sb->cap = 0;
-    sb->oom = 0;
+    memset(sb, 0, sizeof(*sb));
 }
 
-/* Grow so that need bytes fit; doubling unless exact is set. */
-static int strbuf_grow(strbuf_t *sb, size_t need, int exact)
+/* Make room for extra more bytes and the NUL; doubling unless exact is set. */
+static int strbuf_grow(strbuf_t *sb, size_t extra, int exact)
 {
-    size_t cap;
+    size_t need = sb->len + extra + 1;
+    size_t cap = sb->cap ? sb->cap : 256;
     char *p;
 
-    cap = sb->cap ? sb->cap : 256;
+    if (sb->oom) {
+        return -1;
+    }
+    if (need < sb->len) {           /* overflow */
+        sb->oom = 1;
+        return -1;
+    }
+    if (need <= sb->cap) {
+        return 0;
+    }
     if (exact && need > cap) {
         cap = need;
     }
@@ -152,35 +157,12 @@ static int strbuf_grow(strbuf_t *sb, size_t need, int exact)
 
 int strbuf_reserve(strbuf_t *sb, size_t extra)
 {
-    size_t need;
-
-    if (sb->oom) {
-        return -1;
-    }
-    need = sb->len + extra + 1;
-    if (need < sb->len) {
-        sb->oom = 1;
-        return -1;
-    }
-    if (need > sb->cap) {
-        return strbuf_grow(sb, need, 1);
-    }
-    return 0;
+    return strbuf_grow(sb, extra, 1);
 }
 
 int strbuf_append(strbuf_t *sb, const char *data, size_t len)
 {
-    size_t need;
-
-    if (sb->oom) {
-        return -1;
-    }
-    need = sb->len + len + 1;
-    if (need < sb->len) {           /* overflow */
-        sb->oom = 1;
-        return -1;
-    }
-    if (need > sb->cap && strbuf_grow(sb, need, 0) != 0) {
+    if (strbuf_grow(sb, len, 0) != 0) {
         return -1;
     }
     if (len > 0) {
@@ -247,18 +229,21 @@ const char *json_str(const cJSON *obj, const char *name)
 long json_long(const cJSON *obj, const char *name, long def)
 {
     const cJSON *v;
+    long n;
 
     v = cJSON_GetObjectItemCaseSensitive(obj, name);
     if (!cJSON_IsNumber(v)) {
         return def;
     }
-    if (v->valuedouble > 2147483647.0) {
+    /* The integer part of the number's text (an exponent is not applied). */
+    n = strtol(v->valuestring, NULL, 10);
+    if (n > 2147483647L) {
         return 2147483647L;
     }
-    if (v->valuedouble < -2147483647.0) {
+    if (n < -2147483647L) {
         return -2147483647L;
     }
-    return (long)v->valuedouble;
+    return n;
 }
 
 int json_bool(const cJSON *obj, const char *name, int def)

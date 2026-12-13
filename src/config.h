@@ -31,7 +31,7 @@
 
 #define KEY_FROM_NONE    0      /* not found yet: see apikey_resolve() */
 #define KEY_FROM_ENV     1      /* ANTHROPIC_API_KEY */
-#define KEY_FROM_SAVED   2      /* saved earlier (Keychain or key file) */
+#define KEY_FROM_SAVED   2      /* saved earlier in the key file */
 #define KEY_FROM_PROMPT  3      /* typed or pasted at startup, then saved */
 
 typedef struct {
@@ -47,12 +47,12 @@ typedef struct {
     int max_retries;
     int timeout_s;
     int bash_timeout_s;
-    char ca_file[MAX_PATH_LEN];
+    int tls_mode;           /* NET_TLS_*: CODEOSX_TLS=auto|system|pqpipe */
+    char pqpipe[MAX_PATH_LEN];  /* CODEOSX_PQPIPE: pqpipe's full path, or "" to search */
     int fsync_mode;         /* FILES_SYNC_*: CODEOSX_FSYNC=0|1|full */
     int fallbacks;          /* server-side model fallback (CODEOSX_FALLBACKS) */
     int stream;             /* SSE streaming responses (CODEOSX_STREAM, default 1) */
     long compact_at;        /* input tokens that trigger server-side compaction; 0 off */
-    int auto_approve;       /* skip approval prompts (--yes) */
     int debug;              /* debug output to stderr (--debug) */
 } config_t;
 
@@ -64,5 +64,11 @@ int config_load(config_t *config);
 
 /* Returns 1 if the key looks usable (non-empty, printable, no spaces). */
 int config_validate_api_key(const char *api_key);
+
+/* 1 if e is an effort level (low ... max); "default" becomes "" (send none). */
+int config_effort_ok(char *e);
+
+/* The effort levels, in order (NULL-terminated). */
+extern const char *const config_efforts[];
 
 #endif /* CONFIG_H */

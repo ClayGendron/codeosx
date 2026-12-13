@@ -16,9 +16,7 @@
 
 void sse_init(sse_t *s, sse_event_fn fn, void *ctx, size_t max_event)
 {
-    memset(s, 0, sizeof(*s));
-    strbuf_init(&s->line);
-    strbuf_init(&s->data);
+    memset(s, 0, sizeof(*s));       /* also empties both buffers */
     s->fn = fn;
     s->ctx = ctx;
     s->max_event = max_event;
@@ -52,22 +50,13 @@ static int sse_line(sse_t *s, const char *p, size_t n)
         s->event[0] = '\0';
         return rc;
     }
-    if (p[0] == ':') {
-        return 0;                       /* comment */
-    }
     v = (const char *)memchr(p, ':', n);
-    if (v == NULL) {
-        fn = n;
-        v = p + n;
-        vn = 0;
-    } else {
-        fn = (size_t)(v - p);
+    fn = v ? (size_t)(v - p) : n;       /* ":..." (fn 0) is a comment */
+    v = p + fn + (v != NULL);
+    vn = n - (size_t)(v - p);
+    if (vn > 0 && *v == ' ') {
         v++;
-        vn = n - fn - 1;
-        if (vn > 0 && *v == ' ') {
-            v++;
-            vn--;
-        }
+        vn--;
     }
     if (fn == 4 && memcmp(p, "data", 4) == 0) {
         if (s->data.len + vn + 1 > s->max_event) {
