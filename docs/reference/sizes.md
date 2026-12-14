@@ -11,13 +11,16 @@ current tree.
 | `make` on Apple silicon (arm64) | 123,544 |
 | `make release`, arm64 slice (macOS 11 and later) | 123,968 |
 | `make release`, x86_64 slice (macOS 10.13 and later) | 111,640 |
+| Linux arm64, GCC 13.3 (Ubuntu 24.04) | 103,208 |
+| Linux arm64, clang 18.1 (Ubuntu 24.04) | 102,160 |
+| Linux x86_64, GCC 13.3 (cross-compiled, not run) | 119,512 |
 | Limit for every single-architecture build | under 131,072 (128 KiB) |
 
 The `make` figure was measured for this page. The two release
 figures were recorded earlier with the same compiler and were not
 measured again. The x86_64 slice carries both Network.framework and
-SecureTransport code. Sizes on other compilers differ: GCC and old
-toolchains have not been measured.
+SecureTransport code. The Linux figures were measured in an Ubuntu
+24.04 container with `make`. Old Mac toolchains have not been measured.
 
 Sections of the arm64 `make` build (`size -m build/codeosx`):
 

@@ -271,7 +271,9 @@ static void paste_raw(int on, int flush)
 {
     if (isatty(STDOUT_FILENO)) {
         if (flush) fflush(stdout);
-        write(STDOUT_FILENO, on ? PASTE_ON : PASTE_OFF, 8);
+        if (write(STDOUT_FILENO, on ? PASTE_ON : PASTE_OFF, 8) < 0) {
+            /* nothing to do: the terminal is gone */
+        }
     }
 }
 

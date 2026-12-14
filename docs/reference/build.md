@@ -35,7 +35,7 @@ Set them on the command line: `make OLD=1`.
 | `DEBUG=1` | `-O0 -g`, not stripped. |
 | `SANITIZE=1` | `-O1 -g` with AddressSanitizer and UBSan, not stripped. Needs a modern compiler. |
 | `NOLTO=1` | No link-time optimisation. LTO is on by default on macOS where `-flto` works, and off elsewhere. |
-| `HARDEN=1` | Keep the stack protector, CET landing pads and unwind tables, which the default build leaves out to save about 25 KB. |
+| `HARDEN=1` | Keep the stack protector, CET landing pads and unwind tables, which the default build leaves out to save about 25 KB, and on Linux RELRO, which pads the file by up to 30 KB on arm64. |
 | `SYSTLS=0` | macOS: no system TLS; HTTPS only through pqpipe. For the Mac OS X 10.0 and 10.1 SDKs, which lack SecureTransport. |
 | `NW=0` | macOS: SecureTransport only, no Network.framework. |
 | `NOPIE=1` | Linux only: a non-PIE executable. |
@@ -50,16 +50,19 @@ Set them on the command line: `make OLD=1`.
 - `-std=gnu89`, and `-Oz` where the compiler has it (clang, GCC 12 and
   later), else `-Os`.
 - No unwind tables, stack protector, CET landing pads or compiler
-  ident string (unless `HARDEN=1`); `-fomit-frame-pointer`.
+  ident string (unless `HARDEN=1`); `-fomit-frame-pointer`. Each flag
+  is used only if the compiler accepts it without a warning.
 - `-ffunction-sections -fdata-sections` and dead stripping (unless
   `OLD=1`). On macOS: one data segment, only `_main` exported, no
-  function-starts table. On Linux: `--gc-sections`, `-O1`, no build id.
+  function-starts table. On Linux: `--gc-sections`, `-O1`, no build id, no RELRO (unless
+  `HARDEN=1`).
 - On macOS, link-time optimisation with the machine outliner and tail
   merging.
 - On macOS, HTTPS through the system:
   `-framework Security -framework CoreFoundation`, plus
   `-weak_framework Network` and `-fblocks` when the compiler has
-  blocks (else `-DCODEOSX_NO_NW`). Frameworks the binary does not call
+  blocks and the SDK has Network.framework (10.14 and later; else
+  `-DCODEOSX_NO_NW`, SecureTransport only). Frameworks the binary does not call
   are dropped at link time (arm64 builds do not use SecureTransport).
   `SYSTLS=0` passes `-DCODEOSX_NO_SYSTLS` and links no framework.
 - Every object is rebuilt when any header or the Makefile changes.

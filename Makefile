@@ -6,7 +6,7 @@
 #   make DEBUG=1         -O0 -g, not stripped
 #   make SANITIZE=1      -O1 -g with AddressSanitizer/UBSan (modern compilers)
 #   make NOLTO=1         no link-time optimisation (on by default on macOS)
-#   make HARDEN=1        keep stack protector / CET / unwind tables (larger)
+#   make HARDEN=1        keep stack protector / CET / unwind tables / RELRO (larger)
 #   make SYSTLS=0        macOS: no system TLS (HTTPS only through pqpipe); for
 #                        Mac OS X 10.0/10.1, whose SDKs lack SecureTransport
 #   make NW=0            macOS: SecureTransport only, no Network.framework
@@ -28,10 +28,11 @@ VERSION := $(shell sed -n 's/^\#define CODEOSX_VERSION "\(.*\)"/\1/p' src/config
 
 UNAME_S := $(shell uname -s)
 
-# $(call cc_flag,-fx) is -fx when $(CC) accepts it, else empty, so one
-# Makefile serves GCC 2.95 through current clang.
+# $(call cc_flag,-fx) is -fx when $(CC) accepts it without a warning, else
+# empty, so one Makefile serves GCC 2.95 through current clang. (-Werror:
+# older clang only warns "argument unused" about flags it does not know.)
 comma   := ,
-cc_flag = $(shell if $(CC) $(1) -x c -c /dev/null -o /dev/null >/dev/null 2>&1; then echo "$(1)"; fi)
+cc_flag = $(shell if $(CC) -Werror $(1) -x c -c /dev/null -o /dev/null >/dev/null 2>&1; then echo "$(1)"; fi)
 ld_flag = $(shell if echo 'int main(void){return 0;}' | $(CC) -x c - $(1) -o /dev/null >/dev/null 2>&1; then echo "$(1)"; fi)
 
 ifdef DEBUG
@@ -91,6 +92,12 @@ GC_LD   := -Wl,--gc-sections
 ifndef DEBUG
 GC_LD   += $(call ld_flag,-Wl$(comma)-O1) $(call ld_flag,-Wl$(comma)--build-id=none)
 GC_LD   += $(call ld_flag,-Wl$(comma)-z$(comma)noseparate-code)
+ifndef HARDEN
+# No RELRO: it pads the data segment to a page boundary in the file, 30 KB
+# with arm64's 64 KB pages (over the size limit). Pages stay 64 KB, so the
+# binary still runs on every arm64 kernel.
+GC_LD   += $(call ld_flag,-Wl$(comma)-z$(comma)norelro)
+endif
 ifdef NOPIE
 OPT     += $(call cc_flag,-fno-pie)
 GC_LD   += $(call ld_flag,-no-pie)
@@ -100,8 +107,9 @@ endif
 endif
 
 # HTTPS uses the system's TLS on macOS (see src/net.c): Network.framework
-# where the compiler has blocks (clang; weak-linked, so 10.13 targets still
-# start and use SecureTransport), else SecureTransport alone. Elsewhere,
+# where the compiler has blocks (clang) and the SDK has the framework (10.14
+# and later; weak-linked, so 10.13 targets still start and use
+# SecureTransport), else SecureTransport alone. Elsewhere,
 # and with SYSTLS=0, HTTPS goes through the pqpipe program only.
 TLS_C   :=
 TLS_LD  :=
@@ -112,6 +120,9 @@ else
 TLS_LD  := -framework Security -framework CoreFoundation
 ifneq ($(NW),0)
 TLS_C   := $(call cc_flag,-fblocks)
+endif
+ifneq ($(TLS_C),)
+TLS_C   := $(if $(call ld_flag,-weak_framework Network),$(TLS_C))
 endif
 ifneq ($(TLS_C),)
 TLS_LD  += -weak_framework Network

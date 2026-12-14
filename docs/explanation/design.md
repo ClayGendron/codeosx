@@ -49,8 +49,8 @@ What the limit has shaped:
   packed by `scripts/strpack.py`, about 3 KB smaller than plain C
   strings.
 - **Build flags.** `-Oz`, link-time optimisation, dead stripping, no
-  unwind tables, no stack protector by default (`make HARDEN=1` keeps
-  it).
+  unwind tables, no stack protector and, on Linux, no RELRO by default
+  (`make HARDEN=1` keeps them).
 
 ## What it does not do
 
