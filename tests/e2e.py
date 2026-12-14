@@ -685,11 +685,15 @@ def _ctty():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=False):
+def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=False,
+                 settle=False):
     """Run under a pty; keys is a list of (marker, bytes): send the bytes
     (or call them: pty_resize) once the marker has appeared in the output
     since the last send. size: (rows, cols) of the terminal. ctty: the pty
-    is the controlling terminal (Ctrl-C typed sends SIGINT)."""
+    is the controlling terminal (Ctrl-C typed sends SIGINT). settle: after
+    the marker, wait until the output has been quiet for 0.15 s (2 s at
+    most), so a redraw in progress ends before the next key (slow machines,
+    sanitizers); without it keys may arrive while CodeOSX is drawing."""
     import pty
     import select
     mock = Mock(script)
@@ -725,6 +729,17 @@ def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=Fal
             out += data
             if keys and keys[0][0] in out[pos:]:
                 k = keys.pop(0)[1]
+                quiet_by = time.time() + 2
+                while settle and time.time() < quiet_by:
+                    if not select.select([master], [], [], 0.15)[0]:
+                        break
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        break
+                    out += data
                 if callable(k):
                     k(p, master)
                 else:
@@ -814,7 +829,7 @@ def pty_clear_leaves_one_blank_line_in_the_scrollback():
             (b"Type /help for commands", b"draft"), (b"draft", b"\x0c"),
             (b"Type /help for commands", b"\x15/quit\r")]
     out, reqs = run_pty_keys([msg([text("first answer")])], keys, ui_env(), args=(),
-                             size=(24, 80))
+                             size=(24, 80), settle=True)
     flat = out.replace("\r", "").replace("\x1b[?2004h", "").replace("\x1b[?2004l", "")
     clear = flat[flat.rfind("> /clear"):]
     # "> /clear", its newline, then 24 newlines: the blank line below it and the
@@ -841,7 +856,7 @@ def pty_resize_never_moves_above_the_box():
                     (ui_env(TERM_PROGRAM="Apple_Terminal", TERM_PROGRAM_VERSION="470"), "2")):
         keys = [(rule, b"short"), (b"short", pty_resize(24, 50)),
                 (b"\x1b[?25h", b"\x15/quit\r")]
-        out, reqs = run_pty_keys([], keys, env, args=(), size=(24, 80))
+        out, reqs = run_pty_keys([], keys, env, args=(), size=(24, 80), settle=True)
         redraw = out[out.find("short") + 5:]
         redraw = redraw[redraw.find("\x1b[?25l"):]
         check(redraw.startswith("\x1b[?25l\r\x1b[%sA\x1b[J" % up),
