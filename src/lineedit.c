@@ -73,8 +73,10 @@ typedef struct {
     int crow;               /* cursor row and column */
     int ccol;
 
-    /* The last drawing, to find the way back up after a resize */
+    /* The last drawing: the way back up after a resize, and its shape */
     int drawn_w;
+    int drawn_vis;          /* text rows shown */
+    int drawn_hint;         /* 1: the hint was under it */
     int drawn_top;
     int drawn_crow;
     int drawn_ccol;
@@ -384,6 +386,14 @@ static void le_write(strbuf_t *o)
     strbuf_free(o);
 }
 
+/*
+ * Draw the box. When it has the same shape as last time (width, rows,
+ * hint), only its text rows are rewritten, each in place: the rules are
+ * not touched and nothing is erased below. Less to draw on a slow Mac,
+ * and Terminal.app before OS X 10.9 lost the top rule when every key
+ * erased the box and drew it again. Otherwise it is erased from the top
+ * rule down and drawn whole.
+ */
 static void le_draw(le_t *e)
 {
     strbuf_t o;
@@ -392,6 +402,7 @@ static void le_draw(le_t *e)
     int last;
     int line;
     int r;
+    int same;
 
     if (le_layout(e, w) != 0) return;
     /* Text rows that fit on the screen with the rules (and the hint) */
@@ -406,21 +417,34 @@ static void le_draw(le_t *e)
         if (e->top > e->nrows - vis) e->top = e->nrows - vis;
     }
 
+    same = e->up > 0 && w == e->drawn_w && vis == e->drawn_vis && e->top == e->drawn_top
+           && (e->hint != NULL) == e->drawn_hint;
     strbuf_init(&o);
     strbuf_appends(&o, "\033[?25l");           /* cursor hidden while drawing */
-    le_home(e, &o);
-    le_rule(&o, w);
-    strbuf_appends(&o, "\n");
-    for (r = e->top; r < e->top + vis; r++) {
-        le_row(e, &o, r, 0);
+    if (same) {
+        strbuf_appends(&o, "\r");
+        le_csi(&o, e->up - 1, 'A');             /* the first text row */
+        for (r = e->top; r < e->top + vis; r++) {
+            if (r > e->top) strbuf_appends(&o, "\n");
+            le_row(e, &o, r, 0);
+            strbuf_appends(&o, "\033[K");      /* the rest of the old row */
+        }
+        last = vis;
+    } else {
+        le_home(e, &o);
+        le_rule(&o, w);
         strbuf_appends(&o, "\n");
-    }
-    le_rule(&o, w);
-    last = 1 + vis;
-    if (e->hint != NULL) {              /* ASCII, cut to fit on one row */
-        strbuf_appendf(&o, "\n%s%s%.*s%s", HINT_SPACES, term_c(C_DIM),
-                       w - 1 - (int)sizeof(HINT_SPACES), e->hint, term_c(C_RESET));
-        last++;
+        for (r = e->top; r < e->top + vis; r++) {
+            le_row(e, &o, r, 0);
+            strbuf_appends(&o, "\n");
+        }
+        le_rule(&o, w);
+        last = 1 + vis;
+        if (e->hint != NULL) {          /* ASCII, cut to fit on one row */
+            strbuf_appendf(&o, "\n%s%s%.*s%s", HINT_SPACES, term_c(C_DIM),
+                           w - 1 - (int)sizeof(HINT_SPACES), e->hint, term_c(C_RESET));
+            last++;
+        }
     }
     line = 1 + e->crow - e->top;
     le_csi(&o, last - line, 'A');
@@ -429,6 +453,8 @@ static void le_draw(le_t *e)
     strbuf_appends(&o, "\033[?25h");
     e->up = e->drawn_up = line;
     e->drawn_w = w;
+    e->drawn_vis = vis;
+    e->drawn_hint = e->hint != NULL;
     e->drawn_top = e->top;
     e->drawn_crow = e->crow;
     e->drawn_ccol = e->ccol;
@@ -473,6 +499,7 @@ static void le_resized(le_t *e)
     int up;
 
     g_winch = 0;
+    e->drawn_vis = 0;               /* the terminal may have cut the box: draw it whole */
     if (e->up == 0) return;                             /* not on screen */
     e->up = e->drawn_up;
     if (w >= e->drawn_w || !le_rewraps()) return;

@@ -865,6 +865,26 @@ def pty_resize_never_moves_above_the_box():
 
 
 @test
+def pty_edit_rewrites_the_row_and_leaves_the_rules():
+    """A key that keeps the box's shape rewrites only the text row, in
+    place (Terminal.app before OS X 10.9 lost the top rule when each key
+    erased the box and drew it again); a new row redraws the box whole."""
+    rule = "\u2014\u2014\u2014".encode()
+    keys = [(rule, b"x"), (b"x", b"\x7f"), (b"\x1b[?25h", b"abc"), (b"c", b"\x7f"),
+            (b"\x1b[?25h", b"\x0a"), (b"\x1b[?25h", b"\x03/quit\r")]
+    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), settle=True)
+    bs = out[out.find("abc"):]
+    bs = bs[bs.find("\x1b[?25l"):]
+    bs = bs[:bs.find("\x1b[?25h")]
+    check("\x1b[J" not in bs and "\u2014" not in bs, "backspace leaves the rules:\n" + repr(bs))
+    check(bs.startswith("\x1b[?25l\r") and "> ab\x1b[K" in bs, "the row in place:\n" + repr(bs))
+    nl = out[out.find("> ab\x1b[K") + 8:]
+    nl = nl[nl.find("\x1b[?25l"):]
+    nl = nl[:nl.find("\x1b[?25h")]
+    check("\x1b[J" in nl and nl.count("\u2014") >= 160, "a new row: the box drawn whole:\n" + repr(nl[:80]))
+
+
+@test
 def pty_table_printed_once_complete():
     """A table is printed when its last row is in (never redrawn in place),
     its columns as wide as their widest cell; the text after it follows."""
