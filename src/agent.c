@@ -88,7 +88,7 @@ static char *build_system_prompt(void)
         } else {
             strcpy(mac, "Mac OS X 10.0/10.1");
         }
-        snprintf(os, sizeof(os), "%s%s%s %s (%s)", mac, mac[0] ? ", " : "",
+        snprintf(os, sizeof(os), "%s%s%.63s %.63s (%.63s)", mac, mac[0] ? ", " : "",
                  u.sysname, u.release, u.machine);
     }
     if (getcwd(cwd, sizeof(cwd)) == NULL) strcpy(cwd, "(unknown)");
@@ -226,6 +226,7 @@ static int build_frame(agent_t *ag)
     cJSON *tools;
     cJSON *t;
     char *p;
+    char *q;
     size_t n;
     char suffix[256];
     static const char MSGS[] = ",\"messages\":[";
@@ -254,11 +255,12 @@ static int build_frame(agent_t *ag)
     cJSON_Delete(o);
     if (p == NULL) return -1;
     n = strlen(p) - 1;                          /* ends with '}' */
-    ag->req_prefix = (char *)realloc(p, n + sizeof(MSGS));
-    if (ag->req_prefix == NULL) {
+    q = (char *)realloc(p, n + sizeof(MSGS));
+    if (q == NULL) {
         free(p);
         return -1;
     }
+    ag->req_prefix = q;
     memcpy(ag->req_prefix + n, MSGS, sizeof(MSGS));
     ag->req_prefix_len = n + sizeof(MSGS) - 1;
 
