@@ -28,7 +28,7 @@ tools rely on:
 ## Why small matters
 
 Size is a measure of how much there is to get wrong, port, and review.
-A 128 KiB limit per architecture (checked by `make size` and in CI)
+A 128 KB limit per architecture (checked by `make size` and in CI)
 keeps the program something one person can read. It also forces
 decisions: every feature has to be worth its bytes.
 

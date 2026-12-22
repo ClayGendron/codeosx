@@ -1126,9 +1126,10 @@ void net_tls_status(char *buf, size_t size)
     if (g_status[0] != '\0') {
         snprintf(buf, size, "%s", g_status);
     } else {
-        snprintf(buf, size, g_fail[0] != '\0' ? "%s, not connected: %s" : "%s (not connected yet)",
+        snprintf(buf, size, "%s%s%s",
                  g_mode == NET_TLS_PQPIPE ? "pqpipe" : g_mode == NET_TLS_SYSTEM ? "system"
-                 : net_have_system_tls() ? "auto: system, else pqpipe" : "pqpipe", g_fail);
+                 : net_have_system_tls() ? "auto: system, else pqpipe" : "pqpipe",
+                 g_fail[0] != '\0' ? ", not connected: " : " (not connected yet)", g_fail);
     }
     if (g_sys < 0 && strlen(buf) + 20 < size) {
         snprintf(buf + strlen(buf), size - strlen(buf), "; system TLS: %s", g_sys_why);

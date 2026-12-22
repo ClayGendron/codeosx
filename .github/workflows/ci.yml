@@ -64,10 +64,10 @@ jobs:
           make release
           lipo -info build/codeosx
           ls -l build/codeosx
-      - name: Size gate (each slice under 128 KiB)
+      - name: Size gate (each slice under 128 KB)
         run: |
           for f in build/codeosx-arm64 build/codeosx-x86_64; do
-            size=$(stat -f %z $f); echo "$f: $size bytes"; test "$size" -lt 131072
+            size=$(stat -f %z $f); echo "$f: $size bytes"; test "$size" -lt 128000
           done
       - uses: actions/upload-artifact@v4
         with:

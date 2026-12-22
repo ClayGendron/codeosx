@@ -163,11 +163,15 @@ Nothing has been released yet. This is the state of the tree.
 - One Makefile; `-Oz`/`-Os` with section GC, LTO on Darwin, no unwind tables or stack
   protector (`HARDEN=1` keeps them). Without BearSSL: 123,544 bytes on arm64 (was 153,928)
   and 111,640 on x86_64 (was 164,256, of which 19 KB was a signature x86_64 does not need;
-  only arm64 binaries are signed now). `make size` and `make release` fail at 128 KiB.
+  only arm64 binaries are signed now). `make size` and `make release` fail at 128 KB
+  (128,000 bytes).
   `make release` looks system functions up at start, which saves about 1.8 KB on arm64.
   Constant tables are in the data segment, duplicates in the code are merged, and the compiler
   and linker prefer small code: together about 13 KB less code segment on arm64.
   Compiler flags are probed, so one Makefile serves GCC 2.95 through current clang.
+  On Mac OS X 10.7 `make` gives 124,644 bytes again (it had grown to 132,836).
+- Fixed a crash in i386 builds with Xcode 4's GCC when a file is overwritten with more than 800
+  changed lines: the compiler gets a sum in the diff wrong, so the code now avoids it.
 - `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`, `make SYSTLS=0`
   (pqpipe only), `make NW=0` (SecureTransport only).
 - Fuzz targets (`make fuzz`, `make fuzz-run`; libFuzzer in CI, a portable driver elsewhere) for

@@ -12,7 +12,7 @@ Build a **complete Claude CLI in GNU C89** that runs on Mac OS X 10.0+ (2001-pre
 - **Zero dependencies** - no bundled libraries. HTTPS uses the system's TLS
   (Network.framework, SecureTransport), else the separate, user-installed pqpipe program
   (https://github.com/ClayGendron/pqpipe). Never bundle TLS code or pqpipe.
-- **Binary size** < 128 KiB (131072 bytes) per single-architecture build (`make size`)
+- **Binary size** < 128 KB (128,000 bytes) per single-architecture build (`make size`)
 - **Memory usage** < 5 MB runtime
 - **Platform support** - PowerPC, Intel i386/x86_64, Apple silicon arm64
 

@@ -17,7 +17,7 @@
 #   make fuzz            fuzz targets in build/fuzz/ (test code; see fuzz/README.md)
 #   make fuzz-run        run each fuzz target for FUZZ_SECONDS (default 60)
 #   make fuzz-check      run each fuzz target over its seed corpus once
-#   make size            size report; fails at 128 KiB (131072 bytes) or more
+#   make size            size report; fails at 128 KB (128000 bytes) or more
 #   make dist            source tarball of HEAD (build/codeosx-VERSION.tar.gz)
 #   make clean
 
@@ -51,13 +51,16 @@ OPT     += $(call cc_flag,-fno-strict-overflow) $(call cc_flag,-fno-slp-vectoriz
 # GCC: passes that copy code or values to save time (0.5 to 2 KB smaller).
 OPT     += $(call cc_flag,-fno-move-loop-invariants -fno-tree-loop-im -fno-tree-sra \
              -fno-tree-vrp -fno-tree-dominator-opts -fno-guess-branch-probability -fno-shrink-wrap)
+# LLVM: no function copied into its callers if that adds code. (Clang of Xcode 4
+# does it even with -Oz: 8 KB with the same option for the linker below.)
+CC_ONLY := $(call cc_flag,-mllvm -inline-threshold=0)
 ifndef HARDEN
 # Size: no unwind tables (C, no exceptions: ~20 KB of .eh_frame), no stack
 # protector or CET landing pads (~5 KB), no compiler ident string.
 OPT     += $(call cc_flag,-fno-asynchronous-unwind-tables) $(call cc_flag,-fno-unwind-tables)
 OPT     += $(call cc_flag,-fno-stack-protector) $(call cc_flag,-fcf-protection=none)
 OPT     += $(call cc_flag,-fomit-frame-pointer)
-CC_ONLY := $(call cc_flag,-fno-ident)
+CC_ONLY += $(call cc_flag,-fno-ident)
 endif
 # Link-time optimisation: whole-program inlining and dead code (smaller).
 # Darwin only: Apple's ar and ranlib take LTO objects; GNU ar needs gcc-ar.
@@ -75,6 +78,7 @@ llvm_opt = $(call ld_flag,-flto -Wl$(comma)-mllvm$(comma)$(1))
 LTO_LD  := $(call llvm_opt,-enable-machine-outliner=always) $(call llvm_opt,-tail-merge-size=1)
 LTO_LD  += $(call llvm_opt,-disable-machine-licm) $(call llvm_opt,-consthoist-gep=true)
 LTO_LD  += $(call llvm_opt,-disable-block-placement) $(call llvm_opt,-disable-lsr)
+LTO_LD  += $(call llvm_opt,-inline-threshold=0)
 endif
 endif
 endif
@@ -194,8 +198,8 @@ build/obj/%.o: %.c
 # Headers are few; rebuild everything when any changes.
 $(OBJECTS): $(wildcard src/*.h src/tools/*.h) Makefile
 
-# Every single-architecture binary must stay under 128 KiB.
-SIZE_LIMIT := 131072
+# Every single-architecture binary must stay under 128 KB.
+SIZE_LIMIT := 128000
 
 size: $(TARGET)
 	@ls -l $(TARGET) | awk '{print "binary: " $$5 " bytes"}'

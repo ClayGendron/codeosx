@@ -72,12 +72,12 @@ See [fuzz/README.md](../../fuzz/README.md).
 |---|---|
 | `linux` (gcc and clang) | `make CFLAGS=-Werror`, `make size`, `make test`, then `make SANITIZE=1` and `make test` again. |
 | `fuzz` | Fuzz targets with clang and libFuzzer: `make fuzz-check`, then `make fuzz-run` for 60 seconds per target; then the portable driver with gcc. |
-| `macos` | `make CFLAGS=-Werror`, `make test`, `make release`, and a check that each slice is under 131,072 bytes. |
+| `macos` | `make CFLAGS=-Werror`, `make test`, `make release`, and a check that each slice is under 128,000 bytes. |
 
 ## Known problems
 
-On Mac OS X 10.7.5, `pty_tool_line_escapes_control_chars` failed now and
-then (about 3 runs in 100 when several ran at once), because no output
-at all was read from the pseudo-terminal. The tests now read what is
-left after the program exits, before the terminal is closed; this has
-not been run on 10.7.5 yet.
+`make test` needs `python3`, which Mac OS X 10.7 does not have. The
+suites pass there with Python 2.7 through a small adapter that is not in
+the tree. `reconstruct_byte_exact_vs_buffered` can reach its limit of 30
+seconds when other tests run at the same time on a slow machine; alone
+it took 10 seconds on an iMac of 2006.

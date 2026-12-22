@@ -196,8 +196,8 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
                  || (resp.should_retry != 0 && status_retryable(&resp));
         } else {
             /* Connection failed, or broke mid-body (timeout, reset, bad chunk). */
-            snprintf(err, err_size, ok2xx ? "%s (stream incomplete after %lu events)"
-                     : "%s", why, ms.events);
+            if (ok2xx) snprintf(err, err_size, "%s (stream incomplete after %lu events)", why, ms.events);
+            else snprintf(err, err_size, "%s", why);
             retry = rc != NET_CONFIG;   /* untrusted cert, no TLS provider: no */
         }
 

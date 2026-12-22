@@ -1,7 +1,7 @@
-# Keep the binary under 128 KiB
+# Keep the binary under 128 KB
 
 Every single-architecture build of CodeOSX must be smaller than
-131,072 bytes (128 KiB). `make size` and `make release` fail at that
+128,000 bytes (128 KB). `make size` and `make release` fail at that
 size or above, locally and in CI. The current sizes are in
 [Sizes](../reference/sizes.md).
 
@@ -9,7 +9,7 @@ size or above, locally and in CI. The current sizes are in
 
 ```
 $ make clean && make && make size
-binary: 123624 bytes
+binary: 123672 bytes
 ...
 ```
 
@@ -55,7 +55,10 @@ In rough order of what has worked:
    arrays of structs.
 4. Each new library function adds a stub and a symbol name; check
    `nm -u build/codeosx` for new imports.
-5. Check both slices of `make release` too, on a machine with Xcode.
+5. Measure on an old Mac too, if you have one. A compiler from 2012 makes
+   other choices than today's: the build there was 9 KB larger without
+   anyone noticing.
+6. Check both slices of `make release` too, on a machine with Xcode.
    They target older systems, so the linker lays them out differently
    from a plain `make`.
 

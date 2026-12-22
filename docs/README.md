@@ -41,7 +41,7 @@ Maintaining CodeOSX:
 - [Add a tool](how-to/maintain-add-a-tool.md)
 - [Change the long strings](how-to/maintain-strings.md) (`strings.txt`
   and `strpack`)
-- [Keep the binary under 128 KiB](how-to/maintain-size.md)
+- [Keep the binary under 128 KB](how-to/maintain-size.md)
 - [Update the API version and the models](how-to/maintain-api-and-models.md)
 - [Run the tests and the fuzzers](how-to/maintain-tests-and-fuzzing.md)
 - [Make a release](how-to/maintain-release.md)

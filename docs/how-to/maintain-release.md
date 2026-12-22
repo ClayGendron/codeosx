@@ -42,7 +42,7 @@ $ make release
 
 It builds `build/codeosx-arm64` (macOS 11 and later),
 `build/codeosx-x86_64` (macOS 10.13 and later) and the universal
-`build/codeosx`, and fails if either slice is 131,072 bytes or more.
+`build/codeosx`, and fails if either slice is 128,000 bytes or more.
 It runs `make clean` first and removes the objects afterwards.
 
 The binary is ad-hoc signed only (arm64 must be signed to run). It is

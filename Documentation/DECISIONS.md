@@ -20,6 +20,22 @@
 
 ---
 
+## 2026-12-22: The size limit is 128 KB, not 128 KiB
+**Context**: The limit for a single-architecture build was 131,072 bytes. "128 KB" is what people
+read, and in decimal it is 128,000.
+**Decision**: Every single-architecture build stays under 128,000 bytes. `make size`, `make release`
+and CI check it.
+**Rationale**: The number means what it says, and the current compilers' builds already fit: the largest,
+`make` on arm64, has 123,672 bytes. On Mac OS X 10.7.5 `make` had grown to 132,836 unnoticed, over the
+old limit too: clang 4.1 copied functions into their callers even with `-Oz`. With
+`-inline-threshold=0` for the compiler and the linker it is 124,644.
+**Trade-offs**: 3,072 bytes less. On arm64 Macs little changes, because the file grows there in steps
+of 16 KB and the next step was over the old limit too. On Linux and x86_64 the room is really smaller.
+GCC 4.2 of Xcode 4 stays over the limit (128,808 bytes, i386 132,828); clang is the default there.
+**Testing**: `make size` on 10.7.5 as well as here; both test suites pass there for x86_64 and i386.
+**Status**: Active
+**Impact**: Low
+
 ## 2026-12-22: The prompt is always at the bottom, and takes messages during a turn
 
 **Decision**: In an interactive session the spinner, the messages sent and the prompt are a block below
@@ -638,5 +654,5 @@ longer exist. The Makefile does not pass `-pedantic`.
 - Sessions created and messages saved successfully
 **Status**: Superseded (2026-12-12: without SQLite the binary is about 160 KB; 2026-12-13:
 without BearSSL, 123,544 bytes on arm64, and every single-architecture build must stay under
-128 KiB, checked by `make size`)
+a limit checked by `make size`: 128 KiB, since 2026-12-22 128 KB)
 **Impact**: Low - Storage is not a constraint on target systems

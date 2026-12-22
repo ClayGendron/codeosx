@@ -10,7 +10,7 @@ and is it reliable.
 make && make test           # must pass, with no compiler warnings
 make SANITIZE=1 && make test
 make fuzz-check             # fuzz seeds and regressions; parser changes: make fuzz-run (fuzz/README.md)
-make size                   # fails at 128 KiB; note the size change in your PR
+make size                   # fails at 128 KB; note the size change in your PR
 ```
 
 `make test` runs three suites (see [docs/reference/tests.md](docs/reference/tests.md)):

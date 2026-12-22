@@ -419,6 +419,11 @@ static void td_compare(const td_line_t *x, int nx, const td_line_t *y, int ny,
     int max = nx + ny < DIFF_MAX ? nx + ny : DIFF_MAX;
     /* Round d has d + 1 points, on the diagonals (i - j) -d, -d + 2, ... d */
     int *v = (int *)malloc(sizeof(int) * (size_t)((max + 1) * (max + 2) / 2));
+    /*
+     * Where round d starts in v. Volatile: GCC 4.2 on LLVM (Xcode 4) makes a
+     * formula of such sums and gets it wrong for i386 (a crash).
+     */
+    volatile int at;
     int *row;
     int *prev;
     int runs = 0;
@@ -435,9 +440,10 @@ static void td_compare(const td_line_t *x, int nx, const td_line_t *y, int ny,
     while (v != NULL && nx + ny > 0) {
         if (max > nx + ny) max = nx + ny;
         if (++runs == 500) max = 64;        /* hundreds of thousands: be quick */
-        row = v;
+        at = 0;
         done = 0;
         for (d = 0; ; d++) {
+            row = v + at;
             prev = row - d;
             for (k = 0; k <= d && !done; k++) {
                 if (d == 0) i = 0;
@@ -453,7 +459,7 @@ static void td_compare(const td_line_t *x, int nx, const td_line_t *y, int ny,
                 done = i >= nx && j >= ny;
             }
             if (done || d == max) break;
-            row += d + 1;
+            at += d + 1;
         }
         ei = nx;
         ej = ny;
@@ -468,7 +474,10 @@ static void td_compare(const td_line_t *x, int nx, const td_line_t *y, int ny,
                     done = 1;
                 }
             }
-            if (!done) row -= d--;
+            if (!done) {
+                at -= d--;
+                row = v + at;
+            }
         }
         for (i = ei, j = ej; d > 0; d--) {
             prev = row - d;

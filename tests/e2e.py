@@ -1591,7 +1591,7 @@ def pty_ctrl_c_before_a_question_stops_it():
 
     def stop(p, master):
         os.write(master, b"a")
-        time.sleep(0.2)
+        time.sleep(0.5)
         os.write(master, b"\x03")
 
     keys = [(PROMPT, b"go\r"), (b"* ", b"h"), (b"Let me ask.", stop),
