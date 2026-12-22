@@ -912,26 +912,25 @@ def nohup_keeps_codeosx_running():
     r.cleanup()
 
 
+def spins(raw):
+    """The spinner's frames in raw terminal output (its phrase alone)."""
+    return re.findall(r"\r(\* [A-Z][A-Za-z ]* [-|/\\])(?=[\r\x1b])", re.sub(r"\x1b\[0?m", "", raw))
+
+
 @test
-def pty_running_call_spins_at_the_end_of_its_line():
-    """The first column stands still (a dim dot) until the call has ended; a
-    long command is cut so that the spinner fits."""
-    for utf8, width in ((True, 80), (False, 80), (True, 30), (True, 12)):
-        dot, done, ell = (u"\u00b7", u"\u2022", u"\u2026") if utf8 else (".", "o", "...")
-        for cmd in ("sleep 1", "sleep 1; : " + "x" * 90):
+def pty_running_call_shows_only_the_spinner():
+    """A call is on the screen once, when it has ended; it is cut to fit."""
+    for utf8, width in ((True, 80), (False, 80), (True, 30)):
+        done, ell = (u"\u2022", u"\u2026") if utf8 else ("o", "...")
+        for cmd in ("sleep 1; echo hi", "sleep 1; echo hi; : " + "x" * 90):
             out, reqs = run_pty_keys([msg([tool("bash", {"command": cmd})], "tool_use"), msg([text("ok")])],
                                      [], ui_env(**({} if utf8 else {"LC_ALL": "C"})), size=(24, width))
-            plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
-            lines = [l for l in re.split(r"[\r\n]+", plain) if "Bash" in l]
-            check(len(lines) > 5 and lines[-1].startswith(done + " Bash "), "then the result:\n" + repr(lines))
-            shown = cmd if len(cmd) + 12 < width else None
-            check(set(l[-1] for l in lines[:-1]) == set("|/-\\"), "it turns:\n" + repr(lines))
-            for l in lines[:-1]:
-                check(len(l) < width and l[-3:-1] == "  " and l.startswith(dot + " Bash "),
-                      "a frame in %d columns: %r" % (width, l))
-                body = l[7:-3]
-                check(body == shown if shown else body.endswith(ell) and cmd.startswith(body[:-len(ell)]),
-                      "the command: %r" % l)
+            check(out.count("Bash") == 1 and len(spins(out.split("Bash")[0])) >= 8,
+                  "the spinner, then the call:\n" + repr(out))
+            line = [l for l in last_states(out).split("\n") if "Bash" in l][0]
+            check(line.startswith(done + " Bash sleep 1; echo hi") and len(line) < width, "its line: %r" % line)
+            check((ell in line) == (len(cmd) > 20), "cut if it is long: %r" % line)
+            check("\n" + line + "\n  | hi\n\nok" in last_states(out), "blank lines:\n" + last_states(out))
 
 
 @test
@@ -959,7 +958,7 @@ def nothing_goes_on_after_the_end():
             seen.extend(job_pids(d))
             p.send_signal(sig)
         run_pty_keys([msg([tool("bash", {"command": "%s & %s" % (a, b)})], "tool_use"), msg([text("late")])],
-                     [(b"Bash", hit)], ui_env())
+                     [(b"* ", hit)], ui_env())
         check(len(seen) == 2 and all_gone(seen), "signal %d: the running command stopped" % sig)
     shutil.rmtree(d, ignore_errors=True)
 
@@ -968,7 +967,7 @@ def nothing_goes_on_after_the_end():
 def job_note_after_a_long_result():
     """The result of the running call stays whole when a job's note joins it."""
     wait = "until test -f go; do sleep 0.05; done"
-    r = Run([msg([job(wait), tool("bash", {"command": "touch go; sleep 0.5; i=0; while [ $i -lt 400 ]; do "
+    r = Run([msg([job(wait), tool("bash", {"command": "sleep 1.5; touch go; sleep 0.5; i=0; while [ $i -lt 400 ]; do "
                                            "echo $i d\u00e9j\u00e0 vu; i=$((i+1)); done; exit 5"}, "t2")], "tool_use"),
              msg([text("ok")])])
     got = r.results(1)[1]["content"]
@@ -976,6 +975,168 @@ def job_note_after_a_long_result():
     check(got.startswith(want) and got.endswith("]") and "ended with exit code 0; output in" in got[len(want):],
           "all of it, then the note: %d characters, %r" % (len(got), got[-200:]), r)
     r.cleanup()
+
+
+def bashes(*commands):
+    """A reply with a bash call for each, ids t0, t1, ..."""
+    return msg([tool("bash", {"command": c}, "t%d" % i) for i, c in enumerate(commands)], "tool_use")
+
+
+def wait_for(*names):
+    return "until %s; do sleep 0.05; done; " % " && ".join("test -f %s" % n for n in names)
+
+
+@test
+def bash_calls_in_a_row_run_at_the_same_time():
+    """Each waits for the others, so one after another they would never end.
+    The results are in the order of the calls, not of their ends; the user sees
+    them as they end."""
+    r = Run([bashes("touch a; " + wait_for("b", "c") + "sleep 0.5; echo one",
+                    "touch b; " + wait_for("a", "c") + "echo two; exit 3",
+                    "touch c; " + wait_for("a", "b") + "echo three >&2"), msg([text("ok")])],
+            env={"CODEOSX_BASH_WAIT": "10"})
+    got = [(b["tool_use_id"], b["content"]) for b in r.results(1)]
+    check(got == [("t0", "one\n[Exit code 0]"), ("t1", "two\n[Exit code 3]"), ("t2", "three\n[Exit code 0]")],
+          "results: %r" % got, r)
+    check(r.out.index("| one") > max(r.out.index("| two"), r.out.index("| three")), "the last to end, last", r)
+    r.cleanup()
+
+
+@test
+def bash_calls_wait_for_other_tools():
+    """Only calls in a row overlap: what comes after a write sees the file, and
+    the write waits for the command before it."""
+    r = Run([msg([tool("bash", {"command": "sleep 0.5; ls; touch first"}, "t0"),
+                  tool("write", {"filePath": "w.txt", "content": "new\n"}, "t1"),
+                  tool("bash", {"command": "cat first w.txt"}, "t2")], "tool_use"), msg([text("ok")])])
+    got = [b["content"] for b in r.results(1)]
+    check(got[0] == "(no output)\n[Exit code 0]" and got[2] == "new\n[Exit code 0]", "in order: %r" % got, r)
+    r.cleanup()
+
+
+@test
+def bash_calls_run_eight_at_a_time():
+    """The first eight wait for each other; the ninth starts when one has ended,
+    any of them: here the third, and the others wait for what the ninth makes."""
+    names = ["r%d" % i for i in range(8)]
+    first = ["touch %s; %s%secho %s" % (n, wait_for(*names), "test -f r8 && echo early; " if n == "r2"
+                                        else wait_for("r8"), n) for n in names]
+    r = Run([bashes(*(first + ["touch r8; echo r8", "echo r9", "echo r10"])), msg([text("ok")])],
+            env={"CODEOSX_BASH_WAIT": "15"})
+    got = [b["content"].split("\n") for b in r.results(1)]
+    check(got[2] == ["r2", "[Exit code 0]"], "the ninth waits for the third: %r" % got, r)
+    check([g[-2] for g in got] == names + ["r8", "r9", "r10"], "all, in order: %r" % got, r)
+    r.cleanup()
+
+
+@test
+def bash_flood_beside_a_slow_command():
+    """The output of a later call is read while the first one is waited for: it
+    ends only if its 3 MB get through."""
+    r = Run([bashes(wait_for("done") + "echo first",
+                    "head -c 3000000 /dev/zero | tr '\\0' x; echo END; touch done"), msg([text("ok")])],
+            env={"CODEOSX_BASH_WAIT": "15"})
+    a, b = [x["content"] for x in r.results(1)]
+    check(a == "first\n[Exit code 0]", "the first: " + a[:200], r)
+    check("bytes omitted" in b and b.endswith("END\n[Exit code 0]") and len(b) < 90000, "the flood: " + b[-200:], r)
+    r.cleanup()
+
+
+@test
+def bash_calls_in_a_row_with_a_bad_one():
+    r = Run([msg([tool("bash", {"command": "echo a"}, "t0"), tool("bash", {}, "t1"), tool("nope", {}, "t2"),
+                  tool("bash", {"command": "echo b"}, "t3")], "tool_use"), msg([text("ok")])])
+    got = [b["content"] for b in r.results(1)]
+    check(got == ["a\n[Exit code 0]", "Missing required parameter: command", "Unknown tool: nope",
+                  "b\n[Exit code 0]"], "each its own: %r" % got, r)
+    r.cleanup()
+
+
+@test
+def bash_calls_in_a_row_become_jobs_together():
+    r = Run([bashes("echo a; sleep 20", "echo b; sleep 20", "echo c; sleep 20"), msg([text("ok")])],
+            env={"CODEOSX_BASH_WAIT": "2"})
+    got = [b["content"] for b in r.results(1)]
+    check(all(g.startswith("%s\n[Still running, now as background job " % c) for g, c in zip(got, "abc")),
+          "three jobs: %r" % got, r)
+    check(len(set(re.findall(r"/tmp/codeosx-\d+-\d+\.log", "".join(got)))) == 3, "a file each: %r" % got, r)
+    check(r.elapsed < 5.5, "after one wait, not three: %.1fs" % r.elapsed, r)
+    r.cleanup()
+
+
+@test
+def pty_bash_calls_are_shown_as_they_end():
+    """The first takes longest, the third is done first: shown third, second,
+    first, each once with its own time, and the spinner below what is there.
+    What has been printed is not touched again. The model gets them in order."""
+    cmds = ["sleep 2.2; echo a", "sleep 1.4; echo b", "sleep 0.6; echo c"]
+    out, reqs = run_pty_keys([bashes(*cmds), msg([text("ok")])], [], ui_env())
+    plain = last_states(out)
+    check(re.search(u"\u2022 Bash sleep 0.6; echo c\n  \\| c\n\n\u2022 Bash sleep 1.4; echo b  1\\.\\ds\n  \\| b\n\n"
+                    u"\u2022 Bash sleep 2.2; echo a  2\\.\\ds\n  \\| a\n\nok", plain), "in the order they end:\n" + plain)
+    parts = out.split("Bash ")
+    check(len(parts) == 4 and all(len(spins(p)) >= 4 for p in parts[:3]), "the spinner before each:\n" + repr(out))
+    check(len(set(f[:-2] for p in parts[1:3] for f in spins(p))) == 1, "its phrase stays:\n" + repr(out))
+    check(not re.search(r"\x1b\[\d*[AHJ]", out), "the cursor never goes up:\n" + repr(out))
+    got = [b["content"] for b in reqs[1][1]["messages"][-1]["content"]]
+    check(got == ["%s\n[Exit code 0]" % c for c in "abc"], "for the model, in order: %r" % got)
+
+
+@test
+def pty_ctrl_c_stops_all_commands_together():
+    """Three that ignore SIGTERM take one second, not three. One that had ended
+    keeps its result, and what had not started is not run."""
+    d = job_dir()
+    stay = "echo $$ > %s/%s; trap '' TERM; echo %s; while :; do sleep 0.2; done"
+    calls = [stay % (d, "a", "a"), "echo quick", stay % (d, "b", "b"), stay % (d, "c", "c")]
+    script = bashes(*calls)
+    script["json"]["content"].append(tool("write", {"filePath": d + "/no", "content": "x"}, "t4"))
+    seen = []
+    when = []
+
+    def stop(p, master):
+        end = time.time() + 10
+        while time.time() < end and not all(os.path.exists("%s/%s" % (d, n)) and
+                                            os.path.getsize("%s/%s" % (d, n)) for n in "abc"):
+            time.sleep(0.05)
+        time.sleep(0.5)
+        seen.extend(int(open("%s/%s" % (d, n)).read()) for n in "abc")
+        when.append(time.time())
+        os.write(master, b"\x03")
+
+    def again(p, master):
+        when.append(time.time())
+        os.write(master, b"why\r")
+    out, reqs = run_pty_keys([script, msg([text("Fine.")])],
+                             [(PROMPT, b"go\r"), (b"| quick", stop), (PROMPT, again), (b"Fine.", b"/quit\r")],
+                             ui_env(), args=(), ctty=True)
+    got = [b["content"] for b in reqs[1][1]["messages"][-1]["content"] if b["type"] == "tool_result"]
+    check(got == ["a\n[Interrupted by the user]", "quick\n[Exit code 0]", "b\n[Interrupted by the user]",
+                  "c\n[Interrupted by the user]", "Not run: the user interrupted."], "results: %r\n%s" % (got, out))
+    check(when[1] - when[0] < 2.5, "together: %.1fs" % (when[1] - when[0]))
+    check(len(seen) == 3 and all_gone(seen) and not os.path.exists(d + "/no"), "all stopped")
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def commands_in_a_row_stop_with_codeosx():
+    d = job_dir()
+    stay = "echo $$ > %s/%s; trap '' TERM; while :; do sleep 0.2; done"
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        seen = []
+
+        def hit(p, master):
+            end = time.time() + 10
+            while time.time() < end and not all(os.path.exists("%s/%s" % (d, n)) and
+                                                os.path.getsize("%s/%s" % (d, n)) for n in "xyz"):
+                time.sleep(0.05)
+            seen.extend(int(open("%s/%s" % (d, n)).read()) for n in "xyz")
+            p.send_signal(sig)
+        run_pty_keys([bashes(*[stay % (d, n) for n in "xyz"]), msg([text("late")])], [(b"* ", hit)], ui_env())
+        check(len(seen) == 3 and all_gone(seen), "signal %d: all stopped" % sig)
+        for n in "xyz":
+            os.unlink("%s/%s" % (d, n))
+    shutil.rmtree(d, ignore_errors=True)
 
 
 @test
@@ -1073,7 +1234,7 @@ def pty_background_job_notes():
          msg([job("sleep 300")], "tool_use"),
          msg([job(". %s/j" % d)], "tool_use"), msg([text("Both up.")])],
         [(b">", b"one\r"), (b"Runs.", wait_for_end), (b"Seen.", b"three\r"),
-         (b"sleep 300", lambda p, master: (time.sleep(0.3), os.write(master, b"\x03"))),
+         (b"* ", lambda p, master: (time.sleep(0.5), os.write(master, b"\x03"))),
          (b"interrupted", b"four\r"), (b"Both up.", grab), (b"commands", b"/quit\r")],
         ui_env(), args=(), ctty=True)
     plain = last_states(out)
@@ -1242,7 +1403,7 @@ def pty_shell_command_starts_a_turn():
 def pty_stopped_shell_command_starts_no_turn():
     """Ctrl-C stops a !COMMAND and sends nothing; the next message takes it along."""
     out, reqs = run_pty_keys([msg([text("Bye.")])],
-        [(PROMPT, b"!echo c; sleep 30\r"), (b"Bash echo c", b"\x03"), (b"interrupted", b"why\r"),
+        [(PROMPT, b"!echo c; sleep 30\r"), (b"* ", lambda p, master: (time.sleep(0.5), os.write(master, b"\x03"))), (b"interrupted", b"why\r"),
          (b"Bye.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
     check(len(reqs) == 1, "one request, not %d:\n%s" % (len(reqs), last_states(out)))
     said = reqs[0][1]["messages"][-1]["content"][-1]["text"]
@@ -1253,7 +1414,7 @@ def pty_stopped_shell_command_starts_no_turn():
 def pty_lines_typed_ahead_are_sent_one_by_one():
     """Two lines typed while a command runs: the command's output is sent
     first, then each Enter sends; the second line, a !command, runs in its turn."""
-    keys = [(PROMPT, b"!sleep 1\r"), (b"Bash sleep", b"one\r!echo two\r"),
+    keys = [(PROMPT, b"!sleep 1\r"), (b"* ", b"one\r!echo two\r"),
             (b"ok two", b"/quit\r")]
     out, reqs = run_pty_keys([msg([text("ok sleep")]), msg([text("ok one")]), msg([text("ok two")])], keys,
                              {"TERM": "xterm", "NO_COLOR": "1",
@@ -1735,7 +1896,7 @@ def pty_empty_reply_leaves_one_blank_line():
     plain = re.sub(r"\x1b\[[?0-9;]*[A-Za-z]", "", out)
     ends = re.findall(r"\r\* [A-Za-z ]+ [-|/\\](?: \d+s)?\r(\r?\n)?\r> ", plain)
     check(ends == ["", ""], "the prompt on the spinner's line, twice:\n" + repr(out))
-    check(re.search(r"! echo x\r\n\r\n\r?\S Bash echo x", plain) is not None,
+    check(re.search(r"! echo x\r\n\r\n\r\* [^\n]*\r\S Bash echo x", plain) is not None,
           "a blank line above the !command's line:\n" + repr(out))
 
 

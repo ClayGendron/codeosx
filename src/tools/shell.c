@@ -7,6 +7,8 @@
  *   - stdout and stderr share one pipe, so a flood on either cannot deadlock;
  *   - a select() loop reads it and notices Ctrl-C, which stops the whole
  *     group with SIGTERM, then SIGKILL;
+ *   - several commands can run at the same time (shell_start): the loop that
+ *     waits for one reads the pipes of all of them, so none is held up;
  *   - output keeps the first and last 40 KB with a marker for what was cut;
  *   - once the shell exits, output is drained briefly and then abandoned, so
  *     a `server &` holding the pipe cannot hang the agent;
@@ -41,7 +43,8 @@
 #define JOB_START_MS      1000.0            /* so that what fails at once says so */
 #define JOB_FILE_MAX      (64L * 1024L * 1024L)
 #define MAX_JOBS          16
-
+#define MAX_RUNS          8                 /* in the foreground at the same time */
+#define MAX_READS         64                /* of one pipe, before the others get a turn */
 
 
 /* ------------------------------------------------------------------ */
@@ -51,21 +54,17 @@
 typedef struct {
     char *head;
     size_t head_len;
-    char *tail;                 /* ring buffer */
+    char *tail;                 /* ring buffer (in the same allocation) */
     unsigned long tail_total;   /* bytes ever written to the ring */
 } capture_t;
 
 static int capture_init(capture_t *c) {
-    c->head = (char *)malloc(CAPTURE_HALF);
-    c->tail = (char *)malloc(CAPTURE_HALF);
+    c->head = (char *)malloc(2 * CAPTURE_HALF);
+    if (c->head == NULL) return -1;
+    c->tail = c->head + CAPTURE_HALF;
     c->head_len = 0;
     c->tail_total = 0;
-    return (c->head && c->tail) ? 0 : -1;
-}
-
-static void capture_free(capture_t *c) {
-    free(c->head);
-    free(c->tail);
+    return 0;
 }
 
 /*
@@ -240,8 +239,8 @@ static int wait_exit(pid_t pid, int *status, long ms) {
 /* ------------------------------------------------------------------ */
 
 static pid_t g_job[MAX_JOBS];           /* its shell while that runs, else 0 */
-/* Its process group while anything in it runs; the last one: the command in the foreground */
-static volatile pid_t g_group[MAX_JOBS + 1];
+/* Its process group while anything in it runs; the last ones: the commands in the foreground */
+static volatile pid_t g_group[MAX_JOBS + MAX_RUNS];
 static volatile pid_t g_copier[MAX_JOBS];   /* writes its output to the file; 0: gone */
 static char g_job_path[MAX_JOBS][48];   /* that file; it stays when the job has ended */
 static int g_job_next = 0;              /* the slot unused for longest */
@@ -263,7 +262,7 @@ static void jobs_end(void) {
     int k;
     for (k = 0; k <= g_grace && left; k++) {
         left = 0;
-        for (i = 0; i <= MAX_JOBS; i++) {
+        for (i = 0; i < MAX_JOBS + MAX_RUNS; i++) {
             pid_t pid = g_group[i];
             if (pid == 0) continue;
             if (k == 0) signal_group(pid, SIGTERM);
@@ -281,7 +280,7 @@ static void jobs_end(void) {
     }
 }
 
-/* Start the command, or (NULL) a copier from in_fd, in its own process group. */
+/* Start the command, or (NULL) a copier from in_fd (-1: nothing), in its own process group. */
 static pid_t spawn(const char *command, int in_fd, int out_fd) {
     char *argv[4];
     sigset_t all;
@@ -410,209 +409,292 @@ static int make_job(pid_t pid, int in_fd, strbuf_t *sb) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Tool handler                                                        */
+/* Commands in the foreground                                          */
 /* ------------------------------------------------------------------ */
 
 #define END_EXITED      0
 #define END_JOB         1
 #define END_INTERRUPTED 2
 
-static void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
-    const char *command;
-    int fds[2];
+typedef struct {
+    const cJSON *input;     /* the call it belongs to; NULL: a free slot */
+    int running;            /* until it has ended, as how says */
     pid_t pid;
-    capture_t cap;
-    double deadline;
-    double exit_seen;
+    volatile pid_t *group;  /* its place in g_group */
+    int fd;                 /* its output; -1: that has ended */
+    int reaped;             /* the shell exited, with this status */
     int status;
-    int reaped;
-    int how;
-    int open_pipe;
-    const char *err;
-    struct sigaction old_chld;
-    int have_chld;
-    int check_wait;
-    strbuf_t sb;
-    char summary[32];
+    int how;                /* END_... */
+    double started;
+    double deadline;        /* then it becomes a job; once reaped: no more output is read */
+    double ended;
+    capture_t cap;
+    strbuf_t sb;            /* the result */
+} run_t;
 
-    command = json_str(input, "command");
-    if (command == NULL || *command == '\0') {
-        tool_error(out, "Missing required parameter: command");
-        return;
+static run_t g_run[MAX_RUNS];
+static int g_runs = 0;                  /* slots in use */
+static struct sigaction g_old_chld;     /* put back when there are none */
+static int g_check = 0;                 /* a command may have exited: look */
+
+/* The slot of a call, or (NULL) a free one. NULL if there is none. */
+static run_t *run_find(const cJSON *input) {
+    int i;
+    for (i = 0; i < MAX_RUNS; i++) {
+        if (g_run[i].input == input) return &g_run[i];
     }
-    strbuf_init(&sb);
+    return NULL;
+}
+
+/* Free the slot. */
+static void run_free(run_t *r) {
+    free(r->cap.head);
+    strbuf_free(&r->sb);
+    r->input = NULL;
+    if (--g_runs == 0) sigaction(SIGCHLD, &g_old_chld, NULL);
+}
+
+/* Start the command of a call. Returns NULL, or what went wrong. */
+static const char *run_start(const cJSON *input, const config_t *config) {
+    const char *command = json_str(input, "command");
+    run_t *r = run_find(NULL);
+    const char *err;
+    int fds[2];
+
+    if (command == NULL || *command == '\0') return "Missing required parameter: command";
     err = "Out of memory";
-    if (capture_init(&cap) != 0) goto fail;
-    err = "Could not create pipe";
-    if (pipe(fds) != 0) goto fail;
-    have_chld = chld_pipe_ready() == 0;
-    if (have_chld) {
+    if (r == NULL) return err;      /* (the caller waits for one first) */
+    if (chld_pipe_ready() != 0) return "Could not create pipe";
+    memset(r, 0, sizeof(*r));
+    r->input = input;
+    strbuf_init(&r->sb);
+    if (g_runs++ == 0) {
         struct sigaction sa;
         chld_pipe_drain();
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = on_sigchld;
         sigemptyset(&sa.sa_mask);
         sa.sa_flags = SA_NOCLDSTOP;
-        sigaction(SIGCHLD, &sa, &old_chld);
+        sigaction(SIGCHLD, &sa, &g_old_chld);
     }
+    if (capture_init(&r->cap) != 0) goto fail;
+    err = "Could not create pipe";
+    if (pipe(fds) != 0) goto fail;
 
     /* For a "codeosx -p" in the command: the same model, and a sub agent */
     setenv("CODEOSX_MODEL", config->model, 1);
     setenv("CODEOSX_EFFORT", config->effort[0] != '\0' ? config->effort : "default", 1);
     setenv("CODEOSX_SUB_AGENT", "1", 1);
     if (config->sub_agent) g_grace = 10;
-    pid = spawn(command, -1, fds[1]);
-    if (pid < 0) {
+    r->pid = spawn(command, -1, fds[1]);
+    close(fds[1]);
+    if (r->pid < 0) {
         close(fds[0]);
-        close(fds[1]);
-        if (have_chld) sigaction(SIGCHLD, &old_chld, NULL);
         err = "Could not fork";
         goto fail;
     }
-
-    g_group[MAX_JOBS] = pid;
+    r->group = &g_group[MAX_JOBS + (r - g_run)];
+    *r->group = r->pid;
     util_dying = jobs_end;
-    close(fds[1]);
     fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
-
-    deadline = util_now_ms() + (json_bool(input, "background", 0) ? JOB_START_MS
+    r->fd = fds[0];
+    r->running = g_check = 1;
+    r->started = util_now_ms();
+    r->deadline = r->started + (json_bool(input, "background", 0) ? JOB_START_MS
                                 : (double)config->bash_wait_s * 1000.0);
-    exit_seen = 0;
-    reaped = 0;
-    status = 0;
-    how = END_EXITED;
-    open_pipe = 1;
-    check_wait = 1;
+    return NULL;
+fail:
+    run_free(r);
+    return err;
+}
 
-    while (open_pipe || !reaped) {  /* (it may close its output and run on) */
-        fd_set rd;
-        struct timeval tv;
-        int r;
-        int maxfd;
+static void run_end(run_t *r, int how) {
+    if (r->fd >= 0) close(r->fd);
+    *r->group = 0;
+    r->running = 0;
+    r->how = how;
+    r->ended = util_now_ms();
+}
 
-        if (util_interrupted()) {
-            how = END_INTERRUPTED;
-            break;
-        }
-        if (!reaped && util_now_ms() >= deadline) {
-            capture_emit(&cap, &sb);
-            if (make_job(pid, fds[0], &sb)) {
-                how = END_JOB;
-                break;
-            }
-            strbuf_free(&sb);           /* no room for one: wait on, and try again */
-            deadline = util_now_ms() + 1000.0;
-        }
-        /* With the SIGCHLD pipe, only poll when it fired or select idled. */
-        if (!reaped && (check_wait || !have_chld)) {
-            check_wait = 0;
-            jobs_reap();        /* so that `kill -0 JOB` fails once it has ended */
-            if (waitpid(pid, &status, WNOHANG) == pid) {
-                reaped = 1;
-                exit_seen = util_now_ms();
-            }
-        }
-        if (reaped && util_now_ms() - exit_seen > (double)EXIT_DRAIN_MS) {
-            break;              /* a background job still holds the pipe */
-        }
+/* Ctrl-C: stop them all, together, so that it takes a second at most. */
+static void runs_interrupt(void) {
+    double end = util_now_ms() + (double)KILL_GRACE_MS;
+    run_t *r;
 
-        FD_ZERO(&rd);
-        if (open_pipe) FD_SET(fds[0], &rd);
-        maxfd = fds[0];
-        if (have_chld && !reaped) {
-            FD_SET(g_chld_pipe[0], &rd);
-            if (g_chld_pipe[0] > maxfd) maxfd = g_chld_pipe[0];
-        }
-        tv.tv_sec = 0;
-        tv.tv_usec = reaped ? 50000 : 100000;
-        r = select(maxfd + 1, &rd, NULL, NULL, &tv);
-        util_tick();
-        if (r < 0) {
-            check_wait = 1;
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (r == 0) {
-            check_wait = 1;
-            continue;
-        }
-        if (have_chld && FD_ISSET(g_chld_pipe[0], &rd)) {
-            chld_pipe_drain();  /* waitpid at the top of the loop */
-            check_wait = 1;
-        }
-        if (!FD_ISSET(fds[0], &rd)) continue;
-        for (;;) {
-            size_t room;
-            char *dst = capture_space(&cap, &room);
-            ssize_t n = read(fds[0], dst, room);
-            if (n > 0) {
-                capture_commit(&cap, (size_t)n);
-                continue;
-            }
-            if (n == 0) open_pipe = 0;
-            else if (errno == EINTR) continue;
-            break;              /* EAGAIN or error */
-        }
+    for (r = g_run; r < g_run + MAX_RUNS; r++) {
+        if (r->running) signal_group(r->pid, SIGTERM);
     }
-    close(fds[0]);
-    if (have_chld) sigaction(SIGCHLD, &old_chld, NULL);
-
-    if (how == END_JOB) {
-        sprintf(summary, "background job %ld", (long)pid);
-        goto done;
-    }
-    if (how == END_INTERRUPTED) {
-        signal_group(pid, SIGTERM);
-        if (!reaped) reaped = wait_exit(pid, &status, KILL_GRACE_MS);
-        signal_group(pid, SIGKILL);
-    }
-    if (!reaped) {
-        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    for (r = g_run; r < g_run + MAX_RUNS; r++) {
+        if (!r->running) continue;
+        if (!r->reaped) r->reaped = wait_exit(r->pid, &r->status, (long)(end - util_now_ms()));
+        signal_group(r->pid, SIGKILL);
+        while (!r->reaped && waitpid(r->pid, &r->status, 0) < 0 && errno == EINTR) {
             /* retry */
         }
+        run_end(r, END_INTERRUPTED);
     }
+}
 
-    if (cap.head_len == 0) strbuf_appends(&sb, "(no output)");
-    else capture_emit(&cap, &sb);
-    if (sb.len > 0 && sb.data[sb.len - 1] != '\n') strbuf_appends(&sb, "\n");
+/* Read what a command has written, but not without end. */
+static void run_read(run_t *r) {
+    int k;
+    for (k = 0; k < MAX_READS; k++) {
+        size_t room;
+        char *dst = capture_space(&r->cap, &room);
+        ssize_t n = read(r->fd, dst, room);
+        if (n > 0) {
+            capture_commit(&r->cap, (size_t)n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) {
+            close(r->fd);
+            r->fd = -1;
+        }
+        return;                 /* the end, EAGAIN or an error */
+    }
+}
+
+/* Attend to all commands, until something happens (100 ms at most). */
+static void runs_attend(void) {
+    fd_set rd;
+    struct timeval tv;
+    double now;
+    int maxfd = g_chld_pipe[0];
+    int ended = 0;
+    run_t *r;
+
+    if (util_interrupted()) {
+        runs_interrupt();
+        return;
+    }
+    if (g_check) jobs_reap();   /* so that `kill -0 JOB` fails once it has ended */
+    FD_ZERO(&rd);
+    FD_SET(g_chld_pipe[0], &rd);
+    tv.tv_sec = 0;
+    tv.tv_usec = 100000;
+    now = util_now_ms();
+    for (r = g_run; r < g_run + MAX_RUNS; r++) {
+        if (!r->running) continue;
+        if (!r->reaped && now >= r->deadline) {
+            capture_emit(&r->cap, &r->sb);
+            if (make_job(r->pid, r->fd, &r->sb)) {
+                run_end(r, END_JOB);
+                ended = 1;
+                continue;
+            }
+            strbuf_free(&r->sb);        /* no room for one: wait on, and try again */
+            r->deadline = now + 1000.0;
+        }
+        if (!r->reaped && g_check && waitpid(r->pid, &r->status, WNOHANG) == r->pid) {
+            r->reaped = 1;
+            r->deadline = now + (double)EXIT_DRAIN_MS;
+        }
+        /* The shell may close its output and run on; or exit, and something it
+           started in the background still holds the pipe */
+        if (r->reaped && (r->fd < 0 || now >= r->deadline)) {
+            run_end(r, END_EXITED);
+            ended = 1;
+            continue;
+        }
+        if (r->reaped) tv.tv_usec = 50000;
+        if (r->fd >= 0) {
+            FD_SET(r->fd, &rd);
+            if (r->fd > maxfd) maxfd = r->fd;
+        }
+    }
+    if (ended) return;
+
+    /* Only look for exits when the SIGCHLD pipe fired or select idled. */
+    g_check = select(maxfd + 1, &rd, NULL, NULL, &tv) <= 0;
+    util_tick();
+    if (g_check) return;
+    if (FD_ISSET(g_chld_pipe[0], &rd)) {
+        chld_pipe_drain();
+        g_check = 1;
+    }
+    for (r = g_run; r < g_run + MAX_RUNS; r++) {
+        if (r->running && r->fd >= 0 && FD_ISSET(r->fd, &rd)) run_read(r);
+    }
+}
+
+int shell_started(const cJSON *input) {
+    return input != NULL && run_find(input) != NULL;
+}
+
+int shell_start(const cJSON *input, const config_t *config) {
+    return run_start(input, config) == NULL;
+}
+
+const cJSON *shell_next(void) {
+    run_t *first = NULL;
+    run_t *r;
+
+    while (g_runs > 0) {
+        for (r = g_run; r < g_run + MAX_RUNS; r++) {
+            if (r->input != NULL && !r->running && (first == NULL || r->ended < first->ended)) {
+                first = r;
+            }
+        }
+        if (first != NULL) return first->input;
+        runs_attend();
+    }
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tool handler                                                        */
+/* ------------------------------------------------------------------ */
+
+static void tool_bash(const cJSON *input, const config_t *config, tool_result_t *out) {
+    run_t *r;
+    strbuf_t *sb;
+    char summary[32];
+
+    if (!shell_started(input)) {
+        const char *err = run_start(input, config);
+        if (err != NULL) {
+            tool_error(out, err);
+            return;
+        }
+    }
+    r = run_find(input);
+    while (r->running) runs_attend();
+    sb = &r->sb;
 
     /* Summary: how it ended, when that is not a plain success. The last
        line of the text is always one "[...]" note (tool_display hides it). */
     summary[0] = '\0';
-    if (how == END_INTERRUPTED) {
-        strbuf_appends(&sb, "[Interrupted by the user]");
-        strcpy(summary, "interrupted");
-        out->is_error = 1;
-    } else if (WIFEXITED(status)) {
-        strbuf_appendf(&sb, "[Exit code %d]", WEXITSTATUS(status));
-        if (WEXITSTATUS(status) != 0) {
-            sprintf(summary, "exit %d", WEXITSTATUS(status));
+    if (r->how == END_JOB) {
+        sprintf(summary, "background job %ld", (long)r->pid);
+    } else {
+        if (r->cap.head_len == 0) strbuf_appends(sb, "(no output)");
+        else capture_emit(&r->cap, sb);
+        if (sb->len > 0 && sb->data[sb->len - 1] != '\n') strbuf_appends(sb, "\n");
+        if (r->how == END_INTERRUPTED) {
+            strbuf_appends(sb, "[Interrupted by the user]");
+            strcpy(summary, "interrupted");
+        } else if (WIFEXITED(r->status)) {
+            strbuf_appendf(sb, "[Exit code %d]", WEXITSTATUS(r->status));
+            if (WEXITSTATUS(r->status) != 0) {
+                sprintf(summary, "exit %d", WEXITSTATUS(r->status));
+            }
+        } else if (WIFSIGNALED(r->status)) {
+            strbuf_appendf(sb, "[Killed by signal %d]", WTERMSIG(r->status));
+            strcpy(summary, "killed");
         }
-    } else if (WIFSIGNALED(status)) {
-        strbuf_appendf(&sb, "[Killed by signal %d]", WTERMSIG(status));
-        strcpy(summary, "killed");
     }
-
-done:
-    g_group[MAX_JOBS] = 0;
-    capture_free(&cap);
-    if (sb.oom) {
-        strbuf_free(&sb);
+    if (sb->oom) {
         tool_error(out, "Out of memory");
-        return;
-    }
-    tool_utf8_sanitize(sb.data, sb.len);    /* NULs would truncate the text */
-    {
-        int was_error = out->is_error;
-        tool_ok(out, strbuf_detach(&sb), summary);
-        out->is_error = was_error;
+    } else {
+        tool_utf8_sanitize(sb->data, sb->len);  /* NULs would truncate the text */
+        tool_ok(out, strbuf_detach(sb), summary);
+        out->is_error = r->how == END_INTERRUPTED;
         out->is_output = 1;
-        out->failed = how != END_JOB && summary[0] != '\0';
+        out->failed = r->how != END_JOB && summary[0] != '\0';
+        out->secs = (r->ended - r->started) / 1000.0;
     }
-    return;
-fail:
-    capture_free(&cap);
-    tool_error(out, err);
+    run_free(r);
 }
 
 const tool_t TOOL_BASH = {

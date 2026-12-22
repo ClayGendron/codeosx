@@ -64,7 +64,8 @@ and the file jumps by 16 KB when `__TEXT` needs one page more than its
 98,304 bytes, which is over the limit. The file size does not show how
 close that is. Add up the sections of `__TEXT` in `size -m`, plus about
 1.6 KB of headers. On 21 December 2026 the release had 10 KB left there,
-and 5 KB in the page of `__DATA`.
+and 5 KB in the page of `__DATA`. The build with Homebrew's GCC is much
+closer: under 100 bytes on 22 December 2026, so check it too.
 
 Do not trade correctness, error messages or tests for bytes. A change
 that does something new and must be larger is a reason to discuss the

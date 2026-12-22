@@ -19,6 +19,9 @@ void spinner_stop(void);
 /* The last random phrase, right here: no blank line is made above it. */
 void spinner_again(void);
 
+/* The last random phrase a blank line below the output, unless it is up already. */
+void spinner_wait(void);
+
 /*
  * 1 if the last spinner_stop left the cursor under a blank line (asking
  * clears it, and any spinner start does): output after it adds none.
@@ -31,14 +34,6 @@ int spinner_blank(void);
  * up, else 0 (nothing done).
  */
 int spinner_clear(void);
-
-/*
- * The spinner at the end of a line: text, two spaces, the frame. They must
- * fit (text: SPINNER_COLS less than the line), and text, which ends without
- * a colour, must stay valid while it is up.
- */
-#define SPINNER_COLS 3
-void spinner_line(const char *text);
 
 int spinner_usable(void);                /* stdout is a terminal that can draw it */
 void spinner_tick(void);                 /* safe to call often */

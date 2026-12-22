@@ -70,6 +70,7 @@ void registry_execute(const char *name, const cJSON *input, const config_t *conf
 {
     const tool_t *t;
     char msg[160];
+    double t0 = util_now_ms();
 
     tool_result_init(out);
     t = registry_find(name);
@@ -83,6 +84,7 @@ void registry_execute(const char *name, const cJSON *input, const config_t *conf
         return;
     }
     t->handler(input, config, out);
+    if (out->secs <= 0) out->secs = (util_now_ms() - t0) / 1000.0;
     if (out->text == NULL) {
         tool_error(out, "Tool produced no result");
     }

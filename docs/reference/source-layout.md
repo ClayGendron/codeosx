@@ -8,14 +8,14 @@ code. Every file builds with GCC 2.95 through current clang.
 | File | Lines | What it does |
 |---|---|---|
 | `main.c` | 114 | Options, setup, exit status. |
-| `repl.c` | 550 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
+| `repl.c` | 548 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
 | `lineedit.c` | 1004 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
-| `spinner.c` | 157 | The spinner while waiting. |
+| `spinner.c` | 145 | The spinner while waiting. |
 | `markdown.c` | 986 | Markdown output, for a whole reply or streamed a line at a time. |
 | `syntax.c` | 861 | Syntax highlighting for fenced code blocks, a line at a time, from one table-driven lexer. |
 | `term.c` | 385 | The terminal: colour on or off, width, raw keys, safe printing of untrusted text. |
-| `tool_display.c` | 908 | Tool call lines, command output, diffs. |
-| `agent.c` | 907 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
+| `tool_display.c` | 893 | Tool call lines, command output, diffs. |
+| `agent.c` | 949 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
 | `api.c` | 230 | The Messages API request: headers, retries with backoff, error messages. |
 | `msgstream.c` | 380 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
 | `sse.c` | 94 | Server-sent events parser. |
@@ -26,7 +26,7 @@ code. Every file builds with GCC 2.95 through current clang.
 | `util.c` | 335 | Ctrl-C flag, time, the growable `strbuf_t`, JSON helpers. |
 | `cJSON.c` | 503 | A small JSON reader and writer with the cJSON API. Numbers keep their source text. |
 | `compat.h` | | Portability rules and shims for Mac OS X 10.0. |
-| `strings.txt` | 221 | The long strings: system prompt, tool descriptions and schemas, usage, help, logo. |
+| `strings.txt` | 223 | The long strings: system prompt, tool descriptions and schemas, usage, help, logo. |
 | `strpack.c`, `strpack.h` | | Generated from `strings.txt` by `scripts/strpack.py`. Do not edit. |
 
 ## Tools (`src/tools/`)
@@ -35,7 +35,7 @@ code. Every file builds with GCC 2.95 through current clang.
 |---|---|
 | `registry.c` | The tool table, running a tool, cleaning results to UTF-8. |
 | `files.c` | `read`, `write`, `edit`. |
-| `shell.c` | `bash`, and background jobs. |
+| `shell.c` | `bash`, several commands at the same time, and background jobs. |
 | `ask_user.c`, `ask_user_ui.c` | `ask`: checking the input, and asking in plain lines. |
 
 ## Other directories
@@ -59,7 +59,8 @@ code. Every file builds with GCC 2.95 through current clang.
 4. `msgstream.c` rebuilds the reply from the stream (`sse.c`), passing
    text to `markdown.c` as each line completes.
 5. If the reply asks for tools, `agent.c` runs them one after another
-   through `tools/registry.c`, shows each with `tool_display.c`, sends
-   all the results in one message, and goes back to step 3.
+   (`bash` calls in a row at the same time) through
+   `tools/registry.c`, shows each with `tool_display.c`, sends all the
+   results in one message, and goes back to step 3.
 6. When the reply ends without tool calls, the turn is over. If it
    failed before any tool ran, the conversation is put back as it was.

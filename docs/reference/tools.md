@@ -11,6 +11,9 @@ CodeOSX was started in. Paths are not confined to that directory.
 Every tool result is made valid UTF-8 before it is sent: a byte that is
 not part of a valid UTF-8 sequence, and a NUL byte, become `?`.
 
+The calls of one reply run in order, one after another, except that
+`bash` calls in a row run [at the same time](#several-commands-at-the-same-time).
+
 ## `read`
 
 Read a text file with line numbers, or list a directory.
@@ -135,6 +138,25 @@ Run a shell command and return its output and exit code.
   shows it as a failure.
 
 `!COMMAND` at the prompt uses this tool, without `background`.
+
+### Several commands at the same time
+
+When a reply has several `bash` calls in a row, their commands start
+together, up to 8 at a time. With more, the next one starts when any of
+them has ended.
+
+- A call to another tool ends the row: it waits for the commands before
+  it, and the commands after it wait for it.
+- Each is shown when it has ended or become a background job, so the one
+  that ends first is shown first. The time on its line is its own. The
+  model goes on when that is true of all of them, as with a single call,
+  and gets the results in the order of its calls.
+- The commands can get in each other's way, as two `git` commands do that
+  both need the index. The model is told to put commands that depend on
+  each other or change the same files in one call, joined with `&&`.
+- Ctrl-C stops all of them at once. One that had already ended keeps its
+  result.
+- The time until a command becomes a job counts from its own start.
 
 ### Background jobs
 

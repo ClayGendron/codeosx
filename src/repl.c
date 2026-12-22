@@ -271,7 +271,6 @@ static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
 {
     cJSON *input = cJSON_CreateObject();
     tool_result_t res;
-    double t0;
     int stopped;
 
     while (*cmd == ' ') cmd++;
@@ -284,11 +283,10 @@ static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
     term_echo(0);               /* keys typed now wait for the next prompt */
     tool_display_reset();
     tool_display_start("bash", input, 0);
-    t0 = util_now_ms();
     registry_execute("bash", input, ag->config, &res);
     stopped = util_interrupted();
     res.by_user = 1;
-    tool_display_end("bash", input, &res, (util_now_ms() - t0) / 1000.0);
+    tool_display_end("bash", input, &res);
     util_clear_interrupt();
     strbuf_appends(pending, "<user-shell-command>\n$ ");
     strbuf_appends(pending, cmd);

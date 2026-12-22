@@ -3,9 +3,8 @@
  *
  * One header line per call: a status glyph in column 0 (• done, x failed,
  * ? asks you something), the tool, its target and a short summary, cut to fit and
- * never wrapped. While the tool runs, the glyph is a dim · and a spinner is
- * at the end of that same line, which is redrawn in place when the call
- * ends: the cursor never goes up.
+ * never wrapped. It is printed when the call has ended; while the tool runs
+ * there is only the spinner, below what is already there.
  * Under the header, a block behind a dim "|" shows what it did: a
  * command's output, the diff of an edit or an overwritten file, the start
  * of a new file, or the error. What is long is cut in the middle, and
@@ -49,12 +48,10 @@
 #define G_OK   0
 #define G_FAIL 1
 #define G_TALK 2
-#define G_WAIT 3
 
 static int g_after_tool = 0;    /* the last line out was a tool's */
 int tool_display_top = 0;
 static int g_talk = 0;          /* the current call talks to the terminal */
-static strbuf_t g_live;         /* the live header the spinner draws */
 static strbuf_t g_show;         /* the last call, uncut (/show) */
 static int g_full = 0;          /* 1: building g_show, nothing is cut */
 static int g_cut = 0;           /* g_show reached SHOW_MAX */
@@ -281,14 +278,14 @@ static int td_split(const char *s, size_t len, td_line_t **out)
 /* ------------------------------------------------------------------ */
 
 /*
- * Only characters every Mac OS X font has (Mac Roman: • … ·) or ASCII, so it
- * looks the same on 10.0 as now; without UTF-8, "o" and "." for the dots.
+ * Only characters every Mac OS X font has (Mac Roman: • …) or ASCII, so it
+ * looks the same on 10.0 as now; without UTF-8, "o" for the dot.
  */
 static void td_glyph(strbuf_t *o, int g)
 {
-    static const char *const uni[] = { "\xe2\x80\xa2", "x", "?", "\xc2\xb7" };
-    static const char *const ascii[] = { "o", "x", "?", "." };
-    static const char *const color[] = { C_GREEN, C_RED, C_YELLOW, C_DIM };
+    static const char *const uni[] = { "\xe2\x80\xa2", "x", "?" };
+    static const char *const ascii[] = { "o", "x", "?" };
+    static const char *const color[] = { C_GREEN, C_RED, C_YELLOW };
 
     strbuf_appendf(o, "%s%s%s ", term_c(color[g]), term_utf8() ? uni[g] : ascii[g],
                    term_c(C_RESET));
@@ -807,16 +804,12 @@ void tool_display_text(void)
     g_after_tool = tool_display_top = 0;
 }
 
-/* The live header of a call: the spinner's line. */
-static void td_live(const char *tool, const cJSON *input)
+/* The spinner goes; a blank line above every call, but not above the first line out. */
+static void td_gap(void)
 {
-    char sum[96];
-    int sw = td_plan(tool, input, sum, sizeof(sum));
-
-    strbuf_free(&g_live);
-    td_glyph(&g_live, G_WAIT);
-    td_header(&g_live, tool, input, sum, sw, -1.0, td_width() - 2 - SPINNER_COLS);
-    if (g_live.data != NULL) spinner_line(g_live.data);
+    spinner_stop();
+    if (!spinner_blank() && !tool_display_top) putchar('\n');
+    tool_display_top = 0;
 }
 
 void tool_display_start(const char *tool, const cJSON *input, int talk)
@@ -830,18 +823,13 @@ void tool_display_start(const char *tool, const cJSON *input, int talk)
                  cJSON_GetArraySize(cJSON_GetObjectItem(input, "questions")) < 1)) {
         talk = 0;
     }
-    spinner_stop();
-    /* a blank line above every call, but not above the first line out */
-    if (!spinner_blank() && !tool_display_top) putchar('\n');
-    g_after_tool = 1;
-    tool_display_top = 0;
     g_talk = talk;
     if (!talk) {
-        /* If the spinner cannot be drawn, the header comes at the end */
-        if (spinner_usable()) td_live(tool, input);
+        spinner_wait();
         return;
     }
-    /* It draws its own questions below: the header goes first, for good */
+    /* It draws its own questions below: the header goes first */
+    td_gap();
     strbuf_init(&o);
     sw = td_plan(tool, input, sum, sizeof(sum));
     td_glyph(&o, G_TALK);
@@ -850,8 +838,7 @@ void tool_display_start(const char *tool, const cJSON *input, int talk)
     td_flush(&o);
 }
 
-void tool_display_end(const char *tool, const cJSON *input, const tool_result_t *res,
-                      double elapsed_s)
+void tool_display_end(const char *tool, const cJSON *input, const tool_result_t *res)
 {
     strbuf_t o;
     strbuf_t block;
@@ -860,20 +847,20 @@ void tool_display_end(const char *tool, const cJSON *input, const tool_result_t 
     int add = -1;
     int del = 0;
 
-    spinner_stop();
+    if (!g_talk) td_gap();
     strbuf_init(&o);
     strbuf_init(&block);
     td_block(&block, input, res, &add, &del);
     if (!g_talk) {
         sw = td_summary(res, add, del, sum, sizeof(sum));
         td_glyph(&o, res->is_error || res->failed ? G_FAIL : G_OK);
-        td_header(&o, tool, input, sum, sw, elapsed_s, td_width() - 2);
+        td_header(&o, tool, input, sum, sw, res->secs, td_width() - 2);
         strbuf_appends(&o, "\n");
         strbuf_free(&g_show);               /* and again uncut, for /show */
         g_full = 1;
         g_cut = 0;
         td_glyph(&g_show, res->is_error || res->failed ? G_FAIL : G_OK);
-        td_header(&g_show, tool, input, sum, sw, elapsed_s, td_width());
+        td_header(&g_show, tool, input, sum, sw, res->secs, td_width());
         strbuf_appends(&g_show, "\n");
         td_block(&g_show, input, res, &add, &del);
         g_full = 0;
@@ -887,9 +874,7 @@ void tool_display_end(const char *tool, const cJSON *input, const tool_result_t 
 
 void tool_display_note(const char *text)
 {
-    spinner_stop();
-    if (!spinner_blank() && !tool_display_top) putchar('\n');
-    tool_display_top = 0;
+    td_gap();
     printf("%s", term_c(C_DIM));
     term_wrap(stdout, text, 0);
     printf("%s\n", term_c(C_RESET));

@@ -20,10 +20,38 @@
 
 ---
 
+## 2026-12-22: `bash` calls in a row run at the same time
+
+**Decision**: When a reply has several `bash` calls in a row, their commands start together, up to 8 at
+a time. One `select()` loop reads all their pipes. The other tools still run one at a time, and end the
+row. A call is printed once, when it has ended or become a background job, so of several commands the
+first to end is printed first. While anything runs there is only the spinner, below what is there. The
+model gets the results in the order of its calls, when all have ended. A single call follows the same
+rule.
+**Rationale**: Models send calls together because they do not depend on each other. Run one after
+another, five sleeps of 3 seconds took 15. `read`, `write` and `edit` take milliseconds, so there is
+nothing to gain there, and keeping them in order means a command after an edit sees the edited file.
+**Alternatives Considered**: Threads (every tool and the display would need locks); an input that asks
+for it (the model would have to remember it, and sending calls together already says so); printing them
+in the order of the calls (a quick result waits for a slow one, for no reason the user can see); a line
+for the running call, redrawn when it ends (what is printed changes, and only one call can have it).
+**Trade-offs**: Commands that depend on each other, or need the same lock, now collide when the model
+puts them in separate calls. The tool's description tells it to join them with `&&`. The user does not
+see which command is running, only that something is.
+**Testing**: `bash_calls_in_a_row_run_at_the_same_time`, `bash_calls_wait_for_other_tools`,
+`bash_calls_run_eight_at_a_time`, `bash_flood_beside_a_slow_command`,
+`bash_calls_in_a_row_become_jobs_together`, `pty_bash_calls_are_shown_as_they_end`,
+`pty_running_call_shows_only_the_spinner`, `pty_ctrl_c_stops_all_commands_together`,
+`commands_in_a_row_stop_with_codeosx`
+**Status**: Active
+
+---
+
 ## 2026-12-22: A tool call is shown once, when it runs
 
 **Decision**: While the model writes tool calls only the spinner shows. When the reply is complete
-the calls run in order, each on one line that becomes the finished line, with its output below.
+the calls run in order, each on one line that becomes the finished line, with its output below. (Since
+the decision above, that line is printed only when the call has ended.)
 **Rationale**: Calls listed as they were written showed up again when they ran, and the second time
 is the one that matters. The user found the double lines worse than the wait.
 **Alternatives Considered**: Keeping the list for long replies only (still double); running each

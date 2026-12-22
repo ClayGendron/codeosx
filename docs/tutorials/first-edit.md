@@ -29,7 +29,7 @@ $ codeosx
 > Make hello.c print "hello, world", then build and run it.
 ```
 
-The model works in steps, and CodeOSX shows each tool call as it runs:
+The model works in steps, and CodeOSX shows each tool call when it is done:
 
 ```
 * I'll look at the file first.

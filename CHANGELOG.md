@@ -22,6 +22,9 @@ Nothing has been released yet. This is the state of the tree.
   or none, every problem listed. (It took one `oldString` and `newString`; that still works.)
 - `bash`: process group, stdin from /dev/null, merged output, Ctrl-C stops the whole group,
   head+tail capture.
+- `bash` calls in a row in one reply run at the same time, up to 8. Each is shown when it ends, the
+  first to end first, with its own time, and Ctrl-C stops them all together. A call to another
+  tool still waits for the commands before it.
 - Background jobs: a command still running after 60 seconds (`CODEOSX_BASH_WAIT`) is no longer
   killed but goes on in the background, and `background` moves it there at once. Its output goes
   to a private file in /tmp, and `/clear` and leaving CodeOSX stop it. Its end is shown and wakes
@@ -89,11 +92,10 @@ Nothing has been released yet. This is the state of the tree.
   goes), in the normal text colour, sits a blank line below your message, or below the tool
   calls, and stays until what comes next (the reply, a tool line, an error) takes its place.
   The cursor never moves up for it. It is only the phrase: no seconds.
-- A tool call is shown once, when it runs, with its output below it when it is done. While the
-  model writes its calls there is only the spinner.
+- A tool call is printed once, when it is done, with its output below it. While the model writes
+  its calls, and while they run, there is only the spinner, below what is already there.
 - Tool calls are one line each: a status glyph (`•` done, `x` failed, `?` asks you), the tool, its
-  target and a summary, cut to fit. While it runs a spinner is at the end of the line, which is
-  redrawn in place. Under it, as wide as the window: a command's output (20 lines, or the first 5
+  target and a summary, cut to fit. Under it, as wide as the window: a command's output (20 lines, or the first 5
   and last 15; 50 if it failed or is your own `!COMMAND`), the diff of an edit or an overwritten
   file (60 lines), the start of a new file (40), or the error. Diffs compare line by line, with
   line numbers and three lines of context. A non-zero exit shows as a failure. One blank line

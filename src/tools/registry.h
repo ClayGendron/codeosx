@@ -27,6 +27,7 @@ typedef struct {
     int failed;             /* failed for the terminal (exit != 0), even if not is_error */
     int created;            /* write made a new file */
     int by_user;            /* the user's own !COMMAND */
+    double secs;            /* how long it took */
     char *old_text;         /* the file before an edit or overwrite (malloc'd), or NULL... */
     size_t old_len;
     char *new_text;         /* ...and after an edit (after a write: the input's content) */

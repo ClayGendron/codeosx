@@ -29,17 +29,21 @@ is a faithful record of the session.
   of its columns known. It is then printed once, wrapped inside its
   cells if it would be wider than prose.
 - **The spinner** is one line, redrawn in place with a carriage return,
-  and replaced by the reply when it starts. Nothing above it moves.
-- **Tool calls** are shown once each, when they run. None runs before the
-  reply is complete: it can still be cut off or refused, and then its
-  calls must not run. Until then only the spinner turns. (Listing the
-  calls as they are written was tried. A line that scrolled past cannot
-  be updated, so every call was there twice.)
-- **Tool lines** are redrawn in place only while the tool runs (a
-  spinner turns at the end of the line), then left alone. The command's output, diff or error
-  goes below. What is printed cannot be expanded later, so the limits
+  and replaced by the reply, or a finished tool call. Nothing above it moves.
+- **Tool calls** are printed once each, when they have ended, with the
+  output, diff or error below. Until then only the spinner turns, below what
+  is already there. (Listing the calls as they are written was tried, and so
+  was a line for the running call, redrawn when it ended. A line that
+  scrolled past cannot be updated, so calls were there twice; and of several
+  commands at the same time, only one could have such a line.) The price is
+  that you do not see which command is running, only what has run.
+- **Commands that run at the same time** are printed in the order they end,
+  each where the spinner was, and the spinner moves below it.
+- **Long output** cannot be expanded later, so the limits
   are generous (a diff is whole up to 60 lines), and `/show` prints the
   last call again in full, below.
+- **No call runs before the reply is complete:** it can still be cut off or
+  refused, and then its calls must not run.
 - **A job that ends** wakes the model only at an empty prompt: the `> `
   goes, and the note and the reply come in its place. With something
   typed, that line would have to vanish while you write in it, so the
@@ -63,7 +67,7 @@ is a faithful record of the session.
 ## Characters that exist everywhere
 
 Every glyph CodeOSX prints is ASCII or a character that also exists in
-Mac Roman (`•`, `·`, `›`, `—`), so it can be shown on Mac OS X 10.0.
+Mac Roman (`•`, `›`, `—`), so it can be shown on Mac OS X 10.0.
 There are no box-drawing characters or symbols that need a modern font.
 Unless the locale (`LC_ALL`, `LC_CTYPE` or `LANG`) names UTF-8,
 CodeOSX prints plain ASCII instead (`o`, `>`, `-`). Text from the model and from commands is printed with

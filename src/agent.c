@@ -379,10 +379,20 @@ static void add_text_block(cJSON *content, const char *text)
     cJSON_AddStringToObject(add_block(content, "text"), "text", text);
 }
 
-static void add_tool_result(cJSON *content, const char *id, const char *text, int is_error)
+/* A tool_result block, and later the text in it. */
+static void add_tool_result(cJSON *content, const char *id)
 {
-    cJSON *b = add_block(content, "tool_result");
-    cJSON_AddStringToObject(b, "tool_use_id", id);
+    cJSON_AddStringToObject(add_block(content, "tool_result"), "tool_use_id", id);
+}
+
+static void set_tool_result(cJSON *content, const char *id, const char *text, int is_error)
+{
+    cJSON *b;
+
+    cJSON_ArrayForEach(b, content) {
+        const char *s = json_str(b, "tool_use_id");
+        if (s != NULL && strcmp(s, id) == 0 && json_str(b, "content") == NULL) break;
+    }
     cJSON_AddStringToObject(b, "content", text);
     if (is_error) cJSON_AddBoolToObject(b, "is_error", 1);
 }
@@ -459,7 +469,7 @@ static void on_stream_block_start(void *ctx, int index, const char *type)
     (void)ctx;
     (void)index;
     if (strcmp(type, "tool_use") == 0) {
-        /* It can take a while to stream; the call is shown when it runs. */
+        /* It can take a while to stream; the call is shown when it has run. */
         spinner_start(NULL);
     } else if (strcmp(type, "compaction") == 0) {
         spinner_start("Compacting context");
@@ -580,46 +590,79 @@ static void note_usage(agent_t *ag, const cJSON *resp)
 /* Tools                                                               */
 /* ------------------------------------------------------------------ */
 
+/* Start the command of a call, if it is a bash call and there is room for it. */
+static int start_command(const agent_t *ag, const cJSON *call)
+{
+    const char *name = json_str(call, "name");
+
+    return name != NULL && strcmp(name, "bash") == 0
+        && shell_start(cJSON_GetObjectItem(call, "input"), ag->config);
+}
+
 /*
  * Run every tool_use block in content (why == NULL), or answer each with
  * the error why, running none: the API needs one tool_result per tool_use.
+ * They run in order, but bash calls in a row at the same time, and those are
+ * shown in the order they end. The results are in the order of the calls.
  * Returns the content of the next user message. *stop is set when the user
- * pressed Ctrl-C: the remaining tools are not run, and the loop should stop.
+ * pressed Ctrl-C: the remaining tools are not run (commands that were already
+ * started give what they have), and the loop should stop.
  */
 static cJSON *run_tools(agent_t *ag, const cJSON *content, const char *why, int *stop,
                         int *ran)
 {
     cJSON *results = cJSON_CreateArray();
+    const cJSON *next = content->child;     /* what has not been started yet */
     const cJSON *block;
+    int running = 0;
 
-    cJSON_ArrayForEach(block, content) {
-        const char *id = tool_use_id(block);
-        const char *name = json_str(block, "name");
-        const cJSON *input = cJSON_GetObjectItem(block, "input");
+    cJSON_ArrayForEach(block, content) {    /* (their text comes when they end) */
+        if (tool_use_id(block) != NULL) add_tool_result(results, tool_use_id(block));
+    }
+    for (;;) {
+        const char *id;
+        const char *name;
+        const cJSON *input;
         const tool_t *tool;
         tool_result_t res;
         char *news;
-        double t0;
 
-        if (id == NULL) continue;
+        if (util_interrupted()) *stop = 1;
+        while (next != NULL && (tool_use_id(next) == NULL ||
+                                (why == NULL && !*stop && start_command(ag, next)))) {
+            if (tool_use_id(next) != NULL) running++;
+            next = next->next;
+        }
+        if (running > 0) {
+            running--;
+            spinner_wait();
+            input = shell_next();
+            block = content->child;
+            while (cJSON_GetObjectItem(block, "input") != input) block = block->next;
+        } else if (next != NULL) {
+            block = next;
+            next = next->next;
+        } else {
+            break;
+        }
+        id = tool_use_id(block);
+        name = json_str(block, "name");
+        input = cJSON_GetObjectItem(block, "input");
         if (why != NULL) {
-            add_tool_result(results, id, why, 1);
+            set_tool_result(results, id, why, 1);
             continue;
         }
         if (name == NULL) name = "";
-
-        if (*stop || util_interrupted()) {
-            *stop = 1;
-            add_tool_result(results, id, "Not run: the user interrupted.", 1);
+        if ((*stop || util_interrupted()) && !shell_started(input)) {
+            set_tool_result(results, id, "Not run: the user interrupted.", 1);
             continue;
         }
 
         tool = registry_find(name);
         tool_display_start(name, input, tool != NULL && (tool->flags & TOOL_INTERACTIVE));
-        t0 = util_now_ms();
         registry_execute(name, input, ag->config, &res);
         *ran = 1;
-        tool_display_end(name, input, &res, (util_now_ms() - t0) / 1000.0);
+        tool_display_end(name, input, &res);
         if (ag->config->debug) {
             fprintf(stderr, "[debug] %s result: %lu bytes\n", name,
                     (unsigned long)strlen(res.text));
@@ -638,9 +681,8 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, const char *why, int 
             }
             strbuf_free(&sb);
         }
-        add_tool_result(results, id, res.text, res.is_error);
+        set_tool_result(results, id, res.text, res.is_error);
         tool_result_free(&res);
-        if (util_interrupted()) *stop = 1;
     }
     return results;
 }

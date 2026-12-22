@@ -296,7 +296,8 @@ def three_calls():
 @stest
 def calls_are_shown_once_when_they_run():
     """While the model writes its calls there is only the spinner's phrase: no
-    call, no other label, no seconds. Then each is shown once, with its output."""
+    call, no other label, no seconds. Then each is shown once, with its output, in
+    the order they end (which is any, here)."""
     m = msg([text("Three things.")] + three_calls(), "tool_use")
     opt = {"seed": 7, "stall": 2.3}
     ev = [e[0] for e in sse_mock.message_events(m["json"], opt)]
@@ -307,8 +308,8 @@ def calls_are_shown_once_when_they_run():
     frames = re.findall(r"\r(\* [A-Z][^\r\x1b]*)", waiting)
     check(len(frames) >= 10 and all(re.match(r"\* [A-Z][A-Za-z ]+ [-|/\\]$", f) for f in frames),
           "waiting, two calls written, phrase only:\n" + repr(frames))
-    check("Three things.\n\n\u2022 Bash echo out1\n  | out1\n\n\u2022 Bash echo out2\n  | out2\n\n"
-          "\u2022 Bash echo out3\n  | out3\n\nAll done." in plain, "once each:\n" + plain)
+    shown = plain.split("Three things.\n\n")[1].split("\n\nAll done.")[0].split("\n\n")
+    check(sorted(shown) == ["\u2022 Bash echo out%d\n  | out%d" % (i, i) for i in (1, 2, 3)], "once each:\n" + plain)
     check(plain.count("Bash") == 3, "nothing twice:\n" + plain)
 
 

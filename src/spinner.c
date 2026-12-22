@@ -10,9 +10,6 @@
  * blank line above it calls spinner_clear instead, which makes one if the
  * spinner had none (its own line becomes the blank one).
  *
- * spinner_line puts the frame at the end of a line made by the caller (a
- * tool call's header). In both, the first column stands still.
- *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
 
@@ -44,20 +41,12 @@ static double g_spin_last = 0;
 static int g_spin_frame = 0;
 static int g_spin_gap = 0;      /* a blank line above the spinner */
 static int g_spin_blank = 0;    /* stopped below a blank line (spinner_blank) */
-static int g_spin_w = 0;        /* line mode: the width its line was made for; else 0 */
 
 /* In the terminal's normal text colour (not dimmed), so it stands out. */
 static void spinner_draw(void)
 {
     int room;
 
-    if (g_spin_w > 0) {         /* the caller's line fits */
-        /* Narrower now: the line wraps and \r would stack copies of it */
-        if (term_width() < g_spin_w) return;
-        printf("\r%s  %c\033[K", g_spin_label, SPIN_FRAMES[g_spin_frame & 3]);
-        fflush(stdout);
-        return;
-    }
     /* One row only (a wrapped spinner could not be erased): cut the label */
     room = term_width() - 1 - 2 - 2;
     if (room < 0) room = 0;
@@ -71,10 +60,9 @@ int spinner_usable(void)
     return isatty(1) && !term_is_dumb();
 }
 
-static void spinner_go(int width, const char *label)
+static void spinner_go(const char *label)
 {
     g_spin_blank = 0;
-    g_spin_w = width;
     g_spin_label = label;
     g_spin_on = 1;
     g_spin_last = util_now_ms();
@@ -85,7 +73,7 @@ static void spinner_go(int width, const char *label)
 void spinner_start(const char *label)
 {
     if (g_spin_on) {            /* already up: a new label, if one is given */
-        if (label != NULL && label != g_spin_label && g_spin_w == 0) {
+        if (label != NULL && label != g_spin_label) {
             g_spin_label = label;
             spinner_draw();
         }
@@ -99,7 +87,7 @@ void spinner_start(const char *label)
     }
     putchar('\n');
     g_spin_gap = 1;
-    spinner_go(0, label);
+    spinner_go(label);
 }
 
 void spinner_again(void)
@@ -107,15 +95,15 @@ void spinner_again(void)
     spinner_stop();
     if (!spinner_usable()) return;
     g_spin_gap = g_spin_blank;
-    spinner_go(0, g_spin_phrase);
+    spinner_go(g_spin_phrase);
 }
 
-void spinner_line(const char *text)
+void spinner_wait(void)
 {
-    spinner_stop();
-    if (!spinner_usable()) return;
-    g_spin_gap = g_spin_blank;
-    spinner_go(term_width(), text);
+    if (g_spin_on || !spinner_usable()) return;
+    if (!g_spin_blank) putchar('\n');
+    g_spin_gap = 1;
+    spinner_go(g_spin_phrase);
 }
 
 void spinner_stop(void)

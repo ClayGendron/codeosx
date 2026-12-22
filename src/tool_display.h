@@ -34,15 +34,14 @@ extern int tool_display_top;
 void tool_display_text(void);
 
 /*
- * The header line, after a blank line. talk: the tool
- * talks to the terminal itself (ask), so the header is printed for
- * good first; else it is a live line, a spinner at its end, until the call ends.
+ * A call runs: the spinner, a blank line below what is there. talk: the tool
+ * talks to the terminal itself (ask), so no spinner, and its header is printed
+ * now. (For calls at the same time, before the first and once each ended.)
  */
 void tool_display_start(const char *tool, const cJSON *input, int talk);
 
-/* The call ended: the final header (or status line) and what is worth seeing. */
-void tool_display_end(const char *tool, const cJSON *input, const tool_result_t *res,
-                      double elapsed_s);
+/* The call ended: after a blank line, its header and what is worth seeing. */
+void tool_display_end(const char *tool, const cJSON *input, const tool_result_t *res);
 
 /* A dim note in a block of its own, such as the end of a background job. */
 void tool_display_note(const char *text);

@@ -7,8 +7,8 @@ first suite that fails.
 | Suite | Command | What it checks |
 |---|---|---|
 | Docs check | `tests/docs.sh BINARY` (`make test-docs`) | The docs against the code and the binary (below). |
-| End-to-end | `python3 tests/e2e.py BINARY` | 106 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
-| Streaming | `python3 tests/test_stream.py BINARY` | 119 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 16 streaming tests (byte-exact reconstruction, calls shown once, when they run, mid-stream errors, truncation, pings). |
+| End-to-end | `python3 tests/e2e.py BINARY` | 115 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
+| Streaming | `python3 tests/test_stream.py BINARY` | 128 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 16 streaming tests (byte-exact reconstruction, calls shown once, when they have run, mid-stream errors, truncation, pings). |
 
 `tests/run.sh BINARY` runs the last two. Both Python suites take
 `-k NAME` to run only the tests whose name contains `NAME`:

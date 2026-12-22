@@ -86,7 +86,9 @@ Network.framework, a semaphore, and checks for Ctrl-C and its deadline
 between slices. Nothing blocks forever: a server that stops sending times out
 after `CODEOSX_TIMEOUT`, a pqpipe handshake after 30 seconds, and a
 command goes on as a background job after 60 seconds
-(`CODEOSX_BASH_WAIT`). Ctrl-C stops a command with its whole process
+(`CODEOSX_BASH_WAIT`). While several commands run at the same time, one loop
+reads the output of all of them, so none is held up by another. Ctrl-C stops
+every running command with its whole process
 group, and leaving CodeOSX, also by a closed window, does the same for
 every background job.
 

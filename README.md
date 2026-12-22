@@ -15,7 +15,7 @@ file of about 120 KB, with no libraries but the system's.
 You type a request. The model reads files, edits code and runs
 commands in the current directory, through five tools: `read`,
 `write`, `edit`, `bash` and `ask`. **Tools run without
-asking**; CodeOSX shows each call, with its output or diff, as it runs.
+asking**; CodeOSX shows each call, with its output or diff, when it is done.
 Work in a folder under version control (see
 [Running tools without asking](docs/explanation/security.md)).
 

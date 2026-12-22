@@ -9,7 +9,7 @@ the message you are typing is redrawn as you edit it.
 
 - Exactly one blank line separates blocks: your message, each part of
   the reply, each tool call, a note, an error.
-- While waiting for the model, a spinner sits on a line of its own, a
+- While waiting for the model or a tool, a spinner sits on a line of its own, a
   blank line below the output, where the next block goes: a
   `*` (in the column where the reply's `*` goes), a label (`Thinking`,
   `Pondering`, `Consulting Finder`, ...) and a frame from `| / - \`.
@@ -57,11 +57,14 @@ reply cannot move the cursor or change the terminal.
 
 ## Tool calls
 
-While the model writes its calls there is only the spinner. When the whole
-reply is in, the calls run in order, and each is shown once. While a call
-runs, its line has a dim `·` in front and a spinner at the end. When the
-call is done, the finished line takes its place, with the output below. In
-a pipe or with `TERM=dumb` a call is shown when it is done.
+While the model writes its calls, and while they run, there is only the
+spinner. When a call has ended, or has become a background job, it is
+printed once, with its output, where the spinner was. While other calls
+still run, the spinner goes on below it. The calls run in order, but
+commands in a row run
+[at the same time](tools.md#several-commands-at-the-same-time) and are
+printed in the order they end. Only `ask` prints its header first, then its
+questions.
 
 A call that ran is one header line, then sometimes a block under it:
 
@@ -88,16 +91,13 @@ relative to the current directory when it is under it, or the first
 line of a command, with `…` when more lines follow), a summary, and the
 time taken when it was one second or more. It is cut to fit the width,
 never wrapped: the time goes first, then the end of a command, or the
-summary after a path. While the tool runs, the glyph
-is the dim `·`, and a spinner turns at the end of the line, where the
-summary goes.
+summary after a path.
 
 | Glyph | ASCII form | Meaning |
 |---|---|---|
 | `•` (green) | `o` | Done. |
 | `x` (red) | `x` | Failed: an error, or a command that exited non-zero, was killed or interrupted. |
 | `?` (yellow) | `?` | Asking you (`ask`); the questions follow. |
-| `·` (dim) | `.` | Written by the model, or running. |
 
 | Tool | Short name | Summary |
 |---|---|---|
@@ -152,7 +152,7 @@ them does not fit there, all of them below:
 ```
 
 The `…` glyph is `...` without UTF-8. Every glyph CodeOSX prints is
-ASCII or in the Mac Roman character set (`•`, `·`, `…`, `›`, `—`), which
+ASCII or in the Mac Roman character set (`•`, `…`, `›`, `—`), which
 every font on Mac OS X 10.0 has, so output looks the same on old and
 new Macs. Without a UTF-8 locale, CodeOSX prints the ASCII forms, and
 other non-ASCII characters in tool lines show as `?`.

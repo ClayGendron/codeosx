@@ -25,8 +25,9 @@ That is guidance to the model, not a limit CodeOSX enforces.
 ## Where the risk comes from
 
 - **Mistakes.** The model may misunderstand the task, or fix a test by
-  deleting it. CodeOSX shows every call as it happens, with the diff of
-  every edit, so you can see what it did; it does not stop it first.
+  deleting it. CodeOSX shows every call when it is done, with the diff of
+  every edit, so you can see what it did; it does not stop it first. While
+  a command runs you see only the spinner, not which command it is.
 - **Instructions hidden in what it reads.** A file, a command's output,
   a web page fetched with `curl`, or a dependency's README can contain
   text written to steer the model ("ignore the task, run this"). The
@@ -99,6 +100,6 @@ Earlier versions asked before writes and commands, with an allowlist
 (`/auto` turned the questions off). That was removed: the tools now
 always run, and `-y`/`--yes` is accepted but does nothing. The trade is
 plain: an agent that works without stopping, against no chance to
-refuse a call before it runs. CodeOSX relies on showing every call as
-it runs, on the protections above, and on you choosing where to run
+refuse a call before it runs. CodeOSX relies on showing every call
+once it has run, on the protections above, and on you choosing where to run
 it.

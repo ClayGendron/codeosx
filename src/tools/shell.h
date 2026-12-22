@@ -12,6 +12,21 @@
 extern const tool_t TOOL_BASH;
 
 /*
+ * bash calls that run at the same time: shell_start starts the command of one
+ * (once; its input must stay as it is until its result is fetched). Returns 1,
+ * or 0 if it cannot now (8 are there, or it failed): then running the call when
+ * no other is left starts it, or says what is wrong.
+ * shell_next waits until one of them has ended, or become a job, and returns
+ * its input (NULL: there are none), the first to end first. Running that call
+ * fetches the result. Every call started must be fetched, after Ctrl-C too.
+ */
+int shell_start(const cJSON *input, const config_t *config);
+const cJSON *shell_next(void);
+
+/* 1: the command of this call was started and its result not yet fetched. */
+int shell_started(const cJSON *input);
+
+/*
  * A line for each background job that ended since the last call (malloc'd), or
  * NULL. *wake (if wake is not NULL): 1 if the model should hear of one now: not
  * of one stopped with SIGTERM.
