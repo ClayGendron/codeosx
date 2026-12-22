@@ -9,7 +9,7 @@ code. Every file builds with GCC 2.95 through current clang.
 |---|---|---|
 | `main.c` | 114 | Options, setup, exit status. |
 | `repl.c` | 634 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
-| `lineedit.c` | 1292 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
+| `lineedit.c` | 1293 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
 | `spinner.c` | 177 | The spinner while waiting. |
 | `markdown.c` | 1035 | Markdown output, for a whole reply or streamed a line at a time. |
 | `syntax.c` | 861 | Syntax highlighting for fenced code blocks, a line at a time, from one table-driven lexer. |

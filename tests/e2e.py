@@ -1746,7 +1746,7 @@ def pty_paste_and_keys_that_come_in_parts():
                     os.write(master, b)
                 else:
                     b(p, master)
-                time.sleep(0.02)
+                time.sleep(0.005)       # (Esc and what follows it: 50 ms in all)
         return go
     slow = msg([tool("bash", {"command": "sleep 3"})], "tool_use")
     wide, narrow = pty_resize(24, 70), pty_resize(24, 60)
@@ -1754,7 +1754,8 @@ def pty_paste_and_keys_that_come_in_parts():
         [slow, msg([text("Done.")]), msg([text("Got it.")])],
         [(PROMPT, b"go\r"),
          (b"* ", parts(b"\x1b[200~one\rtwo\r\n", lambda p, m: time.sleep(1.2), narrow, b"thr", wide, b"ee\n\x1b[2", narrow,
-                      lambda p, m: time.sleep(0.15), b"01~", b"xy\x1b", wide, b"[D", b"\xc3", narrow, b"\xa9")),
+                      lambda p, m: time.sleep(0.15), b"01~", b"xy\x1b", wide, b"[D", b"\xc3", narrow,
+                      lambda p, m: time.sleep(0.15), b"\xa9")),
          (b"Done.", later(b"\r")), (b"Got it.", b"/quit\r")],
         ui_env(LC_ALL="en_US.UTF-8"), args=(), size=(24, 60), ctty=True)
     plain = last_states(out, (24, 60))

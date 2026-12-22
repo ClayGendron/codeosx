@@ -31,7 +31,7 @@ Sections of the arm64 `make` build (`size -m build/codeosx`):
 
 | Section | Bytes |
 |---|---|
-| `__text` (code) | 82,704 |
+| `__text` (code) | 82,708 |
 | `__cstring` (C strings) | 5,954 |
 | `__data` (constant tables, packed strings, data) | 14,448 |
 | `__stubs` (calls into system libraries) | 1,632 |

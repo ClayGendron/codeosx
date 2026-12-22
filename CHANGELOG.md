@@ -74,6 +74,7 @@ Nothing has been released yet. This is the state of the tree.
   After Esc, a background job that ends does not wake the model until you send something.
 - Ctrl-C ends CodeOSX while the model works, with one press. It used to stop the model and take the
   message back. (With `--debug` or without the line editor it still stops only the turn.)
+- Fixed: an accented letter whose bytes came apart, over a slow connection, became `??`.
 - Fixed: pasting coloured text left pieces of the colour codes in the message (`1m`).
 - Fixed: a command could go on running when CodeOSX was killed in the instant it was started.
 - Fixed: a reply without any content was kept, and the API then refused every later request of the

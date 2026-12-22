@@ -55,6 +55,7 @@
 #define PROMPT_W  2         /* "> " and the indent under it */
 #define TAB_W     4         /* a tab is shown as this many spaces */
 #define ESC_MS    50        /* the rest of an escape sequence comes within */
+#define CHAR_MS   500       /* and of a character (no key is a part of one) */
 #define HIST_MAX  50
 #define IDLE_MS   300       /* how often lineedit_idle is asked */
 #define HEAD_MAX  40        /* rows above the text, in the block at the bottom */
@@ -753,7 +754,7 @@ static void le_insert_char(le_t *e, int c)
     }
     need = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
     for (k = 1; k < need; k++) {
-        c = le_getc(ESC_MS);
+        c = le_getc(CHAR_MS);
         if (c < 0x80 || c > 0xBF) break;
         seq[k] = (char)c;
     }
