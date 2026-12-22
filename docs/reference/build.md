@@ -10,6 +10,7 @@ not accept is left out.
 | Target | What it does |
 |---|---|
 | `all` | The default. Builds `build/codeosx`: size-optimised, stripped, and on arm64 ad-hoc signed. Objects go to `build/obj/`. |
+| `install` | Builds, then copies `build/codeosx` to `PREFIX/bin/codeosx`, by default `/usr/local/bin/codeosx` (`sudo make install`). The new file takes the place of the old one in one step (`scripts/install.sh`), so a CodeOSX that is running goes on undisturbed. |
 | `test` | Builds, then runs the docs check (`tests/docs.sh`) and the offline tests (`tests/run.sh`). Needs Python 3; no network or API key. See [Tests](tests.md). |
 | `test-docs` | Builds, then runs only the docs check. |
 | `size` | Prints the binary's size and segments. Fails when a single-architecture binary is 128,000 bytes (128 KB) or more. A universal binary is not checked here (`release` checks each slice). |
@@ -20,8 +21,8 @@ not accept is left out.
 | `fuzz-check` | Runs each fuzz target once over its committed corpus (seeds and regressions). |
 | `clean` | Removes `build/`. |
 
-There is no `install` target. CodeOSX is one file: copy `build/codeosx`
-where you want it. See [Install CodeOSX](../how-to/install.md).
+CodeOSX is one file, so you can also copy `build/codeosx` where you
+want it. See [Install CodeOSX](../how-to/install.md).
 
 ## Variables
 
@@ -30,6 +31,7 @@ Set them on the command line: `make OLD=1`.
 | Variable | Effect |
 |---|---|
 | `CC` | The compiler (default `cc`). |
+| `PREFIX` | Where `install` puts the program: `PREFIX/bin` (default `/usr/local`). `DESTDIR`, if set, goes in front, for packaging. |
 | `CFLAGS`, `CPPFLAGS`, `LDFLAGS` | Added to CodeOSX's own flags. `release` uses `CFLAGS` and `LDFLAGS` for `-arch` and `-mmacosx-version-min`. |
 | `OLD=1` | For old toolchains (GCC 2.95 and 3.x, Mac OS X 10.0 to 10.3): no section garbage collection, `-Wall` without `-Wextra`. |
 | `DEBUG=1` | `-O0 -g`, not stripped. |
@@ -63,7 +65,10 @@ Set them on the command line: `make OLD=1`.
   merging, and LLVM options that choose smaller code over faster.
 - Signed overflow wraps (`-fno-strict-overflow`), no vector code, no tail
   calls: smaller. With GCC also none of the passes that copy code or
-  values to save time (`-fno-tree-sra`, `-fno-shrink-wrap` and others).
+  values to save time (`-fno-tree-sra`, `-fno-shrink-wrap` and others),
+  and on macOS from GCC 14 on none of GCC's own library
+  (`-nodefaultlibs -lSystem`), of which 2 KB would go into every
+  program.
 - On macOS, HTTPS through the system:
   `-framework Security -framework CoreFoundation`, plus
   `-weak_framework Network` and `-fblocks` when the compiler has

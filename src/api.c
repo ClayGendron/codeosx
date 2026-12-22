@@ -22,6 +22,9 @@
 #define MAX_RESPONSE_BYTES (64UL * 1024UL * 1024UL)
 #define MAX_ERROR_BODY     (64UL * 1024UL)
 
+/* What --upgrade builds, from codeload.github.com. */
+#define SOURCE "/ClayGendron/codeosx/tar.gz/refs/heads/main"
+
 static const config_t *g_cfg = NULL;
 
 int api_init(const config_t *config)
@@ -119,6 +122,43 @@ static int stream_error_retryable(const char *type)
     return 0;
 }
 
+static void server(net_opts_t *opts)
+{
+    memset(opts, 0, sizeof(*opts));
+    opts->host = g_cfg->api_host;
+    opts->port = g_cfg->api_port;
+    opts->use_tls = g_cfg->use_https;
+    opts->idle_timeout_ms = (long)g_cfg->timeout_s * 1000L;
+}
+
+static int to_file(void *ctx, const char *data, size_t len)
+{
+    return fwrite(data, 1, len, (FILE *)ctx) != len;
+}
+
+int api_download(void)
+{
+    net_opts_t opts;
+    http_response_t resp;
+    char err[512];
+    int rc;
+
+    server(&opts);
+    if (opts.use_tls) {         /* (without it: a test) */
+        opts.host = "codeload.github.com";
+        opts.port = 443;
+    }
+    rc = http_post_stream(&opts, SOURCE, NULL, NULL, 0, to_file, stdout,
+                          MAX_ERROR_BODY, &resp, err, sizeof(err));
+    if (rc == 0 && resp.status != 200) {
+        rc = snprintf(err, sizeof(err), "GitHub answered with status %d", resp.status);
+    }
+    if (fflush(stdout) != 0) rc = snprintf(err, sizeof(err), "cannot write the download");
+    if (rc != 0) term_error(err);
+    http_response_free(&resp);
+    return rc != 0;
+}
+
 int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
                  const ms_callbacks_t *cb, cJSON **message, int *flags,
                  char *err, size_t err_size)
@@ -138,12 +178,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
     *flags = 0;
     err[0] = '\0';
 
-    memset(&opts, 0, sizeof(opts));
-    opts.host = g_cfg->api_host;
-    opts.port = g_cfg->api_port;
-    opts.use_tls = g_cfg->use_https;
-    opts.connect_timeout_ms = 30000L;
-    opts.idle_timeout_ms = (long)g_cfg->timeout_s * 1000L;
+    server(&opts);
 
     strbuf_init(&headers);
     strbuf_appends(&headers, "Content-Type: application/json\r\n"

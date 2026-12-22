@@ -39,4 +39,10 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
                  const ms_callbacks_t *cb, cJSON **message, int *flags,
                  char *err, size_t err_size);
 
+/*
+ * For --upgrade: write CodeOSX's newest source (a .tar.gz from GitHub) to
+ * standard output. Sends no API key. Returns 0, or 1 (message printed).
+ */
+int api_download(void);
+
 #endif /* API_H */

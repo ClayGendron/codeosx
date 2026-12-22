@@ -21,6 +21,8 @@ Open, in rough order:
   changed; `Press Ctrl-C again to exit` is not wrapped on words in a window under 30 columns.
 - `SECURITY.md` with the threat model of tools that run without asking (the docs page
   `docs/explanation/security.md` is a start).
+- Publish the documentation at codeosx.dev/docs.
+- Let `codeosx --upgrade` follow releases instead of `main` once there are any.
 - Release v0.1.0 (M6), following `docs/how-to/maintain-release.md`.
 
 ### Performance phase

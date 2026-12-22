@@ -224,11 +224,11 @@ static void tls_describe(net_conn_t *c, long e)
             m = str_get(S_M_TLS_DATE);
         }
     } else if (e == -9843) {
-        m = str_get(S_M_TLS_NAME);
+        m = "certificate does not match the host name";
     } else if ((e <= -9807 && e >= -9813) || e == -9825 || e == -9829 || e == -9831) {
         m = "certificate not trusted";
     } else if (e == -9836 || e == -9801 || e == -9824) {
-        m = str_get(S_M_TLS_OLD);
+        m = "the server did not speak TLS 1.2 or newer";
     } else {
         m = "TLS handshake failed";
     }

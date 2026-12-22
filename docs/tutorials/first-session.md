@@ -20,11 +20,12 @@ codeosx 0.1.0-dev
 ```
 
 `make` prints one line per source file and finishes in a few seconds.
-The result is one file, `build/codeosx`, about 120 KB. Copy it onto
-your `PATH`:
+The result is one file, `build/codeosx`, about 120 KB. Install it, so
+that you can start it in any folder:
 
 ```
-$ sudo cp build/codeosx /usr/local/bin/
+$ sudo make install
+Installed /usr/local/bin/codeosx
 ```
 
 ## 2. Make a folder to work in

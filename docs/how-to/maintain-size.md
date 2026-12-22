@@ -26,7 +26,7 @@ configuration give wrong numbers.
 
 ## Where the bytes are
 
-On arm64 (123,672 bytes): about 81 KB of code, 6 KB of C strings,
+On arm64 (123,720 bytes): about 81 KB of code, 6 KB of C strings,
 14 KB of constant tables, and the rest is Mach-O structure, the dynamic
 symbol stubs and the code signature. The packed strings
 (`src/strpack.c`) hold the system prompt, tool descriptions, help

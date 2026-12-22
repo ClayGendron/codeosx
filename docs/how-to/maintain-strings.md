@@ -6,7 +6,7 @@ the pqpipe install help, and error messages longer than about 50
 characters, named `M_...`)
 live in `src/strings.txt`. `scripts/strpack.py` packs them with
 byte-pair encoding into `src/strpack.c` and `src/strpack.h`: today
-15,959 bytes of text become 9,324 bytes of tables. The code gets a string with
+16,407 bytes of text become 9,699 bytes of tables. The code gets a string with
 `str_get(S_NAME)`, which unpacks it into one of four rotating buffers.
 
 `make` does not run the script, so that a build needs no Python. You
@@ -29,7 +29,7 @@ run it, and commit `src/strings.txt`, `src/strpack.c` and
 
    ```
    $ python3 scripts/strpack.py src/strings.txt src/strpack
-   97 strings, 15959 bytes -> blob 9068 + pairs 256
+   95 strings, 16407 bytes -> blob 9443 + pairs 256
    ```
 
 3. Build and test:

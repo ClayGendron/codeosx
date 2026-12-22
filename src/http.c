@@ -229,7 +229,7 @@ int http_post_stream(const net_opts_t *opts, const char *path,
     }
     strbuf_init(&req);
     strbuf_appendf(&req, str_get(S_M_POST),
-                   path, opts->host, body_len);
+                   nbody > 0 ? "POST" : "GET", path, opts->host, body_len);
     if (extra_headers != NULL) {
         strbuf_appends(&req, extra_headers);
     }

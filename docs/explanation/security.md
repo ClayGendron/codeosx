@@ -94,6 +94,14 @@ that way. Install pqpipe from its source, in a directory only an
 administrator can write to, as you would any program you trust with
 your credentials.
 
+## Upgrading
+
+`codeosx --upgrade` downloads the `main` branch of CodeOSX from GitHub,
+builds it, and may install it with `sudo`. HTTPS makes sure that it
+comes from GitHub; there is no signature to check beyond that. So it
+trusts whoever can push to that branch, as `git pull && make` does. It
+runs only when you start it: CodeOSX never looks for updates by itself.
+
 ## No prompts
 
 Earlier versions asked before writes and commands, with an allowlist

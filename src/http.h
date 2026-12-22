@@ -40,6 +40,7 @@ typedef int (*http_sink_fn)(void *ctx, const char *data, size_t len);
  * POST the body (the concatenation of nbody pieces) to
  * http(s)://opts->host:opts->port/path, over a kept-alive connection when
  * one is cached. extra_headers: zero or more "Name: value\r\n" lines.
+ * With no body (nbody 0) it is a GET.
  *
  * A 2xx body is handed to sink slice by slice and never buffered
  * (resp->body stays NULL). Other bodies are buffered up to max_body so the

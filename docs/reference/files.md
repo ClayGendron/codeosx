@@ -36,6 +36,13 @@ Consequences of replacing a file by renaming:
 
 The `bash` tool can write anything the user running CodeOSX can.
 
+## Files of `codeosx --upgrade`
+
+It works in a new folder, `codeosx-upgrade-PID` in `TMPDIR` (else
+`/tmp`), which only you can read and which it removes at the end. The
+new program is copied to `PATH.new` next to the old one, then renamed
+over it.
+
 ## Files CodeOSX reads
 
 | Path | Why |

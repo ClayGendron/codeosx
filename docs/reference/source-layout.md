@@ -7,7 +7,7 @@ code. Every file builds with GCC 2.95 through current clang.
 
 | File | Lines | What it does |
 |---|---|---|
-| `main.c` | 114 | Options, setup, exit status. |
+| `main.c` | 120 | Options, setup, exit status. |
 | `repl.c` | 634 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
 | `lineedit.c` | 1293 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
 | `spinner.c` | 177 | The spinner while waiting. |
@@ -16,7 +16,7 @@ code. Every file builds with GCC 2.95 through current clang.
 | `term.c` | 387 | The terminal: colour on or off, width, raw keys, safe printing of untrusted text. |
 | `tool_display.c` | 902 | Tool call lines, command output, diffs. |
 | `agent.c` | 1071 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags and prices, cost, rollback. |
-| `api.c` | 230 | The Messages API request: headers, retries with backoff, error messages. |
+| `api.c` | 265 | The Messages API request: headers, retries with backoff, error messages. |
 | `msgstream.c` | 409 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
 | `sse.c` | 94 | Server-sent events parser. |
 | `http.c` | 432 | HTTP/1.1 POST with strict parsing: chunked, Content-Length and until-close bodies; keep-alive. |
@@ -26,7 +26,7 @@ code. Every file builds with GCC 2.95 through current clang.
 | `util.c` | 344 | Ctrl-C flag, time, the growable `strbuf_t`, JSON helpers. |
 | `cJSON.c` | 503 | A small JSON reader and writer with the cJSON API. Numbers keep their source text. |
 | `compat.h` | | Portability rules and shims for Mac OS X 10.0. |
-| `strings.txt` | 341 | The long strings: system prompt, tool descriptions and schemas, usage, help, longer answers to commands, logo. |
+| `strings.txt` | 350 | The long strings: system prompt, tool descriptions and schemas, usage, help, longer answers to commands, logo. |
 | `strpack.c`, `strpack.h` | | Generated from `strings.txt` by `scripts/strpack.py`. Do not edit. |
 
 ## Tools (`src/tools/`)
@@ -44,7 +44,7 @@ code. Every file builds with GCC 2.95 through current clang.
 |---|---|
 | `tests/` | `docs.sh`, `run.sh`, `e2e.py`, `test_stream.py`, `sse_mock.py` (see [Tests](tests.md)). |
 | `fuzz/` | Fuzz targets, the portable driver, seed corpora and dictionaries (see [fuzz/README.md](../../fuzz/README.md)). |
-| `scripts/` | `strpack.py` (string packer), `bump_version.sh` (sets the version), `bench_spawn.c` (the fork/vfork measurement behind a decision). |
+| `scripts/` | `install.sh` (for `make install` and the next one), `upgrade.sh` (the second half of `codeosx --upgrade`, run from the source it downloaded), `strpack.py` (string packer), `bump_version.sh` (sets the version), `bench_spawn.c` (the fork/vfork measurement behind a decision). |
 | `docs/` | This documentation. |
 | `Documentation/` | The decision log and the architecture review. |
 | `.github/workflows/ci.yml` | Continuous integration (see [Tests](tests.md#continuous-integration)). |

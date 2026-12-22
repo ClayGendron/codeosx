@@ -20,6 +20,27 @@
 
 ---
 
+## 2026-12-22: `codeosx --upgrade` builds the newest source from GitHub
+
+**Decision**: `--upgrade` runs a short shell script from the packed strings. It checks for `make`, `tar`
+and `gzip`, compiles a test program, starts `codeosx --download` to fetch the source of the `main`
+branch, unpacks it, and hands over to `scripts/upgrade.sh` in that source, which builds it and replaces
+the program that was started (`scripts/install.sh`, also used by `make install`).
+**Rationale**: A build from source fits every Mac; a binary would need one per system and compiler.
+CodeOSX downloads the source itself because the `curl` of an old Mac cannot reach GitHub, while CodeOSX
+can, through pqpipe. What comes after the download is in the source, not in the program, so it costs no
+bytes and can be mended without an upgrade.
+**Alternatives Considered**: `curl | sh` (see above, and it does not know where the program is); a
+download of release binaries (there are none, and nothing for old Macs is planned); `git pull` in the
+clone (it may be gone, or hold changes); a look for updates at start (a request nobody asked for).
+**Trade-offs**: It trusts the `main` branch and HTTPS; nothing is signed. The version number does not
+tell two builds of `main` apart. About 700 bytes of code and 550 of packed strings.
+**Testing**: `upgrade_replaces_the_program`, `upgrade_that_fails_leaves_the_program`,
+`make_install_puts_the_program_in_place` in `tests/e2e.py`
+**Status**: Active
+
+---
+
 ## 2026-12-22: Esc stops the model and keeps the conversation, Ctrl-C ends the program
 
 **Decision**: Esc during a turn stops it and rolls nothing back. The reply is cut back to what the API

@@ -6,6 +6,7 @@
 codeosx [-p PROMPT] [-m NAME] [--debug]
 codeosx --logout
 codeosx --system-prompt
+codeosx --upgrade
 codeosx -v | -h
 ```
 
@@ -26,6 +27,7 @@ Usage: codeosx [options]
   -m, --model NAME    Use fable, opus (the default), sonnet or haiku
       --logout        Remove the saved API key and exit
       --system-prompt Show the system prompt and the tools, and exit
+      --upgrade       Replace this program with the newest from GitHub
       --debug         Debug output to stderr
   -v, --version       Show the version
   -h, --help          Show this help
@@ -50,9 +52,9 @@ is in [Environment variables](environment.md).
 
 ## Options
 
-Options are read left to right. `-v`, `-h`, `--logout` and
-`--system-prompt` act as soon as they are read, so anything after them
-is ignored.
+Options are read left to right. `-v`, `-h`, `--logout`,
+`--system-prompt` and `--upgrade` act as soon as they are read, so
+anything after them is ignored.
 
 | Option | Meaning |
 |---|---|
@@ -60,6 +62,8 @@ is ignored.
 | `-m NAME`, `--model NAME` | Use this model instead of `CODEOSX_MODEL`, with or without `-p`. `NAME` is `fable`, `opus`, `sonnet` or `haiku`, in upper or lower case, and means the [newest model](interactive.md#commands) of that family. Anything else, a full model id included, prints `Unknown model: NAME. Use fable, opus, sonnet or haiku.` on standard error. |
 | `--logout` | Delete the saved API key file and exit. It does not touch `ANTHROPIC_API_KEY`. See [Set up your API key](../how-to/set-up-api-key.md). |
 | `--system-prompt` | Print everything the model is told before your first message, and exit: the system prompt, filled in for this computer and directory, then each tool with its description and its input schema (JSON). It is the text a request started here would hold; only the line breaks of the schemas are added. Needs no API key and sends nothing. On a terminal long lines wrap; into a file or a pipe they do not. See [Output format](output.md#--system-prompt). |
+| `--upgrade` | Check that a C compiler, `make`, `tar` and `gzip` are there and work, download the newest source from GitHub (the `main` branch), build it, and put it in the place of the program you started. Asks for your password (`sudo`) if only an administrator can write there. If a step fails, the installed program stays as it was. Needs no API key and sends none. See [Upgrade CodeOSX](../how-to/install.md#upgrade-codeosx). |
+| `--download` | The part of `--upgrade` that downloads: write the newest source, a `.tar.gz`, to standard output. |
 | `--debug` | Write request sizes, stream statistics, token usage and tool result sizes to standard error, as lines starting `[debug]`. The API key is never printed. |
 | `-v`, `--version` | Print `codeosx 0.1.0-dev` and exit. |
 | `-h`, `--help` | Print the usage text above and exit. |
@@ -72,8 +76,8 @@ Any other argument, or `-p` or `-m` as the last argument, prints
 
 | Status | When |
 |---|---|
-| 0 | `-p` finished; `-v`, `-h`, `--system-prompt`; `--logout` removed the key or there was none; an interactive session ended with `/quit`, `/exit`, Ctrl-D or Ctrl-C. |
-| 1 | A configuration error (an invalid `CODEOSX_*` value, a malformed `ANTHROPIC_API_KEY`), no API key, no usable HTTPS provider at startup, `--logout` could not delete the file, or with `-p`: the request failed (an API error, a network error, a refusal, three replies in a row cut off at `max_tokens`). |
+| 0 | `-p` finished; `-v`, `-h`, `--system-prompt`; `--upgrade` replaced the program; `--logout` removed the key or there was none; an interactive session ended with `/quit`, `/exit`, Ctrl-D or Ctrl-C. |
+| 1 | A configuration error (an invalid `CODEOSX_*` value, a malformed `ANTHROPIC_API_KEY`), no API key, no usable HTTPS provider at startup, `--logout` could not delete the file, `--upgrade` failed, or with `-p`: the request failed (an API error, a network error, a refusal, three replies in a row cut off at `max_tokens`). |
 | 2 | An unknown option, an unknown model name, `-p` without a prompt or `-m` without a name. |
 | 130 | With `-p`: interrupted with Ctrl-C. |
 

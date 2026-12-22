@@ -567,7 +567,7 @@ int repl_run_interactive(config_t *config)
         }
         if (line.data[0] == '!' && (!box || lineedit_shell)) {
             if (line.data[strspn(line.data + 1, " \t") + 1] == '\0') {
-                say(0, str_get(S_M_BANG));
+                say(0, "\nType a command after !, for example !ls");
                 continue;
             }
             if (!shell_command(&ag, line.data + 1, &pending)) continue;

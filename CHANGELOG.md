@@ -172,6 +172,10 @@ Nothing has been released yet. This is the state of the tree.
 - Clear message when the system clock is wrong.
 
 ### Build and tests
+- `make install` copies the program to `/usr/local/bin`, or to `PREFIX/bin`.
+- `codeosx --upgrade` checks for a compiler, `make`, `tar` and `gzip`, downloads the newest source from
+  GitHub, builds it, and replaces the program that was started. Any failure leaves it as it was.
+- Builds with GCC 14 and later on macOS are 2 KB smaller: without GCC's own library, which nothing uses.
 - One Makefile; `-Oz`/`-Os` with section GC, LTO on Darwin, no unwind tables or stack
   protector (`HARDEN=1` keeps them). Without BearSSL: 123,544 bytes on arm64 (was 153,928)
   and 111,640 on x86_64 (was 164,256, of which 19 KB was a signature x86_64 does not need;

@@ -239,7 +239,8 @@ for doc, srcs in SOURCES.items():
                 check(norm(f) in text, 'message "%s" (%s) not in %s' % (f, path, doc))
 
 # Messages quoted in troubleshoot.md headings must be in the code.
-code = ""
+code = read("scripts/install.sh") + read("scripts/upgrade.sh")
+code = " ".join(literals(code.replace("\\$", "$"))) + " "
 for d in ("src", "src/tools"):
     for f in sorted(os.listdir(d)):
         if f.endswith(".c") or f == "strings.txt":

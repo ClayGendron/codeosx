@@ -68,6 +68,10 @@ The tarball is what owners of old Macs download and copy over (see
 It contains the generated `src/strpack.c`, so building it needs no
 Python.
 
+`codeosx --upgrade` does not use the tag or the tarball: it builds the
+`main` branch (`SOURCE` in `src/api.c`). Whatever is pushed to
+`main` is what people get, so keep its checks green.
+
 ## 5. After the release
 
 Set the next development version (`scripts/bump_version.sh 0.2.0-dev`)

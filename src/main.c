@@ -49,19 +49,20 @@ int main(int argc, char *argv[])
 {
     /* In pairs: the same option, short and long; then those with one name */
     static const char OPTS[] = "-v\0--version\0-h\0--help\0-y\0--yes\0-p\0--print\0"
-                               "-m\0--model\0--logout\0--debug\0--system-prompt";
+                               "-m\0--model\0--logout\0--debug\0--system-prompt\0--upgrade\0--download";
     config_t config;
     const char *prompt = NULL;
     const char *model = NULL;
     const char *o;
     int debug = 0;
+    int download = 0;
     int i;
     int k;
     int rc;
 
     for (i = 1; i < argc; i++) {
-        for (k = 0, o = OPTS; k < 13 && strcmp(argv[i], o) != 0; k++) o += strlen(o) + 1;
-        switch (k < 13 ? k >> 1 : -1) {
+        for (k = 0, o = OPTS; k < 15 && strcmp(argv[i], o) != 0; k++) o += strlen(o) + 1;
+        switch (k < 15 ? k >> 1 : -1) {
         case 0:
             printf("codeosx %s\n", CODEOSX_VERSION);
             return 0;
@@ -92,7 +93,12 @@ int main(int argc, char *argv[])
             debug = 1;
             break;
         case 6:
-            return agent_show_prompt() == 0 ? 0 : 1;
+            if (k == 12) return agent_show_prompt() == 0 ? 0 : 1;
+            /* A script, which runs this program again with --download. */
+            execl("/bin/sh", "sh", "-c", str_get(S_UPGRADE), argv[0], (char *)NULL);
+            return 1;
+        case 7:
+            download = 1;
         }
     }
 
@@ -108,7 +114,7 @@ int main(int argc, char *argv[])
     if (api_init(&config) != 0) {
         return 1;
     }
-    rc = prompt != NULL ? repl_run_once(&config, prompt) : repl_run_interactive(&config);
+    rc = download ? api_download() : prompt != NULL ? repl_run_once(&config, prompt) : repl_run_interactive(&config);
     api_cleanup();
     return rc;
 }

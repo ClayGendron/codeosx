@@ -88,6 +88,36 @@ the file must be executable (`chmod +x`). A relative path or a
 directory does not work. When it is set, CodeOSX does not search
 elsewhere.
 
+## Installing and upgrading
+
+### `DIR is not writable. Try: sudo make install`
+
+You may not write to that folder, by default `/usr/local/bin`. Use `sudo`, or
+install into a folder of your own with `make install PREFIX=$HOME`.
+
+### `Not installed, or not working: PROGRAMS`
+
+`codeosx --upgrade` builds CodeOSX from source and could not find these
+programs, or, for `cc`, could not compile a small test program. Install
+Apple's developer tools: `xcode-select --install` on a current Mac, or
+Xcode for your system on an old one. Then run it again.
+
+### `GitHub answered with status N`
+
+The download failed on GitHub's side. Try again later. Your program was
+not changed. Errors with `codeload.github.com:443:` in front are about
+the connection: see [HTTPS](#https).
+
+### `cannot write the download`
+
+The disk is full, or `TMPDIR` (else `/tmp`) cannot be written to.
+
+### `The build failed. PATH is as it was.`
+
+The lines above it are the compiler's last messages. The newest source
+may be broken for your system: please open an issue on GitHub with
+those lines, and go on using the version you have.
+
 ## The API key
 
 ### `Error: no API key. Set ANTHROPIC_API_KEY, or run codeosx once in a terminal to save one.`

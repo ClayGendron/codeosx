@@ -17,12 +17,15 @@
 #   make fuzz            fuzz targets in build/fuzz/ (test code; see fuzz/README.md)
 #   make fuzz-run        run each fuzz target for FUZZ_SECONDS (default 60)
 #   make fuzz-check      run each fuzz target over its seed corpus once
+#   make install         copy build/codeosx to PREFIX/bin (default /usr/local/bin)
+#   make PREFIX=DIR      for make install: DIR/bin instead
 #   make size            size report; fails at 128 KB (128000 bytes) or more
 #   make dist            source tarball of HEAD (build/codeosx-VERSION.tar.gz)
 #   make clean
 
 CC      ?= cc
 TARGET  := build/codeosx
+PREFIX  ?= /usr/local
 EPOCH   := $(shell date +%s)
 VERSION := $(shell sed -n 's/^\#define CODEOSX_VERSION "\(.*\)"/\1/p' src/config.h)
 
@@ -108,6 +111,11 @@ GC_LD   += $(call ld_flag,-Wl$(comma)-rename_section$(comma)__TEXT$(comma)__cons
 GC_LD   += $(call ld_flag,-Wl$(comma)-rename_section$(comma)__DATA$(comma)__const$(comma)__DATA$(comma)__data)
 # No function-starts table (only debuggers and profilers read it).
 GC_LD   += $(call ld_flag,-Wl$(comma)-no_function_starts)
+# GCC 14 and later: its own library brings 2 KB for nested functions and
+# thread-local variables, which nothing here uses, into every program.
+ifndef SANITIZE
+GC_LD   += $(if $(call cc_flag,-ftrampoline-impl=heap),$(call ld_flag,-nodefaultlibs -lSystem))
+endif
 # System functions are looked up at start, not at their first call: for a
 # target before macOS 12 (make release) that saves about 1.8 KB of stubs.
 # For a later one it saves nothing and the linker warns, so it is left out.
@@ -175,7 +183,7 @@ SOURCES := src/main.c src/config.c src/apikey.c src/util.c src/cJSON.c \
            src/tools/ask_user.c src/tools/ask_user_ui.c src/strpack.c
 OBJECTS := $(SOURCES:%.c=build/obj/%.o)
 
-.PHONY: all clean test test-docs size release dist fuzz fuzz-run fuzz-check FORCE
+.PHONY: all install clean test test-docs size release dist fuzz fuzz-run fuzz-check FORCE
 
 all: $(TARGET)
 
@@ -197,6 +205,9 @@ build/obj/%.o: %.c
 
 # Headers are few; rebuild everything when any changes.
 $(OBJECTS): $(wildcard src/*.h src/tools/*.h) Makefile
+
+install: $(TARGET)
+	@sh scripts/install.sh $(TARGET) "$(DESTDIR)$(PREFIX)/bin/codeosx"
 
 # Every single-architecture binary must stay under 128 KB.
 SIZE_LIMIT := 128000

@@ -62,7 +62,7 @@ Being small means saying no:
   conversation history on disk. Where CodeOSX resolves host names itself
   (SecureTransport), only IPv4.
 - No configuration file: settings are environment variables.
-- One request at a time; tools run one after another.
+- One request at a time. Only `bash` calls in a row run at the same time.
 
 These follow from the goal and the limit. Some could be added if they
 earn their bytes; the [roadmap](../../ROADMAP.md) lists what is

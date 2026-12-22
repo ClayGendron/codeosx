@@ -1735,6 +1735,113 @@ def pty_after_esc_a_failed_turn_takes_nothing_away():
           and three[-1]["content"][-1] == text("last"), "then: %r" % three)
 
 
+def upgrade(tar=None, status=200, cut=0, wrong="", cc="cc", locked=False, by_name=False):
+    """Run `codeosx --upgrade` on a copy of the program, against a server that
+    has the source `tar` (default: a small one, whose Makefile writes a script).
+    Returns the run, the copy's path, whether it is unchanged, and the requests."""
+    import http.server
+    d = tempfile.mkdtemp(prefix="codeosx-up-")
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = os.path.join(d, "codeosx-main")
+    os.makedirs(os.path.join(src, "scripts"))
+    for f in ("install.sh", "upgrade.sh"):
+        shutil.copy(os.path.join(top, "scripts", f), os.path.join(src, "scripts"))
+    with open(os.path.join(src, "Makefile"), "w") as f:
+        f.write("all:\n\tmkdir -p build\n\tprintf '#!/bin/sh\\necho codeosx 9.9\\n' > build/codeosx\n"
+                "\tchmod 755 build/codeosx\n\t%s\n" % (wrong or "true"))
+    subprocess.check_call(["tar", "czf", "s.tgz", "codeosx-main"], cwd=d)
+    with open(os.path.join(d, "s.tgz"), "rb") as f:
+        data = f.read()
+    seen = []
+
+    class Source(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            seen.append((self.path, dict(self.headers)))
+            self.send_response(status)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for i in range(0, len(data) - cut, 100):
+                part = data[i:i + 100]
+                self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+            if not cut:
+                self.wfile.write(b"0\r\n\r\n")
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Source)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    bindir, tmp, fake = (os.path.join(d, n) for n in ("a bin", "t m p", "fake"))
+    for n in (bindir, tmp, fake):
+        os.mkdir(n)
+    prog = os.path.join(bindir, "codeosx")
+    shutil.copy(BINARY, prog)
+    with open(os.path.join(fake, "sudo"), "w") as f:      # what root could do
+        f.write("#!/bin/sh\nchmod 755 '%s'\nexec \"$@\"\n" % bindir)
+    os.chmod(os.path.join(fake, "sudo"), 0o755)
+    if locked:
+        os.chmod(bindir, 0o555)
+    env = dict(os.environ, HOME=d, TMPDIR=tmp, CC=cc, CODEOSX_USE_HTTPS="0",
+               CODEOSX_API_HOST="127.0.0.1", CODEOSX_API_PORT=str(server.server_address[1]),
+               ANTHROPIC_API_KEY="sk-test-0123456789",
+               PATH=":".join([fake] + ([bindir] if by_name else []) + [os.environ["PATH"]]))
+    p = subprocess.run(["codeosx" if by_name else "./codeosx", "--upgrade"], cwd=d if by_name else bindir,
+                       executable=prog, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, timeout=60)
+    server.shutdown()
+    p.out, p.err = p.stdout.decode("utf-8", "replace"), ""
+    with open(prog, "rb") as f, open(BINARY, "rb") as g:
+        same = f.read() == g.read()
+    check(os.listdir(tmp) == [] and os.listdir(bindir) == ["codeosx"], "nothing left behind", p)
+    check(all("api" not in k.lower() and "sk-test" not in v for _, h in seen for k, v in h.items()),
+          "the key is not sent to GitHub: %r" % seen)
+    now = subprocess.run([prog, "-v"], stdout=subprocess.PIPE).stdout.decode()
+    check(same or now == "codeosx 9.9\n", "the new program runs: %r" % now, p)
+    shutil.rmtree(d)
+    return p, same, seen
+
+
+@test
+def upgrade_replaces_the_program():
+    for how in ({}, {"by_name": True}, {"locked": True}):
+        p, same, seen = upgrade(**how)
+        check(p.returncode == 0 and not same and "This is now codeosx 9.9." in p.out, "%r" % how, p)
+        check([r[0] for r in seen] == ["/ClayGendron/codeosx/tar.gz/refs/heads/main"], "%r" % seen)
+        check(("sudo may ask" in p.out) == bool(how.get("locked") and os.getuid()), "%r" % how, p)
+
+
+@test
+def upgrade_that_fails_leaves_the_program():
+    for how, said, asked in (({"status": 404}, "GitHub answered with status 404", 1),
+                             ({"cut": 200}, "Error: ", 1),
+                             ({"wrong": "echo oh dear; false"}, "oh dear", 1),
+                             ({"cc": "no-such-cc"}, "Not installed, or not working: cc", 0)):
+        p, same, seen = upgrade(**how)
+        check(p.returncode == 1 and same and said in p.out and len(seen) == asked, "%r" % how, p)
+
+
+@test
+def make_install_puts_the_program_in_place():
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    d = tempfile.mkdtemp(prefix="codeosx-in-")
+    dest = os.path.join(d, "a b", "bin", "codeosx")
+    for _ in range(2):          # (the second time over the first)
+        out = subprocess.check_output(["sh", os.path.join(top, "scripts", "install.sh"), BINARY, dest])
+        check(out.decode() == "Installed %s\n" % dest and os.listdir(os.path.dirname(dest)) == ["codeosx"], repr(out))
+        check(subprocess.check_output([dest, "-v"]).startswith(b"codeosx "), "it runs")
+    plan = subprocess.check_output(["make", "-n", "-o", "build/codeosx", "install", "PREFIX=/x y"], cwd=top).decode()
+    check('scripts/install.sh build/codeosx "/x y/bin/codeosx"' in plan, plan)
+    if os.getuid():
+        os.chmod(os.path.dirname(dest), 0o555)
+        p = subprocess.run(["sh", os.path.join(top, "scripts", "install.sh"), BINARY, dest], stderr=subprocess.PIPE)
+        os.chmod(os.path.dirname(dest), 0o755)
+        check(p.returncode == 1 and b"sudo make install" in p.stderr, repr(p.stderr))
+    shutil.rmtree(d)
+
+
 @test
 def pty_paste_and_keys_that_come_in_parts():
     """Slowly, or with a signal in the middle: a paste stays one text that is not
