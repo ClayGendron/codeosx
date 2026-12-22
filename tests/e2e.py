@@ -632,6 +632,24 @@ def max_tokens_with_tool_use_not_run():
 
 
 @test
+def three_cut_off_replies_in_a_row_stop_the_turn():
+    """Not three in all: a call that ran starts the count again. What was sent
+    stays, and the next message goes on from there."""
+    cut = lambda i: msg([tool("bash", {"command": "touch cut"}, "c%d" % i)], "max_tokens")
+    ran = msg([tool("bash", {"command": "echo ran"}, "r1")], "tool_use")
+    r = Run([cut(1), cut(2), ran, cut(3), cut(4), cut(5), msg([text("Fine.")])], prompt=None,
+            stdin=b"go\nsmaller\n")
+    check(len(r.requests) == 7 and not os.path.exists(r.path("cut")), "%d requests" % len(r.requests), r)
+    check(r.err.count("Stopped after three replies in a row") == 1 and "Fine." in r.out, "stops, goes on", r)
+    last = r.requests[6][1]["messages"][-1]["content"]
+    check(last[0]["tool_use_id"] == "c5" and last[-1]["text"] == "smaller", "kept: %r" % last, r)
+    r.cleanup()
+    r = Run([cut(1), cut(2), cut(3)])
+    check(r.code == 1 and len(r.requests) == 3, "-p: exit status 1", r)
+    r.cleanup()
+
+
+@test
 def pause_turn_resends():
     r = Run([msg([text("part one")], "pause_turn"), msg([text("part two")])])
     check(len(r.requests) == 2, "resent", r)

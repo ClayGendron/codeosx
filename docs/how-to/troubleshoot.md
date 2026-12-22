@@ -359,6 +359,13 @@ Rephrase the request. Without
 request to another model; this message means none answered. Without a
 category: `The model declined to continue with this request.`
 
+### `Stopped after three replies in a row were cut off at max_tokens. Send a message to continue, or raise CODEOSX_MAX_TOKENS.`
+
+The model kept writing a tool call longer than one reply can be, such as
+a very large file, and none of those calls ran. The conversation is kept.
+Ask for smaller steps, or start CodeOSX with a higher
+`CODEOSX_MAX_TOKENS` (at most 128000). With `-p` the exit status is 1.
+
 ### `[interrupted]`
 
 Interrupted: you pressed Ctrl-C. A command that was running was killed. If no tool

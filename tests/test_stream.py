@@ -294,55 +294,47 @@ def three_calls():
 
 
 @stest
-def calls_are_listed_as_they_are_written():
-    """Each call is on the screen once the model has written it, before the next
-    one is; they run once the whole reply is in. The spinner between them is
-    its phrase alone: no other label, no seconds. A lone call is not listed."""
+def calls_are_shown_once_when_they_run():
+    """While the model writes its calls there is only the spinner's phrase: no
+    call, no other label, no seconds. Then each is shown once, with its output."""
     m = msg([text("Three things.")] + three_calls(), "tool_use")
     opt = {"seed": 7, "stall": 2.3}
     ev = [e[0] for e in sse_mock.message_events(m["json"], opt)]
     opt["stall_at"] = [i for i, e in enumerate(ev) if e == "content_block_start"][3] + 2
-    out, reqs = e2e.run_pty_keys(
-        [sse(m, **opt), msg([text("One."), tool("bash", {"command": "echo solo"}, "toolu_4")],
-                            "tool_use"), msg([text("All done.")])], [], e2e.ui_env())
+    out, reqs = e2e.run_pty_keys([sse(m, **opt), msg([text("All done.")])], [], e2e.ui_env())
     plain = e2e.last_states(out)
-    frames = re.findall(r"\r(\* [A-Z][^\r\x1b]*)", re.sub(r"\x1b\[0?m", "", out.split("Bash echo out2", 2)[-1]
-                                                          .split("Bash echo out3")[0]))
+    waiting = re.sub(r"\x1b\[0?m", "", out.split("Three things.")[1].split("Bash")[0])
+    frames = re.findall(r"\r(\* [A-Z][^\r\x1b]*)", waiting)
     check(len(frames) >= 10 and all(re.match(r"\* [A-Z][A-Za-z ]+ [-|/\\]$", f) for f in frames),
-          "waiting under the first two, phrase only:\n" + repr(frames))
-    check("Preparing" not in out, "no other label:\n" + repr(out))
-    check("Three things.\n\n\u00b7 Bash echo out1\n\u00b7 Bash echo out2\n\u00b7 Bash echo out3\n\n"
-          "\u2022 Bash echo out1\n  | out1\n\n\u2022 Bash echo out2\n  | out2\n\n"
-          "\u2022 Bash echo out3\n  | out3\n\n" in plain, "listed, then run:\n" + plain)
-    check("One.\n\n\u2022 Bash echo solo\n  | solo\n\n" in plain, "a lone call, once:\n" + plain)
+          "waiting, two calls written, phrase only:\n" + repr(frames))
+    check("Three things.\n\n\u2022 Bash echo out1\n  | out1\n\n\u2022 Bash echo out2\n  | out2\n\n"
+          "\u2022 Bash echo out3\n  | out3\n\nAll done." in plain, "once each:\n" + plain)
+    check(plain.count("Bash") == 3, "nothing twice:\n" + plain)
 
 
 @stest
-def listed_calls_of_a_broken_reply_never_run():
-    """The connection drops after two whole calls: they were shown but do not
-    run. With no text shown the request is sent again, and the list too."""
+def calls_of_a_broken_reply_are_not_shown():
+    """The connection drops after two whole calls: they do not run and are not
+    shown. With no text shown the request is sent again."""
     whole = msg(three_calls(), "tool_use")
     texted = msg([text("First.")] + three_calls(), "tool_use")
     for m, tries in ((texted, 1), (whole, 2)):
         ev = [e[0] for e in sse_mock.message_events(m["json"], {"seed": 7})]
-        cut = [i for i, e in enumerate(ev) if e == "content_block_stop"][-1]
-        out, reqs = e2e.run_pty_keys([sse(m, seed=7, cut_at=cut), whole, msg([text("All done.")])],
+        end = [i for i, e in enumerate(ev) if e == "content_block_stop"][-1]
+        out, reqs = e2e.run_pty_keys([sse(m, seed=7, cut_at=end), whole, msg([text("All done.")])],
                                      [], e2e.ui_env())
         plain = e2e.last_states(out)
-        two = "\u00b7 Bash echo out1\n\u00b7 Bash echo out2\n\n"
-        check(two in plain, "listed, a blank line below:\n" + plain)
         if tries == 1:
-            check("nothing was" in plain and "\u2022" not in plain and len(reqs) == 1,
-                  "not run, not sent again:\n" + plain)
+            check("First.\n\nError: " in plain and "nothing was" in plain, "one blank line:\n" + plain)
+            check("Bash" not in out and len(reqs) == 1, "not shown, not sent again:\n" + plain)
         else:
-            check("Retrying" in plain.split(two)[1] and plain.count("\u2022 Bash echo out1") == 1
-                  and len(reqs) == 3, "sent again, run once:\n" + plain)
+            check("Bash" not in plain.split("Retrying")[0] and plain.count("Bash echo out1\n") == 1
+                  and plain.count("Bash") == 3 and len(reqs) == 3, "sent again, shown once:\n" + plain)
 
 
 @stest
-def listed_calls_leave_nothing_behind():
-    """After a list, an error has one blank line above it, also when text came
-    between the calls, and a call of a failed try is not listed later on."""
+def an_error_after_calls_has_one_blank_line_above():
+    """Also when text came between the calls, and after a retry."""
     fail = {"status": 500, "json": {"type": "error", "error": {"type": "api_error", "message": "boom"}}}
     a, b, c = three_calls()
     ev = lambda m, name, k: [i for i, e in enumerate(sse_mock.message_events(m["json"], {"seed": 7}))
@@ -350,14 +342,13 @@ def listed_calls_leave_nothing_behind():
     m = msg([a, text("Some words."), b, c], "tool_use")
     out, reqs = e2e.run_pty_keys([sse(m, seed=7, cut_at=ev(m, "content_block_stop", 2))], [], e2e.ui_env())
     plain = e2e.last_states(out)
-    check(re.search(r"\u00b7 Bash echo out1\n\nSome words\.\n\nError: ", plain), "one blank line:\n" + plain)
+    check("Some words.\n\nError: " in plain and "Bash" not in out, "one blank line:\n" + plain)
     m = msg([a, b], "tool_use")
     out, reqs = e2e.run_pty_keys([sse(m, seed=7, error_at=ev(m, "content_block_stop", 1) + 1), fail],
                                  [], e2e.ui_env(CODEOSX_MAX_RETRIES="1"))
     plain = e2e.last_states(out)
-    check(re.search(r"\u00b7 Bash echo out1\n\u00b7 Bash echo out2\n\n  [^\n]*overloaded_error[^\u00b7]*"
-                    r"Retrying in \d+s \(attempt 2 of 2\)\.\.\.\n\nError: ", plain) and len(reqs) == 2
-          and plain.count("Bash echo out2") == 1, "not listed again:\n" + plain)
+    check(re.search(r"overloaded_error[^\u2022]*Retrying in \d+s \(attempt 2 of 2\)\.\.\.\n\nError: ", plain)
+          and "Bash" not in out and len(reqs) == 2, "after a retry:\n" + plain)
 
 
 def main():

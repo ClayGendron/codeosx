@@ -138,12 +138,6 @@ int spinner_clear(void)
     return 1;
 }
 
-void spinner_space(void)
-{
-    if (!g_spin_blank) putchar('\n');
-    g_spin_blank = 1;
-}
-
 int spinner_blank(void)
 {
     int b = g_spin_blank;

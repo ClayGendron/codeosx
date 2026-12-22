@@ -30,12 +30,11 @@ is a faithful record of the session.
   cells if it would be wider than prose.
 - **The spinner** is one line, redrawn in place with a carriage return,
   and replaced by the reply when it starts. Nothing above it moves.
-- **Tool calls** are listed one by one as the model writes them, so a
-  reply with five calls does not look stuck until the fifth is written.
-  None of them runs before the reply is complete: it can still be cut
-  off or refused, and then its calls must not run. Because a line that
-  scrolled past cannot be updated, each call gets a second line, with
-  its result, when it runs. A call alone in its reply needs only one.
+- **Tool calls** are shown once each, when they run. None runs before the
+  reply is complete: it can still be cut off or refused, and then its
+  calls must not run. Until then only the spinner turns. (Listing the
+  calls as they are written was tried. A line that scrolled past cannot
+  be updated, so every call was there twice.)
 - **Tool lines** are redrawn in place only while the tool runs (a
   spinner turns at the end of the line), then left alone. The command's output, diff or error
   goes below. What is printed cannot be expanded later, so the limits

@@ -93,7 +93,8 @@ always holds the full id.
   `tool_use` runs the tools and sends the results, all in one user
   message. `pause_turn` sends the conversation back as it is.
   `max_tokens` with tool calls runs none of them and asks the model to
-  retry in smaller steps; without tool calls it prints a note.
+  retry in smaller steps, and the third such reply in a row stops the
+  turn with an error; without tool calls it prints a note.
   `refusal` runs no tools, does not add the reply to the conversation
   (the turn is handled as for any failure: forgotten if no tool ran
   yet, else cut back to the last tool results), and reports

@@ -73,7 +73,7 @@ Any other argument, or `-p` or `-m` as the last argument, prints
 | Status | When |
 |---|---|
 | 0 | `-p` finished; `-v`, `-h`, `--system-prompt`; `--logout` removed the key or there was none; an interactive session ended with `/quit`, `/exit`, Ctrl-D or Ctrl-C twice. |
-| 1 | A configuration error (an invalid `CODEOSX_*` value, a malformed `ANTHROPIC_API_KEY`), no API key, no usable HTTPS provider at startup, `--logout` could not delete the file, or with `-p`: the request failed (an API error, a network error, a refusal, the tool round limit). |
+| 1 | A configuration error (an invalid `CODEOSX_*` value, a malformed `ANTHROPIC_API_KEY`), no API key, no usable HTTPS provider at startup, `--logout` could not delete the file, or with `-p`: the request failed (an API error, a network error, a refusal, three replies in a row cut off at `max_tokens`). |
 | 2 | An unknown option, an unknown model name, `-p` without a prompt or `-m` without a name. |
 | 130 | With `-p`: interrupted with Ctrl-C. |
 

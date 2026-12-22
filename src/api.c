@@ -92,7 +92,7 @@ static int retry_wait(int attempt, long retry_after, const char *err)
     long wait_ms = backoff_ms(attempt, retry_after);
     char note[1024];
 
-    tool_display_replied();     /* the message goes where the spinner was */
+    spinner_stop();             /* the message goes where the spinner was */
     if (!spinner_blank()) putchar('\n');
     fflush(stdout);
     snprintf(note, sizeof(note), "  %.800s\n  Retrying in %lds (attempt %d of %d)...\n",
@@ -204,8 +204,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
         /*
          * Retry only while no text reached the screen: tools never run from
          * an incomplete stream, so the only cost of a late retry would be
-         * duplicated text. We surface the error instead. (Calls listed by
-         * then are listed again; they are one line each.)
+         * duplicated text. We surface the error instead.
          */
         if (ms.shown && retry) {
             size_t n = strlen(err);

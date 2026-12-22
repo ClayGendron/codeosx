@@ -20,6 +20,20 @@
 
 ---
 
+## 2026-12-22: A tool call is shown once, when it runs
+
+**Decision**: While the model writes tool calls only the spinner shows. When the reply is complete
+the calls run in order, each on one line that becomes the finished line, with its output below.
+**Rationale**: Calls listed as they were written showed up again when they ran, and the second time
+is the one that matters. The user found the double lines worse than the wait.
+**Alternatives Considered**: Keeping the list for long replies only (still double); running each
+call as soon as it is written (it would run calls of replies that then fail).
+**Trade-offs**: A reply with many or long calls shows only the spinner until it is written.
+**Testing**: `calls_are_shown_once_when_they_run`, `calls_of_a_broken_reply_are_not_shown`
+**Status**: Active
+
+---
+
 ## 2026-12-22: No limit on tool calls
 
 **Decision**: A turn goes on until a reply has no tool calls. `CODEOSX_MAX_ITERATIONS` (50 rounds) is
@@ -28,10 +42,14 @@ gone.
 user sees every call and can press Ctrl-C.
 **Alternatives Considered**: A higher limit, or a limit only for `-p`: both cut off real work sooner
 or later.
+**The exception**: Three replies in a row cut off at `max_tokens` in a tool call stop the turn. None
+of those calls ran, each reply can cost the whole `CODEOSX_MAX_TOKENS`, and with `-p` nobody may be
+watching. A reply whose calls run starts the count again, so long work is not cut off.
 **Trade-offs**: A `-p` run that goes in circles costs tokens until somebody stops it. A turn can now
 be summarised many times, so messages before a summary are freed during the turn too, once a tool has
 run (from then on no rollback goes back past it).
-**Testing**: `no_limit_on_tool_calls`, `compaction_twice_in_one_turn`
+**Testing**: `no_limit_on_tool_calls`, `compaction_twice_in_one_turn`,
+`three_cut_off_replies_in_a_row_stop_the_turn`
 **Status**: Active
 
 ---
@@ -199,8 +217,7 @@ connection means that none of the calls may run.
 runs calls of replies that then fail); filling in the listed lines with results (the cursor would
 have to go up).
 **Trade-offs**: With two or more calls in a reply, each call's header is printed twice.
-**Testing**: `calls_are_listed_as_they_are_written`, `listed_calls_of_a_broken_reply_never_run`
-**Status**: Active
+**Status**: Superseded by 2026-12-22 ("A tool call is shown once, when it runs")
 
 ---
 

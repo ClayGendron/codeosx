@@ -19,9 +19,6 @@ void spinner_stop(void);
 /* The last random phrase, right here: no blank line is made above it. */
 void spinner_again(void);
 
-/* Print a blank line unless one is above, and have spinner_blank say so. */
-void spinner_space(void);
-
 /*
  * 1 if the last spinner_stop left the cursor under a blank line (asking
  * clears it, and any spinner start does): output after it adds none.

@@ -55,8 +55,6 @@ static int g_after_tool = 0;    /* the last line out was a tool's */
 int tool_display_top = 0;
 static int g_talk = 0;          /* the current call talks to the terminal */
 static strbuf_t g_live;         /* the live header the spinner draws */
-static int g_written = 0;       /* it is a call just written, not yet running */
-static int g_listed = 0;        /* calls of this reply are listed above */
 static strbuf_t g_show;         /* the last call, uncut (/show) */
 static int g_full = 0;          /* 1: building g_show, nothing is cut */
 static int g_cut = 0;           /* g_show reached SHOW_MAX */
@@ -819,54 +817,6 @@ static void td_live(const char *tool, const cJSON *input)
     td_glyph(&g_live, G_WAIT);
     td_header(&g_live, tool, input, sum, sw, -1.0, td_width() - 2 - SPINNER_COLS);
     if (g_live.data != NULL) spinner_line(g_live.data);
-}
-
-/* The call just written, for good, on the line it is on. */
-static void td_list(void)
-{
-    strbuf_t o;
-
-    spinner_stop();
-    spinner_blank();                    /* that line is used up */
-    strbuf_init(&o);
-    if (g_live.data == NULL) {
-        ;
-    } else if (td_cols(g_live.data, g_live.len, PUT_STRIP) <= td_width()) {
-        strbuf_append(&o, g_live.data, g_live.len);
-    } else {                            /* the window is narrower now */
-        td_put(&o, g_live.data, g_live.len, td_width(), 0, PUT_STRIP);
-    }
-    strbuf_appends(&o, "\n");
-    td_flush(&o);
-    g_written = 0;
-    g_listed = 1;
-}
-
-void tool_display_block(int index)
-{
-    if (index == 0) {                   /* a new reply (or one tried again) */
-        g_written = g_listed = 0;
-    } else if (g_written) {
-        td_list();
-        spinner_again();
-    }
-}
-
-void tool_display_written(const char *tool, const cJSON *input)
-{
-    if (!spinner_usable()) return;
-    td_live(tool, input);
-    g_written = 1;
-}
-
-void tool_display_replied(void)
-{
-    spinner_stop();
-    if (g_listed) {
-        if (g_written) td_list();
-        spinner_space();
-    }
-    g_written = g_listed = 0;
 }
 
 void tool_display_start(const char *tool, const cJSON *input, int talk)

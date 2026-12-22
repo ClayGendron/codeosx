@@ -37,12 +37,13 @@ make CFLAGS=-Werror && make size && make test
 **Allowed** (GNU C89 extensions):
 - `inline` keyword
 - POSIX functions (termios, ioctl, etc. for terminal control)
-- `//` comments (optional, but `/* */` preferred for consistency)
 
 **Still Forbidden** (strict C89 rules):
+- `//` comments (use `/* */`)
 - Mid-block declarations (declare at function start only)
 - `long long` type
 - `for (int i = 0; ...)` initialization
 
-**Always**: Test immediately, commit frequently, update CHANGELOG.md, and update docs/ for
-anything user-visible (`make test` checks the docs against the code)
+**Always**: Test immediately, keep commits small and commit only when asked, update
+CHANGELOG.md, and update docs/ for anything user-visible (`make test` checks the docs against
+the code)

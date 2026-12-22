@@ -457,9 +457,9 @@ static int build_frame(agent_t *ag)
 static void on_stream_block_start(void *ctx, int index, const char *type)
 {
     (void)ctx;
-    tool_display_block(index);
+    (void)index;
     if (strcmp(type, "tool_use") == 0) {
-        /* Tool input can take a while to stream (e.g. a whole file). */
+        /* It can take a while to stream; the call is shown when it runs. */
         spinner_start(NULL);
     } else if (strcmp(type, "compaction") == 0) {
         spinner_start("Compacting context");
@@ -478,18 +478,12 @@ static void on_stream_text(void *ctx, int index, const char *text, size_t len)
     md_stream_feed(text, len);
 }
 
-static void on_stream_block_stop(void *ctx, int index, const char *type, const cJSON *block)
+static void on_stream_block_stop(void *ctx, int index, const char *type)
 {
-    const char *name = json_str(block, "name");
-
     (void)ctx;
     (void)index;
     md_stream_end();
-    if (strcmp(type, "tool_use") == 0) {
-        tool_display_written(name ? name : "", cJSON_GetObjectItem(block, "input"));
-    } else if (strcmp(type, "compaction") == 0) {
-        spinner_again();
-    }
+    if (strcmp(type, "compaction") == 0) spinner_again();
 }
 
 static const ms_callbacks_t DISPLAY = {
@@ -785,6 +779,7 @@ int agent_run(agent_t *ag, const char *user_text)
     int mark;
     int tools_ran = 0;
     int refused = 0;
+    int cuts = 0;               /* replies in a row cut off in a tool call */
     int rc;
     int flags;
     int stop;
@@ -802,12 +797,12 @@ int agent_run(agent_t *ag, const char *user_text)
     ag->forgot = 0;
     tool_display_reset();       /* the user's message is above */
 
-    for (;;) {                  /* until the model is done, or Ctrl-C */
+    for (;;) {                  /* until the model is done or stuck, or Ctrl-C */
         if (tools_ran && transcript_last_is_user(t)) transcript_forget(t);
         /* A blank line below the user's message, or the tool calls */
         spinner_start(NULL);
         rc = call_api(ag, &resp, &flags);
-        tool_display_replied();
+        spinner_stop();
         if (rc != AGENT_OK) {
             goto fail;
         }
@@ -865,12 +860,18 @@ int agent_run(agent_t *ag, const char *user_text)
             stop = -1;
         } else {
             msg = run_tools(ag, content, NULL, &stop, &tools_ran);
+            cuts = 0;
         }
         cJSON_Delete(resp);
         if (msg != NULL && transcript_add_user(ag, msg) != 0) {
             goto fail;
         }
         if (stop < 0) {
+            if (++cuts == 3) {      /* it may never end; the next message goes on from here */
+                return set_error(ag, "Stopped after three replies in a row were cut off at "
+                                 "max_tokens. Send a message to continue, or raise "
+                                 "CODEOSX_MAX_TOKENS.");
+            }
             print_note("[response cut off at max_tokens; asking the model to retry "
                        "in smaller steps]");
             tool_display_reset();

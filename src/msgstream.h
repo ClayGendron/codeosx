@@ -34,8 +34,7 @@ typedef struct {
     void (*on_block_start)(void *ctx, int index, const char *type);
     /* A text_delta; text is NUL-terminated, len > 0. */
     void (*on_text)(void *ctx, int index, const char *text, size_t len);
-    /* The block is whole (not called if its tool input did not parse). */
-    void (*on_block_stop)(void *ctx, int index, const char *type, const cJSON *block);
+    void (*on_block_stop)(void *ctx, int index, const char *type);
     void *ctx;
 } ms_callbacks_t;
 

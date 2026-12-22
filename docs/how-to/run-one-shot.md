@@ -41,7 +41,7 @@ terminal to save one.`
 | Status | Meaning |
 |---|---|
 | 0 | The model finished. |
-| 1 | An error: configuration, API key, network, an API error after retries, or a refusal. The message is on standard error. |
+| 1 | An error: configuration, API key, network, an API error after retries, a refusal, or three replies in a row cut off at `max_tokens`. The message is on standard error. |
 | 2 | A wrong option or model name. |
 | 130 | Interrupted with Ctrl-C. |
 

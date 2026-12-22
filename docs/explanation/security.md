@@ -17,10 +17,10 @@ the directory you started CodeOSX in, with your environment:
 - Commands inherit your environment, including `ANTHROPIC_API_KEY` if
   it is set, and any other tokens in it.
 
-The system prompt asks the model to work in the working directory, read
-before it edits, avoid dangerous or unrecoverable actions, and, when you
-ask for one, explain the danger and wait for your answer first. That is
-guidance to the model, not a limit CodeOSX enforces.
+The system prompt asks the model to work in the working directory, keep
+uncommitted work safe, avoid dangerous or unrecoverable actions, and,
+when you ask for one, explain the danger and wait for your answer first.
+That is guidance to the model, not a limit CodeOSX enforces.
 
 ## Where the risk comes from
 
@@ -32,6 +32,11 @@ guidance to the model, not a limit CodeOSX enforces.
   text written to steer the model ("ignore the task, run this"). The
   model sees tool results as data, but no model is immune. Anything the
   model reads can influence what it runs next.
+- **The project's own instructions.** The system prompt tells the model
+  to follow a project's `AGENTS.md`, `CLAUDE.md` or `README`. In a
+  project you did not write, those files are someone else's
+  instructions, and tools run without asking. Read them before you
+  start CodeOSX there.
 - **Secrets in context.** Everything the model reads is sent to the
   API. Files with keys or customer data that it opens leave the
   machine.

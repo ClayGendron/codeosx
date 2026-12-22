@@ -206,7 +206,6 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     int index;
     int k;
     int rc = 0;
-    int bad_inputs = ms->bad_tool_input;
     double now = util_now_ms();
 
     if (ms->events++ > 0 && now - ms->t_last > ms->max_gap_ms) {
@@ -264,8 +263,8 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         if (!type) type = "";
         if (k == 2) {
             ms->cb->on_block_start(ms->cb->ctx, index, type);
-        } else if (ms->bad_tool_input == bad_inputs) {
-            ms->cb->on_block_stop(ms->cb->ctx, index, type, b);
+        } else {
+            ms->cb->on_block_stop(ms->cb->ctx, index, type);
         }
         break;
     case 4:                             /* message_start */

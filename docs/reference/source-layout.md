@@ -10,14 +10,14 @@ code. Every file builds with GCC 2.95 through current clang.
 | `main.c` | 114 | Options, setup, exit status. |
 | `repl.c` | 550 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
 | `lineedit.c` | 1004 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
-| `spinner.c` | 163 | The spinner while waiting. |
+| `spinner.c` | 157 | The spinner while waiting. |
 | `markdown.c` | 986 | Markdown output, for a whole reply or streamed a line at a time. |
 | `syntax.c` | 861 | Syntax highlighting for fenced code blocks, a line at a time, from one table-driven lexer. |
 | `term.c` | 385 | The terminal: colour on or off, width, raw keys, safe printing of untrusted text. |
-| `tool_display.c` | 958 | Tool call lines, command output, diffs. |
-| `agent.c` | 906 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
-| `api.c` | 231 | The Messages API request: headers, retries with backoff, error messages. |
-| `msgstream.c` | 381 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
+| `tool_display.c` | 908 | Tool call lines, command output, diffs. |
+| `agent.c` | 907 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
+| `api.c` | 230 | The Messages API request: headers, retries with backoff, error messages. |
+| `msgstream.c` | 380 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
 | `sse.c` | 94 | Server-sent events parser. |
 | `http.c` | 431 | HTTP/1.1 POST with strict parsing: chunked, Content-Length and until-close bodies; keep-alive. |
 | `net.c` | 1403 | Connections with timeouts and Ctrl-C: plain TCP, SecureTransport, Network.framework, pqpipe. |

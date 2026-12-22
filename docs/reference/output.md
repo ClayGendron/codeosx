@@ -57,25 +57,11 @@ reply cannot move the cursor or change the terminal.
 
 ## Tool calls
 
-The model often makes several calls in one reply. Each is listed as
-soon as the model has written it, behind a dim `·`, with the spinner
-below while the next one is written. They run, in order, once the whole
-reply is in:
-
-```
-· Read hello.c
-· Bash make test
-
-• Read hello.c  7 lines
-
-• Bash make test  2.1s
-  | all tests passed
-```
-
-A call that is alone in its reply is not listed: it shows on the line
-where it then runs. A list without results below it was not run: the
-reply was refused, cut off or interrupted. In a pipe or with
-`TERM=dumb` there is no list, only the calls as they finish.
+While the model writes its calls there is only the spinner. When the whole
+reply is in, the calls run in order, and each is shown once. While a call
+runs, its line has a dim `·` in front and a spinner at the end. When the
+call is done, the finished line takes its place, with the output below. In
+a pipe or with `TERM=dumb` a call is shown when it is done.
 
 A call that ran is one header line, then sometimes a block under it:
 

@@ -43,12 +43,12 @@ static void cb_text(void *ctx, int index, const char *text, size_t len)
     fuzz_buf_add(&r->calls, text, len);
 }
 
-static void cb_stop(void *ctx, int index, const char *type, const cJSON *block)
+static void cb_stop(void *ctx, int index, const char *type)
 {
     cbrec_t *r = (cbrec_t *)ctx;
     char tmp[32];
 
-    FUZZ_ASSERT(type != NULL && cJSON_IsObject(block));
+    FUZZ_ASSERT(type != NULL);
     sprintf(tmp, "E%d:", index);
     fuzz_buf_adds(&r->calls, tmp);
     fuzz_buf_adds(&r->calls, type);

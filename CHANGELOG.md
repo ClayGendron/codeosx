@@ -33,7 +33,8 @@ Nothing has been released yet. This is the state of the tree.
 
 ### Agent and API
 - No limit on tool calls: a turn goes on until the model is done or you press Ctrl-C.
-  `CODEOSX_MAX_ITERATIONS` (50 rounds) is gone.
+  `CODEOSX_MAX_ITERATIONS` (50 rounds) is gone. Only three replies in a row cut off at
+  `max_tokens` in a tool call stop a turn: the model could try the same again without end.
 - The system prompt tells the model to follow a project's AGENTS.md, CLAUDE.md or README, to
   keep uncommitted work safe, to take instructions only from you and those files, and to say
   what it could not check.
@@ -88,8 +89,8 @@ Nothing has been released yet. This is the state of the tree.
   goes), in the normal text colour, sits a blank line below your message, or below the tool
   calls, and stays until what comes next (the reply, a tool line, an error) takes its place.
   The cursor never moves up for it. It is only the phrase: no seconds.
-- Several tool calls in one reply are listed (`· Bash make`) one by one as the model writes
-  them, not all at once at the end; they still run only when the whole reply is in.
+- A tool call is shown once, when it runs, with its output below it when it is done. While the
+  model writes its calls there is only the spinner.
 - Tool calls are one line each: a status glyph (`•` done, `x` failed, `?` asks you), the tool, its
   target and a summary, cut to fit. While it runs a spinner is at the end of the line, which is
   redrawn in place. Under it, as wide as the window: a command's output (20 lines, or the first 5
