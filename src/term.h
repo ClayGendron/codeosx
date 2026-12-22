@@ -97,7 +97,8 @@ extern volatile int term_resumed;
 /*
  * The line editor starting: fill *orig with the terminal as it was before
  * term_echo(0) (or as it is now) and take over restoring it. The keys
- * typed meanwhile stay unread and unechoed. Returns 0 or -1.
+ * typed meanwhile stay unread and unechoed. Returns 1 if echo was off, 0 if
+ * not, or -1.
  */
 struct termios;
 int term_echo_handoff(struct termios *orig);

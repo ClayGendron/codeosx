@@ -8,7 +8,6 @@
 #include "ask_user_ui.h"
 #include "../compat.h"
 #include "../strpack.h"
-#include "strpack.h"
 
 #include <stdio.h>
 #include <unistd.h>
@@ -30,7 +29,7 @@ static void tool_ask(const cJSON *input, const config_t *config, tool_result_t *
     }
     if (ask_run(&state) != 0) {
         ask_free(&state);
-        tool_error(out, str_get(S_M_ASK_DECLINED));
+        tool_error(out, str_get(util_interrupted() ? S_M_CANCELED : S_M_ASK_DECLINED));
         return;
     }
     text = ask_answers_text(&state);

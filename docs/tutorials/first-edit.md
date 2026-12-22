@@ -99,7 +99,7 @@ model remembers what it did:
 ```
 
 Watch the tool calls again. If the model goes in a direction you do
-not want, press Ctrl-C: it stops, and a command that was running is
+not want, press Esc: it stops, and a command that was running is
 killed. Then say what you want instead.
 
 ## 5. Undo

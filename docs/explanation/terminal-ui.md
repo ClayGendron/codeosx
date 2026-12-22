@@ -52,7 +52,8 @@ is a faithful record of the session.
 - **A job that ends** wakes the model: the note and the reply are printed
   above the prompt, and what you were typing stays in it.
 - **`ask`** asks in plain numbered lines, wrapped like a reply,
-  and you type the answer as a normal line. There is no menu that redraws.
+  and you type the answer with the same keys as a message. There is no
+  menu that redraws.
 - **The prompt** is a plain `> `, with no box or rules around it, always
   the last thing on the screen. What you send turns grey where you typed
   it.

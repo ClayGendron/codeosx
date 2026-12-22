@@ -199,7 +199,7 @@ Lines CodeOSX adds itself, on standard output:
 
 | Note | Meaning |
 |---|---|
-| `[interrupted]` | You pressed Ctrl-C during a reply. |
+| `[interrupted]` | You [stopped the model](interactive.md#stopping-the-model) with Esc. |
 | `[Background job N ended with exit code N; output in PATH]`, `[Background job N was killed by signal N; output in PATH]` | A [background job](tools.md#background-jobs) ended. Shown after a tool call, in place of an empty prompt (the model's reply to it follows), or below your next message; the model gets the same line. Several that ended together follow each other without blank lines. |
 | `[answered by MODEL (server-side fallback)]` | The requested model declined and the API answered with another model (`CODEOSX_FALLBACKS`). |
 | `[context compacted: N input tokens summarised]` | The API summarised older turns (`CODEOSX_COMPACT_AT`). |

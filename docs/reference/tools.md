@@ -119,15 +119,16 @@ Run a shell command and return its output and exit code.
 - Standard input is `/dev/null`, so a command that waits for input
   gets end of file instead of hanging. Standard output and standard
   error go to one pipe, in the order written.
-- The command runs in its own process group. On Ctrl-C the whole group
+- The command runs in its own process group. On Esc or Ctrl-C the whole group
   gets `SIGTERM`, then, after at most one second, `SIGKILL`.
 - A command that is still running after 60 seconds (`CODEOSX_BASH_WAIT`)
   is not killed: it goes on as a background job (below), and the call
   returns. There is no other time limit.
 - The result keeps the first 40 KB and the last 40 KB of output, with
   `[... N bytes omitted ...]` between them, then one last line:
-  `[Exit code N]`, `[Killed by signal N]`, `[Interrupted by the user]` or
-  the line of a background job. No output gives `(no output)`.
+  `[Exit code N]`, `[Killed by signal N]`, `[The human canceled this tool
+  call]` (for a `!COMMAND`, `[The human canceled this command]`) or the line
+  of a background job. No output gives `(no output)`.
 - When the shell exits, CodeOSX waits at most 0.25 seconds more for
   output, then returns. A `server &` that keeps the output open cannot
   hang it, but is on its own: it is not a job, and it stops when it next
@@ -154,7 +155,7 @@ them has ended.
 - The commands can get in each other's way, as two `git` commands do that
   both need the index. The model is told to put commands that depend on
   each other or change the same files in one call, joined with `&&`.
-- Ctrl-C stops all of them at once. One that had already ended keeps its
+- Esc stops all of them at once. One that had already ended keeps its
   result.
 - The time until a command becomes a job counts from its own start.
 
@@ -183,9 +184,10 @@ output and exit code.
   with it as the message, followed by
   `[The note above was sent by CodeOSX, not by the user.]`. The result of
   the call that made the job ends with `. You will be woken when it ends]`. If
-  that turn fails or you interrupt it, the note goes along with your next
+  that turn fails, the note goes along with your next
   message (so does the output of a `!COMMAND`).
-- The note waits for your next message, and starts no turn, when the job
+- The note waits for your next message, and starts no turn, when you
+  stopped the model with Esc and have sent nothing since, when the job
   was stopped with `SIGTERM`, and without the line editor (a pipe,
   `TERM=dumb`).
 - All this holds for your own `!COMMAND` too.
@@ -231,8 +233,11 @@ or to leave a decision to you.
 - Each question is printed with numbered choices. A last choice, `Type
   something`, lets you type your own answer.
 - You answer with a number, or with several numbers (`1 3`, commas also
-  work) when `multiSelect` is true, then Enter.
-- Ctrl-C or Ctrl-D at a prompt skips the remaining questions; the
+  work) when `multiSelect` is true, then Enter. The [keys of the
+  prompt](interactive.md#keys-at-the-prompt) work, except those for earlier
+  messages, Ctrl-L, and Ctrl-J, which is Enter here.
+- Esc at a prompt [stops the model](interactive.md#stopping-the-model).
+- Ctrl-D at a prompt skips the remaining questions; the
   model gets `The user declined to answer. Ask what they would like to
   do instead.`
 - Without a terminal (`-p` into a pipe, or standard input not a
@@ -253,7 +258,8 @@ or to leave a decision to you.
 | `Missing required parameter: filePath`, `Missing required parameter: command`, `Missing required parameters: filePath and content`, `Missing required parameters: filePath, and edits: a list of {oldString, newString}` | A required input was missing or empty. |
 | `Cannot open PATH: REASON`, `Cannot open directory PATH: REASON`, `PATH is not a regular file`, `Error reading PATH`, `Cannot write PATH: REASON`, `Write failed for PATH: REASON`, `Cannot replace PATH: REASON` | The system call failed; `REASON` is the system's message. |
 | `Could not create pipe`, `Could not fork`, `Out of memory`, `out of memory` | `bash` or a file tool could not get resources. |
-| `Not run: the user interrupted.` | You pressed Ctrl-C before this call started. |
+| `[The human canceled this tool call]` | You pressed Esc while this call ran. After the output of a command, if it had any. |
+| `[The human canceled this tool call before it ran]` | You pressed Esc before this call started. |
 | `Not run: your response hit max_tokens, so this call may be incomplete. Retry with smaller steps (e.g. shorter file content, several edit calls).` | The reply was cut off by `max_tokens`, or a tool input did not parse. No call in that reply runs. |
 
 How each call looks on the screen is in [Output format](output.md).

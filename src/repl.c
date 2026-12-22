@@ -341,7 +341,6 @@ static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
 {
     cJSON *input = cJSON_CreateObject();
     tool_result_t res;
-    int stopped;
 
     while (*cmd == ' ') cmd++;
     if (input == NULL || cJSON_AddStringToObject(input, "command", cmd) == NULL) {
@@ -354,12 +353,12 @@ static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
     lineedit_turn(shell_wakes && !ag->config->debug);
     tool_display_reset();
     tool_display_start("bash", input, 0);
+    shell_own = 1;
     registry_execute("bash", input, ag->config, &res);
-    stopped = util_interrupted();
+    shell_own = 0;
     res.by_user = 1;
     tool_display_end("bash", input, &res);
     lineedit_turn(0);
-    util_clear_interrupt();
     strbuf_appends(pending, "<user-shell-command>\n$ ");
     strbuf_appends(pending, cmd);
     strbuf_appends(pending, "\n");
@@ -367,7 +366,7 @@ static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
     strbuf_appends(pending, "\n</user-shell-command>\n\n");
     tool_result_free(&res);
     cJSON_Delete(input);
-    return !stopped;
+    return !util_interrupted();
 }
 
 /*
@@ -479,8 +478,10 @@ int repl_run_interactive(config_t *config)
     int gap;                        /* a blank line is due before the prompt */
     int ctrl_c = 0;
     int woken;                      /* a job's end starts the turn, not the user */
+    int stopped = 0;                /* the user stopped the last turn: it does not */
     size_t keep;                    /* length of pending in the message */
     int box = lineedit_usable();    /* the line editor; else a plain prompt */
+    int keys = 0;                   /* Esc is seen while the model works */
 
     strbuf_init(&pending);
     strbuf_init(&line);
@@ -504,6 +505,11 @@ int repl_run_interactive(config_t *config)
 
     for (;; strbuf_free(&line)) {
         shell_wakes = box;
+        if (util_interrupted()) {   /* what ran was stopped: with Ctrl-C, for good */
+            stopped = 1;
+            if (keys && util_interrupted() == UTIL_CTRL_C) break;
+            util_clear_interrupt();
+        }
         if (!box) job_news(&pending);
         /* A blank line, then "> " (on Enter the message turns grey in place) */
         if (!spinner_blank() && gap) putchar('\n');     /* (an empty reply left one) */
@@ -527,11 +533,12 @@ int repl_run_interactive(config_t *config)
                 printf("\n");
             }
         }
+        keys = box && !config->debug;
         woken = 0;
         if (r == LE_WAKE) {             /* a job ended while no key came */
             term_echo(0);
             tool_display_top = 1;       /* a blank line is above */
-            woken = job_news(&pending);
+            woken = job_news(&pending) && !stopped;
             if (!woken) continue;
             r = READ_OK;
         }
@@ -540,13 +547,8 @@ int repl_run_interactive(config_t *config)
             if (box && lineedit_typed) ctrl_c = 0;  /* keys since the hint: ask again */
             if (!ctrl_c) {
                 ctrl_c = 1;
-                if (box) {              /* on the line "> " was on */
-                    printf("%sPress Ctrl-C again to exit%s\n", term_c(C_DIM),
-                           term_c(C_RESET));
-                } else {
-                    printf("\n%s(Ctrl-C again or /quit to exit)%s\n", term_c(C_DIM),
-                           term_c(C_RESET));
-                }
+                if (!box) putchar('\n');        /* (else on the line "> " was on) */
+                printf("%sPress Ctrl-C again to exit%s\n", term_c(C_DIM), term_c(C_RESET));
                 continue;
             }
         }
@@ -560,11 +562,12 @@ int repl_run_interactive(config_t *config)
         if (line.len == 0) continue;
         if (line.data[0] == '/') {
             if (handle_command(&ag, line.data, &pending) == CMD_QUIT) break;
+            util_clear_interrupt();     /* (Ctrl-C at its question: only that) */
             continue;
         }
         if (line.data[0] == '!' && (!box || lineedit_shell)) {
             if (line.data[strspn(line.data + 1, " \t") + 1] == '\0') {
-                say(0, "\nType a command after !, for example !ls");
+                say(0, str_get(S_M_BANG));
                 continue;
             }
             if (!shell_command(&ag, line.data + 1, &pending)) continue;
@@ -572,6 +575,7 @@ int repl_run_interactive(config_t *config)
             lineedit_take(&line, 0);            /* and what was sent meanwhile */
         }
         job_news(&pending);
+        stopped = 0;                /* the end of a job may wake the model again */
 send:
         keep = pending.len;
         if (!woken && g_again.len > 0) {
@@ -586,7 +590,7 @@ send:
             if (line.oom) goto oom;
         }
         term_echo(0);               /* echo stays off until the next prompt */
-        lineedit_turn(box && !config->debug);   /* (its notes would land in the prompt) */
+        lineedit_turn(keys);        /* (debug notes would land in the prompt) */
         r = agent_run(&ag, line.data);
         lineedit_turn(0);
         report(&ag, r);
@@ -598,7 +602,6 @@ send:
             pending = line;
             strbuf_init(&line);
         }
-        util_clear_interrupt();
         continue;
 oom:
         fprintf(stderr, "Error: out of memory\n");

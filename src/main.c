@@ -77,7 +77,7 @@ int main(int argc, char *argv[])
                 if (k < 8) {
                     prompt = o;
                 } else if ((model = config_model(o)) == NULL) {
-                    fprintf(stderr, "Unknown model: %s. Use fable, opus, sonnet or haiku.\n", o);
+                    fprintf(stderr, str_get(S_M_NO_MODEL), o);
                     return 2;
                 }
                 break;

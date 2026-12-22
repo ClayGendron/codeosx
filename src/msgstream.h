@@ -54,6 +54,7 @@ typedef struct {
     cJSON *acc_block;
     const char *acc_field;  /* "text", "thinking", "signature", "input" */
     strbuf_t acc;
+    int open;               /* the last block has started and not ended */
     int bad_tool_input;     /* tool_use inputs that did not parse */
     int shown;              /* on_text was called */
     char err_type[64];
@@ -83,6 +84,13 @@ int ms_finish(msgstream_t *ms, char *err, size_t err_size);
 
 /* Ownership of the finished message moves to the caller. */
 cJSON *ms_take(msgstream_t *ms);
+
+/*
+ * The user stopped the reply: what came of it so far, as a message that can
+ * go into the transcript (text up to there; no half tool call, thinking or
+ * summary; no thinking at the end). Its content can be empty. NULL: nothing came.
+ */
+cJSON *ms_cut(msgstream_t *ms);
 
 void ms_free(msgstream_t *ms);
 

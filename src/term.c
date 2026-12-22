@@ -379,9 +379,9 @@ int term_echo(int on)
  */
 int term_echo_handoff(struct termios *orig)
 {
-    if (!g_echo_off) return tcgetattr(STDIN_FILENO, orig) == 0 ? 0 : -1;
+    if (!g_echo_off) return tcgetattr(STDIN_FILENO, orig);
     *orig = g_echo_saved;
     echo_handlers(0);
     g_echo_off = 0;
-    return 0;
+    return 1;
 }

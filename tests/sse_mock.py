@@ -172,10 +172,11 @@ class SSEMock(e2e.Mock):
         body = f.read(n)
         t_req = time.time()
         req = json.loads(body.decode("utf-8"))
-        self.requests.append((headers, req))
+        self.note(headers, req)
         self.raw_requests.append(body)
 
         step = self.script.pop(0) if self.script else {"status": 500, "json": {}}
+        step.get("came", []).append(1)
         opt = step.get("sse")
         if opt is None and AUTO and req.get("stream") and step.get("status", 200) == 200 \
                 and "json" in step and "raw" not in step:
@@ -196,8 +197,8 @@ class SSEMock(e2e.Mock):
         return False
 
     def _reply_json(self, conn, step, t_req):
-        if step.get("delay"):
-            time.sleep(step["delay"])
+        if step.get("delay") and e2e.pause(conn, step["delay"]):
+            return
         status = step.get("status", 200)
         payload = step.get("raw")
         if payload is None:
@@ -217,8 +218,8 @@ class SSEMock(e2e.Mock):
 
     def _reply_sse(self, conn, step, opt, t_req):
         rng = random.Random(opt.get("seed", 0) + 1000)
-        if step.get("delay"):
-            time.sleep(step["delay"])
+        if step.get("delay") and e2e.pause(conn, step["delay"]):
+            return
         chunked = opt.get("chunked", True)
         head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n" \
                "Cache-Control: no-cache\r\nrequest-id: req_sse\r\nConnection: close\r\n"
@@ -242,8 +243,8 @@ class SSEMock(e2e.Mock):
                         time.sleep(1)
                         p = encode_event("ping", {"type": "ping"}, opt)
                         conn.sendall(b"%x\r\n" % len(p) + p + b"\r\n" if chunked else p)
-                else:
-                    time.sleep(opt.get("stall", 0))
+                elif e2e.pause(conn, opt.get("stall", 0)):
+                    return
             if opt.get("error_at") is not None and k == opt["error_at"]:
                 name, data = "error", {"type": "error", "error": {
                     "type": opt.get("error_type", "overloaded_error"),

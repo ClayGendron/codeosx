@@ -56,6 +56,7 @@ typedef struct {
     size_t frame_cut;       /* the messages go here; then ],"cache_control":..} */
     char beta[96];          /* anthropic-beta header value, "" for none */
     char *system_prompt;
+    long put_off;           /* added to compact_at: the user stopped the summary */
     int forgot;             /* the last turn failed and left nothing in the transcript */
     double tokens[USED_ALL + 1];    /* used since the start, for /cost */
     double cost[USED_ALL + 1];      /* theirs: 1e8 is a dollar (tokens times cents per million) */
@@ -71,7 +72,11 @@ int agent_init(agent_t *ag, config_t *config);
  */
 int agent_show_prompt(void);
 
-/* Send one user message and work until the model is done. */
+/*
+ * Send one user message and work until the model is done. If the user stops
+ * it (AGENT_INTERRUPTED), all that came so far is kept, in a transcript that
+ * the next message can go on from.
+ */
 int agent_run(agent_t *ag, const char *user_text);
 
 /*

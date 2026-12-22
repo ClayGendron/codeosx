@@ -481,9 +481,7 @@ static int build_frame(agent_t *ag)
                    c->stream ? ",\"stream\":true" : "",
                    fallback ? ",\"fallbacks\":\"default\"" : "");
     if (compact) {
-        strbuf_appendf(&sb, ",\"context_management\":{\"edits\":[{\"type\":"
-                       "\"compact_20260112\",\"trigger\":{\"type\":\"input_tokens\","
-                       "\"value\":%ld}}]}", c->compact_at);
+        strbuf_appendf(&sb, str_get(S_M_CONTEXT), c->compact_at + ag->put_off);
     }
     strbuf_appends(&sb, "}");
     if (sb.oom) {
@@ -498,6 +496,18 @@ static int build_frame(agent_t *ag)
     return 0;
 }
 
+/* Let the next summary come n tokens later than set (0: when it is due), below the window. */
+static void put_off(agent_t *ag, long n)
+{
+    if (ag->config->compact_at + n > 900000) n = 900000 - ag->config->compact_at;
+    if (n != ag->put_off && n >= 0) {
+        ag->put_off = n;
+        build_frame(ag);
+    }
+}
+
+static int g_compacting;        /* a summary is being written */
+
 /* Streaming display: text deltas go to the Markdown stream as they come. */
 static void on_stream_block_start(void *ctx, int index, const char *type)
 {
@@ -507,6 +517,7 @@ static void on_stream_block_start(void *ctx, int index, const char *type)
         /* It can take a while to stream; the call is shown when it has run. */
         spinner_wait();
     } else if (strcmp(type, "compaction") == 0) {
+        g_compacting = 1;
         spinner_start("Compacting context");
     }
 }
@@ -528,7 +539,10 @@ static void on_stream_block_stop(void *ctx, int index, const char *type)
     (void)ctx;
     (void)index;
     md_stream_end();
-    if (strcmp(type, "compaction") == 0) spinner_again();
+    if (strcmp(type, "compaction") == 0) {
+        g_compacting = 0;
+        spinner_again();
+    }
 }
 
 static const ms_callbacks_t DISPLAY = {
@@ -538,6 +552,7 @@ static const ms_callbacks_t DISPLAY = {
 /*
  * Send the transcript. On success *response is the message and *flags
  * holds API_F_* for this call (text already shown, unparseable tool input).
+ * AGENT_INTERRUPTED: it is what came so far (see ms_cut), or NULL.
  */
 static int call_api(agent_t *ag, cJSON **response, int *flags)
 {
@@ -565,10 +580,11 @@ static int call_api(agent_t *ag, cJSON **response, int *flags)
     pieces[np++].len = ag->frame.len - ag->frame_cut;
 
     if (ag->config->debug) {
-        fprintf(stderr, "[debug] request: %lu bytes, %d messages\n",
+        fprintf(stderr, str_get(S_M_DEBUG_REQUEST),
                 total, t->n - t->compact_from);
     }
 
+    g_compacting = 0;
     rc = api_messages(pieces, np, ag->beta[0] ? ag->beta : NULL, &DISPLAY, response, flags,
                       ag->error, sizeof(ag->error));
     free(pieces);
@@ -642,7 +658,7 @@ static void note_usage(agent_t *ag, const cJSON *resp)
     }
     /* Tell the user when a fallback model answered. */
     if (strncmp(model, asked, strlen(asked)) != 0) {
-        printf("%s[answered by %s (server-side fallback)]%s\n", term_c(C_DIM), model,
+        printf(str_get(S_M_FELL_BACK), term_c(C_DIM), model,
                term_c(C_RESET));
         spinner_blank();
     }
@@ -668,7 +684,7 @@ static int start_command(const agent_t *ag, const cJSON *call)
  * They run in order, but bash calls in a row at the same time, and those are
  * shown in the order they end. The results are in the order of the calls.
  * Returns the content of the next user message. *stop is set when the user
- * pressed Ctrl-C: the remaining tools are not run (commands that were already
+ * pressed Esc or Ctrl-C: the remaining tools are not run (commands that were already
  * started give what they have), and the loop should stop.
  */
 static cJSON *run_tools(agent_t *ag, const cJSON *content, const char *why, int *stop,
@@ -721,7 +737,7 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, const char *why, int 
         talk = tool != NULL && (tool->flags & TOOL_INTERACTIVE);
         if (talk) lineedit_settle();    /* not in the middle of a word */
         if ((*stop || util_interrupted()) && !shell_started(input)) {
-            set_tool_result(results, id, "Not run: the user interrupted.", 1);
+            set_tool_result(results, id, str_get(S_M_NOT_RUN), 1);
             continue;
         }
 
@@ -818,6 +834,7 @@ void agent_reset(agent_t *ag)
     transcript_truncate(&ag->transcript, 0);    /* also resets compact_from */
     free(ag->transcript.undo_json);
     ag->transcript.undo_json = NULL;
+    put_off(ag, 0);
 }
 
 void agent_cleanup(agent_t *ag)
@@ -894,6 +911,20 @@ static int add_sent(agent_t *ag)
     return rc;
 }
 
+/*
+ * The user stopped the turn. All that came stays, every tool call in it has a
+ * result, and the model is told; the next message joins this one.
+ */
+static int user_stopped(agent_t *ag)
+{
+    transcript_t *t = &ag->transcript;
+
+    free(t->undo_json);
+    t->undo_json = NULL;
+    if (g_compacting) put_off(ag, ag->put_off + 100000);    /* or it starts again at once */
+    return turn_begin(ag, str_get(S_M_STOPPED)) == AGENT_OK ? AGENT_INTERRUPTED : AGENT_ERR;
+}
+
 int agent_run(agent_t *ag, const char *user_text)
 {
     char cut[128];
@@ -911,6 +942,7 @@ int agent_run(agent_t *ag, const char *user_text)
     int rc;
     int flags;
     int stop;
+    int halted;
 
     ag->error[0] = '\0';
     util_clear_interrupt();
@@ -925,16 +957,16 @@ int agent_run(agent_t *ag, const char *user_text)
     ag->forgot = 0;
     tool_display_reset();       /* the user's message is above */
 
-    for (;;) {                  /* until the model is done or stuck, or Ctrl-C */
+    for (;;) {                  /* until the model is done or stuck, or the user stops it */
         if (tools_ran && transcript_last_is_user(t)) transcript_forget(t);
         /* A blank line below the user's message, or the tool calls */
         spinner_start(NULL);
         rc = call_api(ag, &resp, &flags);
         spinner_stop();
-        if (rc != AGENT_OK) {
-            goto fail;
-        }
-        note_usage(ag, resp);
+        if (rc == AGENT_ERR) goto fail;
+        halted = rc == AGENT_INTERRUPTED;
+        if (resp == NULL) return user_stopped(ag);
+        note_usage(ag, resp);   /* (halted: what it had read, as the reply's start says) */
         stop_reason = json_str(resp, "stop_reason");
         if (stop_reason == NULL) stop_reason = "";
         content = cJSON_GetObjectItem(resp, "content");
@@ -955,19 +987,28 @@ int agent_run(agent_t *ag, const char *user_text)
             goto fail;
         }
 
-        /* Keep the assistant message exactly as returned (printed once). */
-        if (transcript_append(ag, "assistant", content) != 0) {
+        /*
+         * Keep the assistant message exactly as returned (printed once). One
+         * that says nothing is left out: the API refuses an empty message.
+         */
+        if (content->child != NULL && transcript_append(ag, "assistant", content) != 0) {
             cJSON_Delete(resp);
             goto fail;
         }
         if (has_block(content, "compaction")) {
             t->compact_from = t->n - 1;     /* later requests start here */
+            put_off(ag, 0);
         }
         if (!(flags & API_F_SHOWN)) print_text_blocks(content);
 
         stop = 0;
         msg = NULL;
-        if (strcmp(stop_reason, "pause_turn") == 0) {
+        if (halted) {               /* calls that came whole: they did not run */
+            if (has_block(content, "tool_use")) {
+                msg = run_tools(ag, content, str_get(S_M_NOT_RUN), &stop, &tools_ran);
+            }
+            stop = 1;
+        } else if (strcmp(stop_reason, "pause_turn") == 0) {
             /* the server paused a long turn; send it back to resume */
         } else if (!has_block(content, "tool_use")) {
             if (strcmp(stop_reason, "max_tokens") == 0) {
@@ -1000,8 +1041,7 @@ int agent_run(agent_t *ag, const char *user_text)
             print_note(str_get(S_M_CUT_RETRY));
             tool_display_reset();
         } else if (stop) {
-            /* Results stay in the transcript; the next message is merged into them. */
-            return util_interrupted() ? AGENT_INTERRUPTED : AGENT_OK;
+            return user_stopped(ag);
         } else if (msg != NULL && tools_ran && add_sent(ag) != AGENT_OK) {
             goto fail;
         }
@@ -1026,9 +1066,6 @@ fail:
         m->json = t->undo_json;
         m->len = strlen(m->json);
         t->undo_json = NULL;
-    }
-    if (rc == AGENT_INTERRUPTED) {
-        set_error(ag, "Interrupted");
     }
     return rc;
 }

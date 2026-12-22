@@ -27,9 +27,9 @@ Keys:
   Send              Enter (also while the model works)
   New line          Ctrl-J, Alt-Enter, or \ then Enter
   Earlier messages  Up, Down
-  Stop the model    Ctrl-C
+  Stop the model    Esc
   Clear the prompt  Ctrl-C, when the model does not work
-  Exit              Ctrl-C twice, or Ctrl-D
+  Exit              Ctrl-C (twice at the prompt), or Ctrl-D
   Line start, end   Ctrl-A, Ctrl-E
   Word left, right  Alt-B, Alt-F
   Delete a word     Ctrl-W
@@ -81,7 +81,7 @@ times as much.
   Total              140,340     $0.17
 
 An estimate from list prices, since CodeOSX started (/clear does not reset it).
-Sub agents and replies you stopped are not in it.
+Sub agents are not in it, nor what a reply you stopped had written.
 ```
 
 - `Input` is what was sent without the prompt cache's help. `Cache
@@ -150,10 +150,11 @@ OUTPUT
 - A command that still runs after 60 seconds (`CODEOSX_BASH_WAIT`) goes on
   as a [background job](tools.md#background-jobs). The model gets the
   output so far at once, and is woken when the job ends.
-- Ctrl-C stops the command, and nothing is sent. The command and its
-  output so far go along with your next message.
-- If the request fails, or you interrupt the model, they go along with
-  your next message too. `/clear` drops them.
+- Esc stops the command, and nothing is sent. The command and its
+  output so far, with `[The human canceled this command]`, go along with
+  your next message. Ctrl-C stops the command and ends CodeOSX.
+- If the request fails, they go along with your next message too.
+  `/clear` drops them.
 
 A `!` alone prints `Type a command after !, for example !ls`.
 
@@ -174,7 +175,8 @@ A `!` alone prints `Type a command after !, for example !ls`.
 | Ctrl-K, Ctrl-U | Delete to the end or start of the line. |
 | Ctrl-W, Alt-Backspace | Delete the word before the cursor. |
 | Ctrl-L | Push the screen up into the scrollback and show the banner, keeping the conversation and what you typed. |
-| Ctrl-C | Clear what you typed (and the `!` prompt). With nothing typed, write `Press Ctrl-C again to exit` and a new `> `; a second Ctrl-C exits. |
+| Ctrl-C | Clear what you typed (and the `!` prompt). With nothing typed, write `Press Ctrl-C again to exit` and a new `> `; a second Ctrl-C exits. While the model works or a `!COMMAND` runs, one Ctrl-C exits. |
+| Esc | While the model works or a `!COMMAND` runs, [stop it](#stopping-the-model). Otherwise nothing. |
 | Ctrl-Z | Suspend CodeOSX (resume with `fg`). |
 
 ## Sending while the model works
@@ -197,18 +199,47 @@ waits there:
   asks you something (it waits until you have not typed for a second), your
   text is put aside, and is back after your answer.
 
-Ctrl-C interrupts the model: a running command is killed, tools not
-started yet are not run, and `[interrupted]` is printed. Messages you had
-sent then go to the model as the next turn. If it had not run any tool, the
-interrupted message is dropped from the conversation, unless you sent
-another message after it (a `/` or `!` line does not count): then both go
-together. The same holds when a request fails.
-
 While a `!COMMAND` runs you can type and send too. What you send goes to
 the model with the command's output.
 
+If a request fails before any tool ran, its message is dropped from the
+conversation, unless you sent another message after it (a `/` or `!` line
+does not count): then both go together.
+
 With `--debug` there is no prompt during a turn: keys wait and appear at
 the next one.
+
+## Stopping the model
+
+Esc stops everything the turn is doing and prints `[interrupted]`. The
+conversation stays as far as it had come, so your next message goes on
+from there:
+
+| When you press Esc | What stays in the conversation |
+|---|---|
+| Before the reply, or while CodeOSX waits to try again | Your message. |
+| While the reply is written | The text so far. |
+| In the middle of a tool call | The text and the whole calls before it. The unfinished call is dropped. |
+| While a command runs | The call, its output so far, and `[The human canceled this tool call]`. The command is killed. |
+| Before a call was started | The call, with `[The human canceled this tool call before it ran]`. |
+| At a question of `ask` | The call, with `[The human canceled this tool call]`. |
+| While the API summarises the conversation | The whole conversation; the unfinished summary is dropped. The next one is tried 100,000 tokens later, so that it does not start again at once. |
+
+The model is also told `[The human stopped you here]`, together with your
+next message.
+
+- Messages you had already sent go to the model right after the stop, as
+  the next turn. Text you have not sent stays in the prompt.
+- Background jobs go on. When one ends after you pressed Esc, that is
+  shown, but the model is not woken: it hears of it with your next
+  message or `!COMMAND`. (A `/` command changes nothing here.)
+- Only Esc alone counts. Arrow keys, Alt with a key, and pasted text do
+  not stop anything.
+
+Ctrl-C ends CodeOSX at once while the model works: commands and
+background jobs are stopped, and the conversation is gone. Where CodeOSX
+cannot see Esc during a turn (with `--debug`, and with the plain `> `
+prompt) Ctrl-C does what Esc does here.
 
 With the plain `> ` prompt there is no line editing; end a line with
 `\` to continue the message on the next line.

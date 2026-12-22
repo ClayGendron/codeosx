@@ -224,11 +224,11 @@ static void tls_describe(net_conn_t *c, long e)
             m = str_get(S_M_TLS_DATE);
         }
     } else if (e == -9843) {
-        m = "certificate does not match the host name";
+        m = str_get(S_M_TLS_NAME);
     } else if ((e <= -9807 && e >= -9813) || e == -9825 || e == -9829 || e == -9831) {
         m = "certificate not trusted";
     } else if (e == -9836 || e == -9801 || e == -9824) {
-        m = "the server did not speak TLS 1.2 or newer";
+        m = str_get(S_M_TLS_OLD);
     } else {
         m = "TLS handshake failed";
     }
@@ -1109,7 +1109,7 @@ int net_init(int tls_mode, const char *pqpipe, char *err, size_t err_size)
     }
     if (tls_mode == NET_TLS_PQPIPE && pq_find(err, err_size) != 0) {
         if (g_pq_env == NULL) {
-            install_help(err, err_size, "CODEOSX_TLS=pqpipe, but pqpipe was not found.");
+            install_help(err, err_size, str_get(S_M_NO_PQPIPE));
         }
         return -1;
     }
@@ -1206,11 +1206,11 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
     if (pq_find(err, err_size) != 0) {
         if (g_pq_env == NULL) {
             if (g_sys < 0) {
-                snprintf(first, sizeof(first), "This Mac's TLS can't connect to %.60s: %s.",
+                snprintf(first, sizeof(first), str_get(S_M_TLS_CANNOT),
                          opts->host, g_sys_why);
             } else {
                 snprintf(first, sizeof(first), "%s",
-                         g_mode == NET_TLS_PQPIPE ? "CODEOSX_TLS=pqpipe, but pqpipe was not found."
+                         g_mode == NET_TLS_PQPIPE ? str_get(S_M_NO_PQPIPE)
                          : str_get(S_M_PQPIPE_NONE));
             }
             install_help(err, err_size, first);

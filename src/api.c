@@ -172,6 +172,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
 
         if (rc == NET_INTERRUPTED || util_interrupted()) {
             rc = API_INTERRUPTED;
+            *message = ms_cut(&ms);
             break;
         }
 

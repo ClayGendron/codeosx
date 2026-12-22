@@ -32,7 +32,8 @@ int lineedit_read(strbuf_t *out);
  * on = 1: a turn starts, and until on = 0 the prompt stays below the
  * spinner (spinner_bottom), its keys taken by the tick of every loop that
  * waits. Enter turns a message grey, and it waits there for lineedit_take.
- * Text not sent is still there in the next lineedit_read. Needs
+ * Text not sent is still there in the next lineedit_read. Esc alone sets
+ * util_esc: whoever waits stops, as for Ctrl-C. Needs
  * lineedit_usable() and term_echo(0). Returns whether it was on.
  */
 int lineedit_turn(int on);
@@ -48,6 +49,14 @@ int lineedit_take(strbuf_t *out, int all);
 
 /* 1 if a message was sent that waits for the next turn (not only "/" and "!" lines). */
 int lineedit_waiting(void);
+
+/*
+ * The answer to a question, typed after lead (w columns, the space after it
+ * included, which is not in lead), with the keys of lineedit_read. What was
+ * typed stays, and the cursor goes to the line below. LE_OK (out may be empty),
+ * LE_EOF for Ctrl-D, LE_INTR for Esc and Ctrl-C (see util_interrupted), LE_FAIL.
+ */
+int lineedit_answer(const char *lead, int w, strbuf_t *out);
 
 /* During a turn: wait until no key was typed for a second (a question comes). */
 void lineedit_settle(void);

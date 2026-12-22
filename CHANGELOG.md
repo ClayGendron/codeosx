@@ -14,16 +14,16 @@ Nothing has been released yet. This is the state of the tree.
 - Tools run without asking: the approval prompts, `/auto` and `tool_approval.c` are gone
   (`-y`/`--yes` is still accepted and does nothing). Control characters in what is shown are
   escaped.
-- `ask` asks in plain lines: numbered choices, the answer typed as a normal line, nothing
-  redrawn. Questions and options wrap on words where replies do (90 columns or the terminal's
+- `ask` asks in plain lines: numbered choices, the answer typed like a message (cursor keys, paste,
+  several lines), no menu that redraws. Questions and options wrap on words where replies do (90 columns or the terminal's
   width).
 - Atomic writes; edits require a prior read and are refused if the file changed on disk.
 - `edit` takes a list of changes to one file: all matched against the file as it was, all applied
   or none, every problem listed. (It took one `oldString` and `newString`; that still works.)
-- `bash`: process group, stdin from /dev/null, merged output, Ctrl-C stops the whole group,
+- `bash`: process group, stdin from /dev/null, merged output, Esc stops the whole group,
   head+tail capture.
 - `bash` calls in a row in one reply run at the same time, up to 8. Each is shown when it ends, the
-  first to end first, with its own time, and Ctrl-C stops them all together. A call to another
+  first to end first, with its own time, and Esc stops them all together. A call to another
   tool still waits for the commands before it.
 - Background jobs: a command still running after 60 seconds (`CODEOSX_BASH_WAIT`) is no longer
   killed but goes on in the background, and `background` moves it there at once. Its output goes
@@ -36,7 +36,7 @@ Nothing has been released yet. This is the state of the tree.
   processes that ignore `SIGTERM`.
 
 ### Agent and API
-- No limit on tool calls: a turn goes on until the model is done or you press Ctrl-C.
+- No limit on tool calls: a turn goes on until the model is done or you press Esc.
   `CODEOSX_MAX_ITERATIONS` (50 rounds) is gone. Only three replies in a row cut off at
   `max_tokens` in a tool call stop a turn: the model could try the same again without end.
 - The system prompt tells the model to follow a project's AGENTS.md, CLAUDE.md or README, to
@@ -48,13 +48,13 @@ Nothing has been released yet. This is the state of the tree.
   fails.
 - A `!COMMAND`'s output is sent to the model as soon as the command ends, or when it moves to the
   background after 60 seconds (then again when it ends). It used to wait for your next message;
-  it still does after Ctrl-C.
+  it still does after Esc.
 - Retries with jittered backoff honoring `retry-after` / `x-should-retry`.
 - System prompt with OS, Mac model, processor, memory, disk space, working directory and date. It
   asks for care with risky actions (explain, then wait for an answer), for questions when the work
   is underspecified, and for short answers in basic Markdown. No colons or em dashes in it or in
   the tool descriptions, and it asks the model to avoid them. It also says how CodeOSX works (what
-  you see, `/` commands, `!`, Ctrl-C, nothing saved, `codeosx --help`), so the model can answer
+  you see, `/` commands, `!`, Esc, nothing saved, `codeosx --help`), so the model can answer
   questions about it; a sub agent does not get that part.
 - `codeosx --system-prompt` prints the system prompt and the tools (descriptions and schemas) as
   they are sent. It needs no API key.
@@ -66,7 +66,18 @@ Nothing has been released yet. This is the state of the tree.
   The default is now Opus 5.6 (was 5.5), which needs an organization with 30-day data retention.
 - API version 2026-10-21: `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
   streaming, `eager_input_streaming` on every tool, no sampling parameters.
-- `-p` one-shot mode, `/clear`; Ctrl-C interrupts a turn.
+- `-p` one-shot mode, `/clear`.
+- Esc stops the model and keeps the conversation, so that the next message goes on from there. The
+  text so far stays; half a tool call is dropped; a call that was running or had not started gets
+  a result that says the human canceled it. Stopping while the API summarises a long conversation
+  drops the summary, keeps the whole conversation, and puts the next summary off by 100,000 tokens.
+  After Esc, a background job that ends does not wake the model until you send something.
+- Ctrl-C ends CodeOSX while the model works, with one press. It used to stop the model and take the
+  message back. (With `--debug` or without the line editor it still stops only the turn.)
+- Fixed: pasting coloured text left pieces of the colour codes in the message (`1m`).
+- Fixed: a command could go on running when CodeOSX was killed in the instant it was started.
+- Fixed: a reply without any content was kept, and the API then refused every later request of the
+  conversation.
 - `/cost` (or `/usage`) shows the tokens a session has used, by kind, and what they cost at list
   prices, which are built in. Each request counts at the price of the model that answered, the
   compaction pass and declined attempts that had begun to answer included. `/status` shows the total.

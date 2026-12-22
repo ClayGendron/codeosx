@@ -95,7 +95,7 @@ static void save_key(const char *key)
          && fsync(fd) == 0;
     ok = close(fd) == 0 && ok;
     if (ok && rename(tmp, path) == 0) {
-        printf("Saved in %s. To remove it: codeosx --logout\n", path);
+        printf(str_get(S_M_KEY_SAVED), path);
         return;
     }
     e = errno;

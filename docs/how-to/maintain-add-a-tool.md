@@ -65,7 +65,7 @@ Rules for handlers:
 - `tool_ok` takes ownership of a `malloc`'d text. The registry cleans
   it to valid UTF-8 afterwards; keep lengths for data that may contain
   NUL bytes.
-- Anything that waits must honour Ctrl-C (`util_interrupted()`) and
+- Anything that waits must honour Esc and Ctrl-C (`util_interrupted()`) and
   have a timeout, and call `util_tick()` so the spinner moves.
 - The summary (at most 159 bytes) is what the tool line shows.
 - Flags: `TOOL_INTERACTIVE` if the tool talks to the terminal itself

@@ -25,7 +25,6 @@
 #include "../util.h"
 #include "../compat.h"
 #include "../strpack.h"
-#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,6 +247,7 @@ static int g_job_next = 0;              /* the slot unused for longest */
 static strbuf_t g_job_news;             /* ended, and nobody told yet */
 static int g_job_wake = 0;              /* ...and worth a turn */
 int shell_wakes = 0;
+int shell_own = 0;
 
 /*
  * Stop everything we started and remove the files: SIGTERM, and after at most
@@ -281,8 +281,11 @@ static void jobs_end(void) {
     }
 }
 
-/* Start the command, or (NULL) a copier from in_fd (-1: nothing), in its own process group. */
-static pid_t spawn(const char *command, int in_fd, int out_fd) {
+/*
+ * Start the command, or (NULL) a copier from in_fd (-1: nothing), in its own
+ * process group. Its id is in *slot before a signal can end us: jobs_end finds it.
+ */
+static pid_t spawn(const char *command, int in_fd, int out_fd, volatile pid_t *slot) {
     char *argv[4];
     sigset_t all;
     sigset_t old_mask;
@@ -307,8 +310,11 @@ static pid_t spawn(const char *command, int in_fd, int out_fd) {
     sigprocmask(SIG_SETMASK, &all, &old_mask);
     pid = fork();
     if (pid == 0) run_child(in_fd, out_fd, command != NULL ? argv : NULL, &old_mask);
+    if (pid > 0) {
+        setpgid(pid, pid);              /* also set in the child; whichever runs first */
+        *slot = pid;
+    }
     sigprocmask(SIG_SETMASK, &old_mask, NULL);
-    if (pid > 0) setpgid(pid, pid);     /* also set in the child; whichever runs first */
     return pid;
 }
 
@@ -390,7 +396,7 @@ static int make_job(pid_t pid, int in_fd, strbuf_t *sb) {
     if (sb->len > 0 && write(fd, sb->data, sb->len) < 0) {
         /* disk full: the job goes on */
     }
-    copier = spawn(NULL, in_fd, fd);
+    copier = spawn(NULL, in_fd, fd, &g_copier[i]);
     close(fd);
     if (copier < 0) {
         fcntl(in_fd, F_SETFL, fcntl(in_fd, F_GETFL) | O_NONBLOCK);
@@ -400,7 +406,6 @@ static int make_job(pid_t pid, int in_fd, strbuf_t *sb) {
     if (g_job_path[i][0] != '\0') unlink(g_job_path[i]);     /* 16 jobs ago */
     strcpy(g_job_path[i], path);
     g_job_next = i + 1;
-    g_copier[i] = copier;
     g_job[i] = g_group[i] = pid;
     if (sb->len > 0 && sb->data[sb->len - 1] != '\n') strbuf_appends(sb, "\n");
     strbuf_appendf(sb, str_get(S_M_STILL_RUNNING), (long)pid, path, (long)pid,
@@ -486,16 +491,15 @@ static const char *run_start(const cJSON *input, const config_t *config) {
     setenv("CODEOSX_EFFORT", config->effort[0] != '\0' ? config->effort : "default", 1);
     setenv("CODEOSX_SUB_AGENT", "1", 1);
     if (config->sub_agent) g_grace = 10;
-    r->pid = spawn(command, -1, fds[1]);
+    r->group = &g_group[MAX_JOBS + (r - g_run)];
+    util_dying = jobs_end;
+    r->pid = spawn(command, -1, fds[1], r->group);
     close(fds[1]);
     if (r->pid < 0) {
         close(fds[0]);
         err = "Could not fork";
         goto fail;
     }
-    r->group = &g_group[MAX_JOBS + (r - g_run)];
-    *r->group = r->pid;
-    util_dying = jobs_end;
     fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL) | O_NONBLOCK);
     r->fd = fds[0];
     r->running = g_check = 1;
@@ -673,7 +677,8 @@ static void tool_bash(const cJSON *input, const config_t *config, tool_result_t 
         else capture_emit(&r->cap, sb);
         if (sb->len > 0 && sb->data[sb->len - 1] != '\n') strbuf_appends(sb, "\n");
         if (r->how == END_INTERRUPTED) {
-            strbuf_appends(sb, "[Interrupted by the user]");
+            strbuf_appends(sb, shell_own ? str_get(S_M_CANCELED_OWN)
+                                         : str_get(S_M_CANCELED));
             strcpy(summary, "interrupted");
         } else if (WIFEXITED(r->status)) {
             strbuf_appendf(sb, "[Exit code %d]", WEXITSTATUS(r->status));

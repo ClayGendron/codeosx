@@ -287,8 +287,11 @@ for model in re.findall(r'"(claude-[a-z0-9-]+)"', re.search(r"config_models\[\] 
     check(price, "model %s has no MODEL_FLAGS entry with its prices" % model)
     row = "| `%s` | $%.2f | $%.2f |" % (model, int(price.group(1)) / 100, int(price.group(1)) / 20) if price else "?"
     check(row in interactive, "docs/reference/interactive.md does not have %s" % row)
-    for path, what in (("src/main.c", "the -m message"), ("src/strings.txt", "the -h and /help text")):
-        check(name in read(path), "model name %s not in %s (%s)" % (name, path, what))
+    said, rest = [], []
+    for line in read("src/strings.txt").split("\n"):
+        (said if line.startswith("M_NO_MODEL ") else rest).append(line)
+    for lines, what in ((said, "the -m message"), (rest, "the -h and /help text")):
+        check(name in "\n".join(lines), "model name %s not in src/strings.txt (%s)" % (name, what))
 v = re.search(r'#define API_VERSION "([^"]+)"', read("src/api.h")).group(1)
 check("anthropic-version: %s" % v in api_doc, "API version %s not in docs/reference/messages-api.md" % v)
 v = re.search(r'#define CODEOSX_VERSION "([^"]+)"', read("src/config.h")).group(1)

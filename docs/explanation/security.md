@@ -77,7 +77,7 @@ That is guidance to the model, not a limit CodeOSX enforces.
   with control characters escaped, so neither can move the cursor,
   change the window title or hide output from you.
 - **Commands** get `/dev/null` as input, so they cannot read your
-  keystrokes, and are killed with their whole process group on Ctrl-C.
+  keystrokes, and are killed with their whole process group on Esc or Ctrl-C.
   Background jobs stop when CodeOSX exits; their output files in `/tmp`
   are readable only by you and are removed with them.
 - **Writes** are atomic, and refused for files the model has not read

@@ -20,6 +20,37 @@
 
 ---
 
+## 2026-12-22: Esc stops the model and keeps the conversation, Ctrl-C ends the program
+
+**Decision**: Esc during a turn stops it and rolls nothing back. The reply is cut back to what the API
+takes: text up to any point, finished thinking that something follows, finished tool calls. Calls that
+were running or had not started get a result that says the human canceled them, and a user text says
+that the human stopped the model there. The next message joins that one. Esc during a compaction drops
+the summary, keeps the history as it was, and raises the trigger by 100,000 tokens (to at most
+900,000) until one finishes. Ctrl-C during a turn ends CodeOSX.
+**Rationale**: Ctrl-C used to stop the turn and forget the message if no tool had run, so a correction
+had to repeat everything. A tool call without a result, half a thinking block or an empty message make
+the API refuse every later request, so what is kept must be exactly what it accepts. Without the higher
+trigger, the next request would start the same summary again. After a stop the user wants quiet, so the
+end of a background job waits for the next message.
+A question is answered in the line editor, with its own prompt: reading a plain line and having the
+terminal end it at Esc broke erasing and pasting.
+**Alternatives Considered**: Keeping nothing of a stopped reply (the model would not know what the user
+saw and objects to); marking the text itself as cut off (words the model did not write in its own
+message); Esc twice (the first would seem to do nothing).
+**Trade-offs**: Esc is also the first byte of arrow keys and Alt. It counts only when nothing follows it
+at once, so a key whose bytes arrive late over a slow line could stop the turn. With `--debug` and
+without the line editor, keys are not read during a turn, so there Ctrl-C still stops only the turn. The
+output tokens of a stopped reply are not known and are missing from `/cost`. About 700 bytes of code.
+**Testing**: every request of every test is checked against the API's rules for messages (`invalid()` in
+`tests/e2e.py`); `pty_esc_at_any_point_of_a_reply` presses Esc after each event of a reply;
+`pty_esc_while_compacting`, `pty_esc_at_a_question`, `pty_esc_stops_all_commands_together`,
+`pty_after_esc_a_job_wakes_nobody`, `pty_after_esc_a_failed_turn_takes_nothing_away`,
+`pty_ctrl_c_while_the_model_works_ends_codeosx`
+**Status**: Active
+
+---
+
 ## 2026-12-22: The size limit is 128 KB, not 128 KiB
 **Context**: The limit for a single-architecture build was 131,072 bytes. "128 KB" is what people
 read, and in decimal it is 128,000.
@@ -31,7 +62,8 @@ old limit too: clang 4.1 copied functions into their callers even with `-Oz`. Wi
 `-inline-threshold=0` for the compiler and the linker it is 124,644.
 **Trade-offs**: 3,072 bytes less. On arm64 Macs little changes, because the file grows there in steps
 of 16 KB and the next step was over the old limit too. On Linux and x86_64 the room is really smaller.
-GCC 4.2 of Xcode 4 stays over the limit (128,808 bytes, i386 132,828); clang is the default there.
+GCC 4.2 of Xcode 4 stays over the limit there (128,808 bytes, i386 132,832), and so does clang for i386
+(128,588); `make` builds x86_64 with clang.
 **Testing**: `make size` on 10.7.5 as well as here; both test suites pass there for x86_64 and i386.
 **Status**: Active
 **Impact**: Low
@@ -47,10 +79,10 @@ drawing the block below them.
 **Rationale**: Correcting the model used to mean Ctrl-C, or waiting for it to finish the wrong thing.
 Tool results already go in a user message, so a text block after them needs no extra request, keeps the
 roles in order and leaves the prompt cache valid. The transcript shows the message where the model got
-it. A `/` command can change the conversation that the turn is using, so it has to wait. When a turn is
-stopped or fails before a tool ran, its message is dropped as before, unless another was sent after it:
-"no, the other file" makes no sense alone, so both go together. A `!` line does not bring it back: what
-was cancelled would run again.
+it. A `/` command can change the conversation that the turn is using, so it has to wait. When a turn
+fails before a tool ran, its message is dropped as before, unless another was sent after it:
+"no, the other file" makes no sense alone, so both go together. (A stopped turn keeps its message, see
+the entry above about Esc.)
 **Alternatives Considered**: Sending at once by stopping the reply (loses work that is paid for); one turn
 per message (the model would answer the first without knowing the second); a scroll region for the
 output (`ESC[r`: lines that leave it do not reach the scrollback in several terminals); a thread for the
@@ -61,11 +93,11 @@ re-wraps lines unannounced can keep a stale piece of the block above it after a 
 the block is off, because its notes would land in it. 2.3 KB of code.
 **Testing**: `pty_messages_sent_during_a_turn_go_with_the_tool_results`,
 `pty_messages_sent_during_the_last_reply_start_a_turn`, `pty_commands_sent_during_a_turn_wait_for_its_end`,
-`pty_ctrl_c_does_not_take_back_what_was_sent`, `pty_question_sets_the_typed_text_aside`,
+`pty_esc_does_not_take_back_what_was_sent`, `pty_question_sets_the_typed_text_aside`,
 `pty_message_the_model_refuses_is_dropped`, `pty_resize_during_a_turn_never_moves_above_the_block`,
-`pty_message_dropped_early_goes_with_what_was_sent_after_it`, `pty_ctrl_c_before_a_question_stops_it`,
+`pty_message_dropped_early_goes_with_what_was_sent_after_it`, `pty_esc_before_a_question_stops_it`,
 `pty_paste_and_keys_that_come_in_parts`, `pty_sent_message_is_shown_in_a_small_window`,
-`pty_cancelled_message_does_not_come_back`, `pty_command_that_asks_waits_for_a_pause`,
+`pty_stopped_message_stays_once`, `pty_command_that_asks_waits_for_a_pause`,
 `the_prompt_stays_below_a_long_reply`
 **Status**: Active
 
@@ -164,7 +196,7 @@ call as soon as it is written (it would run calls of replies that then fail).
 **Decision**: A turn goes on until a reply has no tool calls. `CODEOSX_MAX_ITERATIONS` (50 rounds) is
 gone.
 **Rationale**: Long work was cut off in the middle, and the only answer was to type `continue`. The
-user sees every call and can press Ctrl-C.
+user sees every call and can press Esc.
 **Alternatives Considered**: A higher limit, or a limit only for `-p`: both cut off real work sooner
 or later.
 **The exception**: Three replies in a row cut off at `max_tokens` in a tool call stop the turn. None
@@ -183,7 +215,7 @@ run (from then on no rollback goes back past it).
 
 **Decision**: When a `!COMMAND` ends, the command and its output are sent as a message and the model
 answers. After 60 seconds it becomes a background job like the model's own: the model is told at once,
-and woken when the job ends. A command stopped with Ctrl-C sends nothing until the next message.
+and woken when the job ends. A command stopped with Esc sends nothing until the next message.
 **Rationale**: The user runs a command in the chat so that the model sees it; typing a second message
 to have it read was a step too many. With one rule for all jobs, who started one need not be kept.
 **Alternatives Considered**: Keeping the output for the next message (as it was until now); a second

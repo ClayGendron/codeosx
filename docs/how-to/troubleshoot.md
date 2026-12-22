@@ -266,7 +266,7 @@ Network errors that happen after the connection is up:
 |---|---|
 | `sending request: REASON` | The request could not be sent. |
 | `reading response: timed out` | No byte from the server for `CODEOSX_TIMEOUT` seconds (default 600). |
-| `reading response: interrupted` | You pressed Ctrl-C. |
+| `reading response: interrupted` | You pressed Ctrl-C (with `-p`). |
 | `reading response: connection closed or malformed response` | The server or the network closed the connection, or the reply was not valid HTTP. |
 | `read failed: REASON`, `read failed: connection lost` | Reading from the connection failed. |
 | `write failed: REASON`, `write failed: connection closed` | Writing to the connection failed. |
@@ -281,7 +281,7 @@ CodeOSX retries these up to `CODEOSX_MAX_RETRIES` times, printing:
 
 ### `MESSAGE` then `Retrying in Ns (attempt N of M)...`
 
-A request failed and will be sent again after the wait shown. Ctrl-C
+A request failed and will be sent again after the wait shown. Esc
 stops waiting. See [Retries](../reference/messages-api.md#retries).
 
 ### `(response cut off after partial output; nothing was run)`
@@ -345,9 +345,7 @@ one stops the request:
 | Message |
 |---|
 | `malformed event in stream`, `malformed or oversized event stream` |
-| `malformed delta`, `unexpected content_block_delta`, `interleaved tool input in stream` |
-| `unexpected content_block_start`, `unexpected content_block_stop` |
-| `message_start without a message`, `message_delta before message_start`, `message_stop before message_start` |
+| `unexpected EVENT in stream`: an event that cannot come at that point, or that lacks something. `EVENT` is its type, such as `content_block_delta` |
 
 ### `The model declined to continue with this request (safety category: CATEGORY).`
 
@@ -368,10 +366,10 @@ Ask for smaller steps, or start CodeOSX with a higher
 
 ### `[interrupted]`
 
-Interrupted: you pressed Ctrl-C. A command that was running was killed. If no tool
-had run, the turn is forgotten; otherwise the results so far are kept
-and your next message is added to them. (With `-p` the exit status is
-130.)
+You pressed Esc. A command that was running was killed. The conversation
+is kept as far as it had come, and your next message goes on from there:
+see [Stopping the model](../reference/interactive.md#stopping-the-model).
+With `-p` you pressed Ctrl-C, and the exit status is 130.
 
 ## Other problems
 
@@ -389,7 +387,7 @@ screen.
 
 **A command hangs.** Commands get no input (`/dev/null`), but a program
 may wait for a key anyway, or a server may start in the foreground.
-Press Ctrl-C to stop it. After 60 seconds (`CODEOSX_BASH_WAIT`) it goes
+Press Esc to stop it. After 60 seconds (`CODEOSX_BASH_WAIT`) it goes
 on in the background and the model goes on too; ask it to stop the job,
 or type `!kill -TERM -N` with the job's number, which its tool line
 shows.

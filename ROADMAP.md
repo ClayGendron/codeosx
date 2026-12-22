@@ -1,12 +1,12 @@
 # CodeOSX Roadmap: the most minimal agentic CLI for every Mac
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
 | Milestone | State |
 |---|---|
 | M0 Truth and hygiene | **Done.** Dead code, SQLite, unused UI widgets and stale docs deleted from the tree (history kept, per decision 5). CI added. Documentation rewritten as `docs/`, checked against the code by `make test`. |
 | M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, clock check. Two M1 items were later replaced: the allowlist approval (tools now run without asking) and the CA bundle support (BearSSL removed; the system's trust settings or pqpipe's apply). |
-| M2 Testable offline | **Done.** `tests/e2e.py` (98 tests) and `tests/test_stream.py` (111 tests: the e2e suite over SSE plus 16 streaming tests), also run under ASan/UBSan in CI; 8 fuzz targets in `fuzz/`; `tests/docs.sh` checks the docs. All of them pass on macOS 27.3. |
+| M2 Testable offline | **Done.** `tests/e2e.py` (145 tests) and `tests/test_stream.py` (162 tests: the e2e suite over SSE plus 20 streaming tests), also run under ASan/UBSan in CI; 8 fuzz targets in `fuzz/`; `tests/docs.sh` checks the docs. All of them pass on macOS 27.3. |
 | M3 Get small | **Done.** 2026-12-13: BearSSL removed (HTTPS through the system's TLS, else pqpipe). `make` on arm64: 123,544 bytes; `make release` slices: arm64 123,968, x86_64 111,640. Every single-architecture build must stay under 128 KB (128,000 bytes), checked by `make size`, `make release` and CI. Logo and syntax highlighting kept (decision 2). |
 | M4 Modern API client | **Done.** Retries, caching, server-side fallback, compaction, effort, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
 | M5 Every Mac | **Started.** Mac OS X 10.7.5 on an Intel iMac (last on 2026-12-22): builds with clang 4.1 and llvm-gcc 4.2, 64-bit and i386, and with `OLD=1`, and both Python suites pass on all of them. Nothing has run yet on the other versions from 10.0 to 10.15, on PowerPC or with GCC 2.95. |

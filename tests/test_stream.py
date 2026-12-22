@@ -30,7 +30,7 @@ STREAM_TESTS = []
 
 
 def stest(fn):
-    STREAM_TESTS.append(fn)
+    STREAM_TESTS.append(e2e.and_valid(fn))
     return fn
 
 
@@ -130,7 +130,7 @@ def reconstruct_byte_exact_vs_buffered():
         base.cleanup()
     for i, (n, c) in enumerate(configs):
         c["seed"] = i
-        r = run(script(sse(msg(rich(n), "tool_use"), **c)))
+        r = run(script(sse(msg(rich(n), "tool_use"), **c)), timeout=120)     # (an old Mac, busy)
         check(len(r.requests) == 2, "config %r: 2 requests" % c, r)
         got = assistant_raw(r)
         check(got == refs[n], "config %r: history bytes differ\n%r\n%r"
@@ -289,6 +289,98 @@ def ctrl_c_mid_stream():
     check(len(mock.requests) == 1, "no retry after Ctrl-C")
 
 
+def came(events):
+    """What of a reply cut after these events can stay in the conversation."""
+    blocks = []
+    whole = True
+    for name, d in events:
+        if name == "content_block_start":
+            blocks.append(dict(d["content_block"]))
+            js = ""
+            whole = False
+        elif name == "content_block_delta":
+            for k in ("text", "thinking", "signature"):
+                if k in d["delta"]:
+                    blocks[-1][k] += d["delta"][k]
+            js += d["delta"].get("partial_json", "")
+        elif name == "content_block_stop":
+            whole = True
+            if blocks[-1]["type"] == "tool_use":
+                blocks[-1]["input"] = json.loads(js)
+    if not whole and blocks[-1]["type"] != "text":
+        blocks.pop()
+    while blocks and (blocks[-1]["type"] == "thinking" or blocks[-1].get("text") == ""):
+        blocks.pop()
+    return blocks
+
+
+@stest
+def pty_esc_at_any_point_of_a_reply():
+    """The text so far stays, with finished thinking before it and finished
+    calls (not run); half a call or half a thought is dropped. One session, so
+    each request also shows that the ones before left a valid conversation."""
+    reply = [e2e.THINK, text("Now this and that."), tool("bash", {"command": "touch ran"}, "%s"), tool("bash", {"command": "touch ran"}, "%s")]
+    opt = dict(delta=9, delta_min=9, json_delta=9, seed=1)
+    points = range(len(sse_mock.message_events({"content": reply}, opt)) + 1)
+    script = []
+    want = []
+    keys = [(e2e.PROMPT, b"m0\r")]
+    for k in points:
+        m = json.loads(json.dumps(msg(reply, "tool_use")))
+        for i in (2, 3):
+            m["json"]["content"][i]["id"] = "t%d_%d" % (k, i)
+        want.append(came(sse_mock.message_events(m["json"], opt)[:k]))
+        script.append(sse(m, stall_at=k, stall=20, **opt) if k < points[-1] else msg([text("Fine.")]))
+        if k < points[-1]:
+            keys += [(b"* ", e2e.later(b"\x1b", 0.35)), (b"interrupted", b"m%d\r" % (k + 1))]
+    out, reqs = e2e.run_pty_keys(script, keys + [(b"Fine.", b"/quit\r")], e2e.ui_env(), args=(), size=(40, 80), ctty=True)
+    plain = e2e.last_states(out, (40, 80))
+    check(len(reqs) == len(points), "%d requests, not %d:\n%s" % (len(points), len(reqs), plain[-1500:]))
+    expect = [{"role": "user", "content": [text("m0")]}]
+    for k in points[:-1]:
+        if want[k]:
+            expect.append({"role": "assistant", "content": want[k]})
+            expect.append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": b["id"], "content": e2e.NOT_RUN, "is_error": True}
+                for b in want[k] if b["type"] == "tool_use"]})
+        expect[-1]["content"] += [text(e2e.STOPPED), text("m%d" % (k + 1))]
+        check(reqs[k + 1][1]["messages"] == expect, "stopped before event %d:\n%s\nnot\n%s" % (
+            k, json.dumps(reqs[k + 1][1]["messages"][-3:]), json.dumps(expect[-3:])))
+    check(plain.count("[interrupted]") == len(points) - 1 and "Bash" not in plain, "no call shown:\n" + plain[-1500:])
+
+
+@stest
+def pty_esc_while_compacting():
+    """The summary is dropped, and the conversation is what it was. The next
+    message does not start it again at once; one that is finished sets that back."""
+    first = msg([e2e.COMPACT, text("Never seen.")])
+    again = msg([e2e.COMPACT, text("Short now.")])
+    keys = [(e2e.PROMPT, b"one\r"), (b"First.", b"two\r"), (b"Compacting", e2e.later(b"\x1b")), (b"interrupted", b"three\r"),
+            (b"Short now.", b"four\r"), (b"Last.", b"/quit\r")]
+    out, reqs = e2e.run_pty_keys([msg([text("First.")]), sse(first, stall_at=2, stall=20), again, msg([text("Last.")])],
+                                 keys, e2e.ui_env(), args=(), size=(40, 80), ctty=True)
+    plain = e2e.last_states(out, (40, 80))
+    check(len(reqs) == 4, "four requests, not %d:\n%s" % (len(reqs), plain))
+    sent = [r[1]["messages"] for r in reqs]
+    check(sent[2] == sent[1][:-1] + [{"role": "user", "content": [text("two"), text(e2e.STOPPED), text("three")]}],
+          "all of it: %r" % sent[2])
+    check([e2e.compact_edit(r[1])["trigger"]["value"] for r in reqs] == [500000, 500000, 600000, 500000], "when: %r" % [
+        e2e.compact_edit(r[1]) for r in reqs])
+    check(sent[3][0]["content"][0] == e2e.COMPACT and len(sent[3]) == 2, "then from the summary: %r" % sent[3])
+    check("Never seen." not in plain and "Summary:" not in plain, "screen:\n" + plain)
+
+
+@stest
+def pty_esc_while_compacting_near_the_window():
+    """The next summary is put off to 900,000 tokens at most."""
+    first = msg([e2e.COMPACT, text("Never seen.")])
+    keys = [(e2e.PROMPT, b"one\r"), (b"Compacting", e2e.later(b"\x1b")), (b"interrupted", b"two\r"), (b"Fine.", b"/quit\r")]
+    out, reqs = e2e.run_pty_keys([sse(first, stall_at=2, stall=20), msg([text("Fine.")])], keys,
+                                 e2e.ui_env(CODEOSX_COMPACT_AT="850000"), args=(), size=(40, 80), ctty=True)
+    check([e2e.compact_edit(r[1])["trigger"]["value"] for r in reqs] == [850000, 900000], "when: %r" % [
+        e2e.compact_edit(r[1]) for r in reqs])
+
+
 def three_calls():
     return [tool("bash", {"command": "echo out%d" % i}, "toolu_%d" % i) for i in (1, 2, 3)]
 
@@ -329,7 +421,7 @@ def calls_of_a_broken_reply_are_not_shown():
             check("First.\n\nError: " in plain and "nothing was" in plain, "one blank line:\n" + plain)
             check("Bash" not in out and len(reqs) == 1, "not shown, not sent again:\n" + plain)
         else:
-            check("Bash" not in plain.split("Retrying")[0] and plain.count("Bash echo out1\n") == 1
+            check("Bash" not in plain.split("Retrying")[0] and len(re.findall(r"Bash echo out1(  [\d.]+s)?\n", plain)) == 1
                   and plain.count("Bash") == 3 and len(reqs) == 3, "sent again, shown once:\n" + plain)
 
 

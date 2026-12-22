@@ -36,6 +36,7 @@ char *shell_job_news(int *wake);
 /* 1: there is such news; 0: jobs are running; -1: neither. */
 int shell_jobs_ended(void);
 
+extern int shell_own;           /* what runs is the user's own !COMMAND */
 extern int shell_wakes;         /* the end of a job starts a turn (a chat on a terminal) */
 
 /* Stop all background jobs and remove their output files. */

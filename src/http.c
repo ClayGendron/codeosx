@@ -6,6 +6,7 @@
 
 #include "http.h"
 #include "util.h"
+#include "strpack.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -227,7 +228,7 @@ int http_post_stream(const net_opts_t *opts, const char *path,
         body_len += (unsigned long)body[i].len;
     }
     strbuf_init(&req);
-    strbuf_appendf(&req, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %lu\r\n",
+    strbuf_appendf(&req, str_get(S_M_POST),
                    path, opts->host, body_len);
     if (extra_headers != NULL) {
         strbuf_appends(&req, extra_headers);
@@ -409,7 +410,7 @@ fail_read:
              rc == NET_ERR && v[0] && strcmp(v, "connection error") != 0 ? v
                  : rc == NET_TIMEOUT ? "timed out"
                  : rc == NET_INTERRUPTED ? "interrupted"
-                 : "connection closed or malformed response");
+                 : str_get(S_M_CLOSED));
     goto done;
 fail_err:
     rc = NET_ERR;

@@ -23,10 +23,16 @@ void util_install_signals(void);
 void util_die(int sig);
 extern void (*util_dying)(void);
 
-/* Non-zero once Ctrl-C was pressed and not yet cleared. */
+#define UTIL_CTRL_C 1
+#define UTIL_ESC    2
+
+/* Non-zero once the user stopped what runs, until cleared: one of these. */
 int util_interrupted(void);
 
-/* Clear the interrupt flag (start of a new turn / prompt). */
+/* Set to UTIL_ESC when Esc is pressed while a turn runs (lineedit.c). */
+extern int util_esc;
+
+/* Clear both (start of a new turn / prompt). */
 void util_clear_interrupt(void);
 
 /* ------------------------------------------------------------------ */

@@ -20,7 +20,7 @@ order of the calls.
 
 A turn is everything from your message to the model's final answer:
 several requests, and the tools run in between. If the turn fails
-(network error after retries, API error, refusal, Ctrl-C):
+(network error after retries, API error, refusal):
 
 - **No tool has run yet:** the whole turn is forgotten, as if you had
   not sent the message. Sending it again is always safe. If you had
@@ -35,6 +35,14 @@ several requests, and the tools run in between. If the turn fails
 A refusal is never added to the conversation, and no tool from a
 refused or cut-off reply runs.
 
+Stopping the model with Esc is not a failure, and nothing is rolled back.
+The API accepts a conversation only if every tool call has a result and
+no block is half finished, so CodeOSX cuts the reply back to its last
+finished part (text may end anywhere), answers the calls that did not
+finish with a result that says you canceled them, and tells the model
+that you stopped it. See [Stopping the
+model](../reference/interactive.md#stopping-the-model).
+
 ## Retries
 
 Requests are retried, up to `CODEOSX_MAX_RETRIES` (4) times, when a
@@ -42,7 +50,7 @@ retry can help: timeouts, connection errors, 408, 409, 429 with a
 `retry-after`, and 5xx, unless the API says `x-should-retry: false`.
 The wait starts at 1 second and doubles up to 30, with random jitter so
 that many clients do not retry at once; the API's `retry-after` is
-honoured up to 60 seconds. Ctrl-C stops waiting.
+honoured up to 60 seconds. Esc stops waiting.
 
 A request is not retried once part of the reply has been printed:
 retrying would print the text twice, and the half-shown reply cannot
@@ -84,12 +92,12 @@ once, nothing is written.
 Every wait in CodeOSX (network reads and writes, the TLS handshake,
 pqpipe's report, a running command, the pause between retries) waits in
 slices of at most 100 milliseconds, with `select()` or, for
-Network.framework, a semaphore, and checks for Ctrl-C and its deadline
+Network.framework, a semaphore, and checks for Esc, Ctrl-C and its deadline
 between slices. Nothing blocks forever: a server that stops sending times out
 after `CODEOSX_TIMEOUT`, a pqpipe handshake after 30 seconds, and a
 command goes on as a background job after 60 seconds
 (`CODEOSX_BASH_WAIT`). While several commands run at the same time, one loop
-reads the output of all of them, so none is held up by another. Ctrl-C stops
+reads the output of all of them, so none is held up by another. Esc stops
 every running command with its whole process
 group, and leaving CodeOSX, also by a closed window, does the same for
 every background job.

@@ -71,6 +71,8 @@ typedef struct {
     strbuf_t *b;            /* the text (without the "!" of a shell command) */
     size_t cur;             /* cursor: a byte offset in it */
     int bash;               /* 1: a shell command: "!" is the prompt */
+    const char *lead;       /* lineedit_answer: its prompt; NULL: "> " or "! " */
+    int lead_w;             /* the columns of lead */
     int shown;              /* 1: drawn, and up says where its first row is */
     int up;                 /* rows from the first row shown down to the cursor */
     int top;                /* first row shown (taller than the screen) */
@@ -143,13 +145,14 @@ static void le_count_ahead(void)
 /*
  * Keys one at a time, no echo, Ctrl-C and Ctrl-Z as bytes. Output is
  * left as it is ("\n" still starts a new line). TCSANOW keeps whatever
- * was typed ahead.
+ * was typed ahead. Returns 1 if echo was off (term_echo), 0 if not, or -1.
  */
 static int le_raw_on(void)
 {
     struct termios t;
+    int quiet = term_echo_handoff(&g_saved);
 
-    if (term_echo_handoff(&g_saved) != 0) return -1;
+    if (quiet < 0) return -1;
     t = g_saved;
     t.c_lflag &= ~(ICANON | ECHO | ISIG | IEXTEN);
     t.c_iflag &= ~(IXON | ICRNL | INLCR);
@@ -162,7 +165,7 @@ static int le_raw_on(void)
     }
     le_count_ahead();
     fputs("\033[?2004h", stdout);           /* bracketed paste on */
-    return 0;
+    return quiet;
 }
 
 static void le_raw_off(void)
@@ -237,7 +240,7 @@ static int le_getc(long ms)
         }
         if (n < 0 && errno == EINTR) {
             if (g_winch && g_resize_ok) return K_RESIZE;
-            if (util_interrupted()) return 3;   /* a SIGINT from outside: Ctrl-C */
+            if (util_interrupted() == UTIL_CTRL_C) return 3;    /* a SIGINT from outside */
             continue;
         }
         return K_EOF;
@@ -292,7 +295,7 @@ static int le_layout(le_t *e, int w)
     size_t i = 0;
     size_t sp = 0;          /* after the last space in this row; 0: none */
     int sp_col = 0;
-    int col = PROMPT_W;
+    int col = e->lead != NULL ? e->lead_w : PROMPT_W;
     int cw;
     int len;
     int brk;
@@ -301,7 +304,7 @@ static int le_layout(le_t *e, int w)
     e->nrows = 0;
     if (le_addrow(e, 0, 0) != 0) return -1;
     e->crow = 0;
-    e->ccol = PROMPT_W;
+    e->ccol = col;
     while (i < n) {
         c = s[i];
         cw = le_cw(s + i, n - i, &len);
@@ -376,8 +379,8 @@ static void le_row(const le_t *e, strbuf_t *o, int r, int grey)
 
     end = le_row_end(e, r, &wrapped);
     /* grey: all dim; else row 0's ">" bold */
-    strbuf_appends(o, term_c(grey ? C_DIM : r ? "" : C_BOLD));
-    strbuf_appends(o, r ? " " : e->bash ? "!" : ">");
+    strbuf_appends(o, term_c(grey ? C_DIM : r || e->lead != NULL ? "" : C_BOLD));
+    strbuf_appends(o, r ? " " : e->lead != NULL ? e->lead : e->bash ? "!" : ">");
     if (!grey && !r) strbuf_appends(o, term_c(C_RESET));
     strbuf_appends(o, " ");
     for (; i < end; i++) {
@@ -712,7 +715,7 @@ static void le_insert(le_t *e, const char *s, size_t n)
 {
     size_t tail = e->b->len - e->cur;
 
-    if (e->cur == 0 && !e->bash && n == 1 && *s == '!') {
+    if (e->cur == 0 && !e->bash && e->lead == NULL && n == 1 && *s == '!') {
         e->bash = 1;
         return;
     }
@@ -792,7 +795,7 @@ static void le_row_move(le_t *e, int r)
     size_t i;
     size_t end;
     int wrapped;
-    int col = PROMPT_W;
+    int col = r == 0 && e->lead != NULL ? e->lead_w : PROMPT_W;
     int cw;
     int len;
 
@@ -862,25 +865,42 @@ static void le_vertical(le_t *e, int dir)
         le_row_move(e, e->crow - 1);
     } else if (dir > 0 && e->crow + 1 < e->nrows) {
         le_row_move(e, e->crow + 1);
-    } else {
+    } else if (e->lead == NULL) {
         le_history(e, dir);
+    }
+}
+
+/* After ESC [ or ESC O: its first two numbers into p; returns the byte that ends it. */
+static int le_sequence(int *p, long ms)
+{
+    int np = 0;
+    int c;
+
+    p[0] = p[1] = 0;
+    for (;;) {
+        c = le_getc(ms);
+        if (c >= '0' && c <= '9') {
+            if (p[np] < 1000) p[np] = p[np] * 10 + (c - '0');
+        } else if (c == ';') {
+            np = 1;
+        } else if (c < 0x20 || c > 0x3f) {
+            return c;                   /* the final byte (or none came) */
+        }
     }
 }
 
 /*
  * In a paste, which ends with ESC [ 201 ~: c and what is there already.
- * Newlines (\r, \n or \r\n) are kept as \n. The rest may come later.
+ * Newlines (\r, \n or \r\n) are kept as \n, other sequences (colours) are
+ * dropped. The rest may come later.
  */
 static void le_paste(le_t *e, int c)
 {
-    static const char END[] = "[201~";
-    int k;
+    int p[2];
 
     for (; c >= 0 && g_paste; c = g_paste ? le_getc(0) : -1) {
         if (c == 27) {
-            for (k = 0; END[k] != '\0' && le_getc(1000) == (unsigned char)END[k]; k++) {
-            }
-            if (END[k] == '\0') g_paste = 0;    /* else some other sequence: dropped */
+            if (le_getc(1000) == '[' && le_sequence(p, 1000) == '~' && p[0] == 201) g_paste = 0;
         } else if (c != '\n' || g_paste != 2) {
             g_paste = c == '\r' ? 2 : 1;
             if (c == '\r' || c == '\n') le_insert(e, "\n", 1);
@@ -896,7 +916,6 @@ static void le_escape(le_t *e)
 {
     int c = le_getc(ESC_MS);
     int p[2];
-    int np = 0;
     int word;
     int alt = 0;
 
@@ -904,7 +923,9 @@ static void le_escape(le_t *e)
         alt = 1;
         c = le_getc(ESC_MS);
     }
-    if (c == '\r' || c == '\n') {
+    if (c == -1 || c == 27) {           /* Esc alone, or pressed again and again */
+        if (spinner_bottom != NULL || e->lead != NULL) util_esc = UTIL_ESC;
+    } else if (c == '\r' || c == '\n') {
         le_insert(e, "\n", 1);          /* Alt-Enter */
     } else if (c == 'b' || c == 'B') {
         e->cur = le_word_left(e, e->cur);
@@ -913,17 +934,7 @@ static void le_escape(le_t *e)
     } else if (c == 127 || c == 8) {
         le_delete(e, le_word_left(e, e->cur), e->cur);
     } else if (c == '[' || c == 'O') {
-        p[0] = p[1] = 0;
-        for (;;) {
-            c = le_getc(ESC_MS);
-            if (c >= '0' && c <= '9') {
-                if (p[np] < 1000) p[np] = p[np] * 10 + (c - '0');
-            } else if (c == ';') {
-                if (np == 0) np = 1;
-            } else if (c < 0x20 || c > 0x3f) {
-                break;                  /* the final byte (or none came) */
-            }
-        }
+        c = le_sequence(p, ESC_MS);
         /* Modifier 1 + Shift 1 | Alt 2 | Ctrl 4 | Meta 8: all but Shift by word */
         word = alt || (p[1] > 1 && ((p[1] - 1) & 14) != 0);
         switch (c) {
@@ -1001,7 +1012,7 @@ static int le_key(le_t *e, int c)
     case 1: e->cur = le_bol(e); break;                      /* Ctrl-A */
     case 2: e->cur = le_prev(e, e->cur); break;             /* Ctrl-B */
     case 3:                                                 /* Ctrl-C */
-        if (e->b->len > 0 || e->bash) {
+        if (e->lead == NULL && (e->b->len > 0 || e->bash)) {
             le_set(e, NULL);
             e->hpos = g_hist_n;
             break;
@@ -1022,21 +1033,26 @@ static int le_key(le_t *e, int c)
         if (e->cur == 0) e->bash = 0;   /* the "!" before the text */
         le_delete(e, le_prev(e, e->cur), e->cur);
         break;
-    case 10: le_insert(e, "\n", 1); break;                  /* Ctrl-J */
     case 11: le_delete(e, e->cur, le_eol(e)); break;        /* Ctrl-K */
     case 12:                                                /* Ctrl-L */
-        if (spinner_bottom == NULL) le_clear(e);
+        if (spinner_bottom == NULL && e->lead == NULL) le_clear(e);
         break;
     case 14: le_vertical(e, 1); break;                      /* Ctrl-N */
     case 16: le_vertical(e, -1); break;                     /* Ctrl-P */
+    case 10:                                                /* Ctrl-J */
+        if (e->lead == NULL) {
+            le_insert(e, "\n", 1);
+            break;
+        }
+        /* fall through */
     case 13:                                                /* Enter */
         if (e->cur > 0 && e->b->data[e->cur - 1] == '\\') {
             e->b->data[e->cur - 1] = '\n';
-        } else if (!g_was_ahead && le_ready(0)) {
+        } else if (e->lead == NULL && !g_was_ahead && le_ready(0)) {
             le_insert(e, "\n", 1);      /* more right behind: a paste */
-        } else if ((c = le_trim(e)) || e->bash) {
+        } else if ((c = le_trim(e)) || e->bash || e->lead != NULL) {
             if (!c) le_delete(e, 0, e->b->len);     /* "!" alone: the caller explains */
-            le_send(e);
+            if (e->lead == NULL) le_send(e);
             return LE_OK;
         }
         break;
@@ -1194,26 +1210,20 @@ int lineedit_take(strbuf_t *out, int all)
     return 1;
 }
 
-int lineedit_read(strbuf_t *out)
+/* The keys, until one ends it. */
+static int le_loop(le_t *e)
 {
-    le_t *e = &g_e;
     int rc = -1;
     int idle;
     int c;
 
-    e->b = &g_text;
-    strbuf_init(out);
-    lineedit_typed = 0;
-    if (lineedit_take(out, 1)) {    /* sent while the last turn ran */
-        term_echo(1);
-        return LE_OK;
-    }
-    if (le_raw_on() != 0) return LE_FAIL;
     g_winch = 0;
     le_signals(1);
     while (rc < 0) {
         idle = -1;
-        if (lineedit_idle != NULL && !g_paste && !le_ready(0)) idle = lineedit_idle();
+        if (lineedit_idle != NULL && e->lead == NULL && !g_paste && !le_ready(0)) {
+            idle = lineedit_idle();
+        }
         if (idle > 0) {
             if (e->shown) le_erase(e);
             rc = LE_WAKE;
@@ -1231,10 +1241,52 @@ int lineedit_read(strbuf_t *out)
         }
         if (c != 3 && c != K_RESIZE) lineedit_typed = 1;
         rc = le_key(e, c);
+        if (e->lead != NULL && util_esc) rc = LE_INTR;
         if (rc < 0 && !le_ready(0)) le_draw(e);
     }
-    if (rc == LE_OK && !lineedit_take(out, 1)) out->oom = 1;    /* the caller reports it */
     le_signals(0);
+    return rc;
+}
+
+int lineedit_read(strbuf_t *out)
+{
+    int rc;
+
+    g_e.b = &g_text;
+    strbuf_init(out);
+    lineedit_typed = 0;
+    if (lineedit_take(out, 1)) {    /* sent while the last turn ran */
+        term_echo(1);
+        return LE_OK;
+    }
+    if (le_raw_on() < 0) return LE_FAIL;
+    rc = le_loop(&g_e);
+    if (rc == LE_OK && !lineedit_take(out, 1)) out->oom = 1;    /* the caller reports it */
     le_raw_off();
+    return rc;
+}
+
+int lineedit_answer(const char *lead, int w, strbuf_t *out)
+{
+    le_t e;
+    int quiet;
+    int rc;
+
+    memset(&e, 0, sizeof(e));
+    strbuf_init(out);
+    strbuf_appends(out, "");
+    e.b = out;
+    e.lead = lead;
+    e.lead_w = w;
+    quiet = le_raw_on();
+    if (quiet < 0) return LE_FAIL;
+    rc = le_loop(&e);
+    e.cur = out->len;
+    le_draw(&e);                    /* it stays, and the output goes on below */
+    putchar('\n');
+    le_raw_off();
+    if (quiet) term_echo(0);
+    if (rc == LE_INTR && !util_interrupted()) raise(SIGINT);    /* Ctrl-C came as a key */
+    free(e.rows);
     return rc;
 }

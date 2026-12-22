@@ -50,6 +50,8 @@ static int bad(msgstream_t *ms, const char *why)
     return -1;
 }
 
+#define ODD (-2)        /* an event that cannot come there, or lacks something */
+
 /*
  * Move every member of src into dst (replacing), then delete src.
  * "content" is never moved: ms->content and the open accumulator point into
@@ -137,7 +139,7 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index)
     const cJSON *cur;
     size_t n;
 
-    if (block == NULL || dt == NULL) return bad(ms, "unexpected content_block_delta");
+    if (block == NULL || dt == NULL) return ODD;
 
     if (strcmp(dt, "citations_delta") == 0) {
         cJSON *cit = DETACH(delta, "citation");
@@ -164,14 +166,14 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index)
     s = json_str(delta, skip(field));
     if (s == NULL) {
         /* compaction_delta: the whole summary; null when none was written. */
-        return field[1] == 'o' ? 0 : bad(ms, "malformed delta");
+        return field[1] == 'o' ? 0 : ODD;
     }
 
     /* Append to block[field], opening the accumulator for it if needed. */
     if (ms->acc_block != block || strcmp(ms->acc_field, field) != 0) {
         if (ms->acc_block != NULL && is_json_field(ms->acc_field)) {
             /* The API never interleaves blocks; don't guess with tool input. */
-            return bad(ms, "interleaved tool input in stream");
+            return ODD;
         }
         if (acc_flush(ms) != 0) return -1;
         ms->acc_block = block;
@@ -192,6 +194,26 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index)
     return 0;
 }
 
+cJSON *ms_cut(msgstream_t *ms)
+{
+    cJSON *b;
+    const char *s;
+
+    if (ms->acc_block != NULL && ms->acc_field[1] == 'e') acc_flush(ms);    /* "text" */
+    ms->acc_block = NULL;
+    while ((b = cJSON_GetArrayItem(ms->content, cJSON_GetArraySize(ms->content) - 1)) != NULL) {
+        s = json_str(b, "text");
+        if (s != NULL) {                /* (the API takes no blank text) */
+            if (s[strspn(s, " \t\r\n")] != '\0') break;
+        } else if (!ms->open && (GET(b, "input") != NULL || json_str(b, "content") != NULL)) {
+            break;                      /* a whole tool call, or summary */
+        }
+        ms->open = 0;
+        cJSON_Delete(cJSON_DetachItemViaPointer(ms->content, b));
+    }
+    return ms_take(ms);
+}
+
 static const char EVENTS[] =
     "content_block_delta\0ping\0content_block_start\0content_block_stop\0"
     "message_start\0message_delta\0message_stop\0error\0";
@@ -204,6 +226,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     cJSON *old;
     const char *type;
     const char *e;
+    char why[64];
     int index;
     int k;
     int rc = 0;
@@ -235,7 +258,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         if (!cJSON_IsObject(b)
             || (old == NULL && (ms->msg == NULL || index != cJSON_GetArraySize(ms->content)))) {
             cJSON_Delete(b);
-            rc = bad(ms, "unexpected content_block_start");
+            rc = ODD;
             break;
         }
         if (old == NULL) {
@@ -252,7 +275,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     case 3:                             /* content_block_stop */
         b = cJSON_GetArrayItem(ms->content, index);
         if (b == NULL) {
-            rc = bad(ms, "unexpected content_block_stop");
+            rc = ODD;
             break;
         }
         if (b == ms->acc_block && acc_flush(ms) != 0) {
@@ -262,6 +285,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     notify:
         type = json_str(b, "type");
         if (!type) type = "";
+        ms->open = k == 2;
         if (k == 2) {
             ms->cb->on_block_start(ms->cb->ctx, index, type);
         } else {
@@ -272,7 +296,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         b = DETACH(root, "message");
         if (!cJSON_IsObject(b)) {
             cJSON_Delete(b);
-            rc = bad(ms, "message_start without a message");
+            rc = ODD;
             break;
         }
         /* A second message_start replaces the first (defensive). */
@@ -292,7 +316,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         break;
     case 5:                             /* message_delta */
         if (ms->msg == NULL) {
-            rc = bad(ms, "message_delta before message_start");
+            rc = ODD;
             break;
         }
         merge(ms->msg, DETACH(root, "delta"));
@@ -305,7 +329,7 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     case 6:                             /* message_stop */
         rc = acc_flush(ms);
         if (rc == 0 && ms->msg != NULL) ms->state = MS_DONE;
-        else rc = bad(ms, "message_stop before message_start");
+        else rc = ODD;
         break;
     case 7:                             /* error */
         b = GET(root, "error");
@@ -318,6 +342,10 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         break;
     default:
         ms->unknown++;                  /* unknown event: ignore */
+    }
+    if (rc == ODD) {
+        snprintf(why, sizeof(why), "unexpected %s in stream", e);
+        rc = bad(ms, why);
     }
     cJSON_Delete(root);
     return rc;

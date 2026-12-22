@@ -15,7 +15,6 @@
 #include "../util.h"
 #include "../compat.h"
 #include "../strpack.h"
-#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -412,7 +411,7 @@ static void tool_read(const cJSON *input, const config_t *config, tool_result_t 
     n = read_full(fd, buf, READ_CHUNK);
     if (n < 0) n = 0;
     if (memchr(buf, '\0', (size_t)(n < BINARY_SNIFF ? n : BINARY_SNIFF)) != NULL) {
-        snprintf(msg, sizeof(msg), "%s is a binary file (%lu bytes); not shown.",
+        snprintf(msg, sizeof(msg), str_get(S_M_BINARY),
                  path, (unsigned long)st.st_size);
         tool_ok(out, util_strdup(msg), "binary file");
         goto done;
@@ -620,7 +619,7 @@ static void tool_edit(const cJSON *input, const config_t *config, tool_result_t 
         e->new_s = json_str(item, "newString");
         count = 0;
         if (e->old_s == NULL || e->new_s == NULL) {
-            why = "oldString and newString are required.";
+            why = str_get(S_M_EDIT_BOTH);
         } else if ((e->old_len = strlen(e->old_s)) == 0) {
             why = str_get(S_M_EMPTY_OLD);
         } else if (strcmp(e->old_s, e->new_s) == 0) {

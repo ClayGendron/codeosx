@@ -123,38 +123,52 @@ static int put(const char *s, int col, const char *cont)
     return col;
 }
 
-/* One line from the terminal; -1 at EOF or Ctrl-C (nothing kept). */
-static int read_answer(strbuf_t *out)
+/* The answer to "  WHAT > "; -1 at EOF, Esc or Ctrl-C (nothing kept). */
+static int read_answer(const char *what, strbuf_t *out)
 {
+    strbuf_t lead;
+    int w = 2 + cols(what, strlen(what));
+    int rc = LE_FAIL;
+    int echo_was_off;
     int c;
     char ch;
 
-    strbuf_init(out);
-    strbuf_appends(out, "");
-    for (;;) {
-        c = getchar();
+    if (w + 3 > term_text_width()) {        /* on its own rows */
+        printf("  ");
+        put(what, 2, "  ");
+        printf("\n");
+        what = "";
+        w = 1;
+    }
+    strbuf_init(&lead);
+    strbuf_appendf(&lead, "%*s%s %s%s%s", w == 1 ? 1 : 2, "", what, term_c(C_DIM),
+                   term_utf8() ? "\xe2\x80\xba" : ">", term_c(C_RESET));
+    if (lead.data != NULL && lineedit_usable()) {
+        fflush(stdout);
+        rc = lineedit_answer(lead.data, w + 3, out);
+    }
+    if (rc == LE_FAIL) {                    /* a plain line */
+        echo_was_off = term_echo(1) == 1;
+        printf("%s ", lead.data != NULL ? lead.data : "");
+        fflush(stdout);
+        strbuf_init(out);
+        strbuf_appends(out, "");
+        while ((c = getchar()) != EOF && c != '\n' && !util_interrupted()) {
+            ch = (char)c;
+            if (c != '\r') strbuf_append(out, &ch, 1);
+        }
+        rc = LE_OK;
         if (c == EOF || util_interrupted()) {
             clearerr(stdin);
-            out->oom = 1;
-            break;
+            printf("\n");
+            rc = LE_EOF;
         }
-        if (c == '\n') break;
-        ch = (char)c;
-        if (c != '\r') strbuf_append(out, &ch, 1);
+        if (echo_was_off) term_echo(0);
     }
-    if (out->oom) {
-        strbuf_free(out);
-        return -1;
-    }
-    return 0;
-}
-
-static void prompt(const char *what)
-{
-    printf("  ");
-    if (put(what, 2, "  ") + 3 > term_text_width()) printf("\n ");
-    printf(" %s%s %s", term_c(C_DIM), term_utf8() ? "\xe2\x80\xba" : ">", term_c(C_RESET));
-    fflush(stdout);
+    strbuf_free(&lead);
+    if (rc == LE_OK && !out->oom) return 0;
+    strbuf_free(out);
+    return -1;
 }
 
 /* Append s to sb, after ", " unless sb is still at start. */
@@ -239,8 +253,8 @@ static int ask_one(ask_question_t *q, int index, int total)
     }
 
     for (;;) {
-        prompt(q->multiSelect ? "Choose one or more (e.g. 1 3)" : "Choose");
-        if (read_answer(&line) != 0) return -1;
+        if (read_answer(q->multiSelect ? "Choose one or more (e.g. 1 3)" : "Choose",
+                        &line) != 0) return -1;
         n = parse_picks(line.data, q->num_options, q->multiSelect, picks);
         strbuf_free(&line);
         if (n > 0) break;
@@ -256,8 +270,7 @@ static int ask_one(ask_question_t *q, int index, int total)
         if (i == q->num_options - 1) {          /* "Type something" */
             do {
                 strbuf_free(&q->custom_buf);
-                prompt("Your answer");
-                if (read_answer(&q->custom_buf) != 0) {
+                if (read_answer("Your answer", &q->custom_buf) != 0) {
                     strbuf_free(&line);
                     return -1;
                 }
@@ -278,23 +291,17 @@ static int ask_one(ask_question_t *q, int index, int total)
 
 /*
  * Run the questions in order. Returns 0 when all were answered, -1 when
- * the user gave up (Ctrl-C or Ctrl-D at a prompt).
+ * the user gave up (Ctrl-D at a prompt) or stopped the turn (Esc, Ctrl-C).
  */
 int ask_run(ask_state_t *state)
 {
     int i;
     int turn = lineedit_turn(0);            /* what is typed there comes back after */
-    int echo_was_off = term_echo(1) == 1;   /* answers are typed and seen */
     int rc = 0;
 
-    for (i = 0; i < state->num_questions; i++) {
-        if (ask_one(&state->questions[i], i, state->num_questions) != 0) {
-            printf("\n");
-            rc = -1;
-            break;
-        }
+    for (i = 0; i < state->num_questions && rc == 0; i++) {
+        rc = ask_one(&state->questions[i], i, state->num_questions);
     }
-    if (echo_was_off) term_echo(0);
     lineedit_turn(turn);
     return rc;
 }

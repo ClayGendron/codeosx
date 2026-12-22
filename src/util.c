@@ -23,6 +23,7 @@
 /* ------------------------------------------------------------------ */
 
 static volatile sig_atomic_t g_interrupted = 0;
+int util_esc = 0;
 
 static void on_sigint(int sig)
 {
@@ -67,12 +68,13 @@ void util_install_signals(void)
 
 int util_interrupted(void)
 {
-    return g_interrupted != 0;
+    return g_interrupted ? UTIL_CTRL_C : util_esc;
 }
 
 void util_clear_interrupt(void)
 {
     g_interrupted = 0;
+    util_esc = 0;
 }
 
 /* ------------------------------------------------------------------ */

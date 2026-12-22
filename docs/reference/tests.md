@@ -7,8 +7,8 @@ first suite that fails.
 | Suite | Command | What it checks |
 |---|---|---|
 | Docs check | `tests/docs.sh BINARY` (`make test-docs`) | The docs against the code and the binary (below). |
-| End-to-end | `python3 tests/e2e.py BINARY` | 139 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
-| Streaming | `python3 tests/test_stream.py BINARY` | 153 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 17 streaming tests (byte-exact reconstruction, calls shown once, when they have run, mid-stream errors, truncation, pings). |
+| End-to-end | `python3 tests/e2e.py BINARY` | 145 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
+| Streaming | `python3 tests/test_stream.py BINARY` | 162 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 20 streaming tests (byte-exact reconstruction, calls shown once, when they have run, mid-stream errors, truncation, pings). |
 
 `tests/run.sh BINARY` runs the last two. Both Python suites take
 `-k NAME` to run only the tests whose name contains `NAME`:
@@ -30,6 +30,12 @@ lists the replies the mock returns, runs `build/codeosx` (usually with
 the files left behind, the output and the exit status. Tests that need
 a terminal run the binary in a pseudo-terminal. `tests/sse_mock.py`
 turns replies into event streams for `tests/test_stream.py`.
+
+Every request that any test makes is also checked against the API's rules
+for messages (`invalid()`): roles in order, no empty message or blank
+text, a result right after every tool call, thinking with its signature.
+A test that leaves the conversation in a state the API would refuse
+fails, whatever else it checks.
 
 No test uses TLS. The pqpipe tests use a fake pqpipe, a small Python
 script that relays plain TCP and prints pqpipe's status lines, to check
@@ -78,6 +84,4 @@ See [fuzz/README.md](../../fuzz/README.md).
 
 `make test` needs `python3`, which Mac OS X 10.7 does not have. The
 suites pass there with Python 2.7 through a small adapter that is not in
-the tree. `reconstruct_byte_exact_vs_buffered` can reach its limit of 30
-seconds when other tests run at the same time on a slow machine; alone
-it took 10 seconds on an iMac of 2006.
+the tree.

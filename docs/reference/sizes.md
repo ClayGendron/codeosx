@@ -12,7 +12,7 @@ current tree, except where a line gives another date.
 | `make release`, arm64 slice (macOS 11 and later) | 123,392 |
 | `make release`, x86_64 slice (macOS 10.13 and later) | 123,168 |
 | `make CC=gcc-16` on Apple silicon (Homebrew GCC) | 122,920 |
-| Linux arm64, GCC 13.3 (Ubuntu 24.04) | 120,304 |
+| Linux arm64, GCC 13.3 (Ubuntu 24.04) | 121,264 |
 | Linux arm64, clang 18.1 (Ubuntu 24.04), 13 December | 102,160 |
 | Linux x86_64, GCC 13.3 (cross-compiled, not run), 13 December | 119,512 |
 | `make` on Mac OS X 10.7.5 (x86_64, clang 4.1 of Xcode 4.6) | 124,644 |
@@ -24,18 +24,19 @@ SecureTransport code. The Linux figures were measured in an Ubuntu
 24.04 container with `make`. Of the old Mac toolchains only
 Xcode 4.6 has been measured. Its other compiler, `CC=gcc` (GCC 4.2 on LLVM),
 builds a working program that is over the limit: 128,808 bytes for
-x86_64 and 132,828 for i386.
+x86_64 and 132,832 for i386. So does clang for i386 (`CC="cc -arch i386"`):
+128,588 bytes.
 
 Sections of the arm64 `make` build (`size -m build/codeosx`):
 
 | Section | Bytes |
 |---|---|
-| `__text` (code) | 81,592 |
-| `__cstring` (C strings) | 6,958 |
-| `__data` (constant tables, packed strings, data) | 13,856 |
+| `__text` (code) | 82,704 |
+| `__cstring` (C strings) | 5,954 |
+| `__data` (constant tables, packed strings, data) | 14,448 |
 | `__stubs` (calls into system libraries) | 1,632 |
 | `__got` (their addresses) | 1,144 |
-| `__bss` (zeroed at start, not in the file) | 25,648 |
+| `__bss` (zeroed at start, not in the file) | 25,688 |
 
 ## Libraries
 

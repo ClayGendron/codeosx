@@ -111,6 +111,16 @@ always holds the full id.
   CATEGORY).`
 - A reply holding a `compaction` block becomes the start of every later
   request; older messages are freed.
+- A reply that you [stop](interactive.md#stopping-the-model) is kept as far
+  as it can be sent back: text, finished thinking before it, and finished
+  tool calls, each with a result that says it was canceled. An unfinished
+  tool call, thinking block or summary is dropped, and so is thinking that
+  nothing follows. A user text `[The human stopped you here]` comes next.
+- When you stop a compaction, `trigger` goes up by 100,000 tokens, to at
+  most 900,000, until a compaction finishes or `/clear`. (Not with
+  `CODEOSX_STREAM=0`: a reply that comes in one piece does not show that it
+  is being written.)
+- A reply without any content is not kept: the API refuses an empty message.
 - A turn has no limit on tool calls: requests go on until a reply has none.
 - Usage is added up for `/cost` as each reply ends, at the prices of the
   model that ran. `usage.iterations`, when the reply has it, lists every
@@ -134,7 +144,7 @@ of the reply has been shown yet and:
 
 The wait doubles from 1 second, up to 30 seconds, with 25% jitter
 either way; a longer `retry-after` is honoured up to 60 seconds.
-Ctrl-C stops the wait. Once text has been shown, a failure is reported
+Esc stops the wait. Once text has been shown, a failure is reported
 instead, with `(response cut off after partial output; nothing was
 run)`: tools never run from an incomplete reply.
 
