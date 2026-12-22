@@ -10,6 +10,7 @@
  * Compatible with: Mac OS X 10.0+ (C89)
  */
 
+#include "compat.h"
 #include "syntax.h"
 #include "term.h"
 

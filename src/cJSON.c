@@ -5,11 +5,11 @@
  */
 
 #include "cJSON.h"
+#include "util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 
 /* ------------------------------------------------------------------ */
 /* Items                                                               */
@@ -67,6 +67,15 @@ static cJSON *mks(int type, const char *s, size_t n)
     return it;
 }
 
+cJSON *cJSON_TakeString(char *s)
+{
+    cJSON *it = s != NULL ? mk(cJSON_String) : NULL;
+
+    if (it == NULL) free(s);
+    else it->valuestring = s;
+    return it;
+}
+
 cJSON *cJSON_CreateString(const char *string)
 {
     return mks(cJSON_String, string, strlen(string));
@@ -108,28 +117,14 @@ cJSON *cJSON_GetArrayItem(const cJSON *array, int index)
     return c;
 }
 
-static cJSON *get(const cJSON *object, const char *name, int any_case)
+cJSON *cJSON_GetObjectItem(const cJSON *object, const char *name)
 {
     cJSON *c;
 
-    if (name == NULL) return NULL;
     cJSON_ArrayForEach(c, object) {
-        if (c->string != NULL
-            && (any_case ? strcasecmp(name, c->string) : strcmp(name, c->string)) == 0) {
-            break;
-        }
+        if (c->string != NULL && strcmp(name, c->string) == 0) break;
     }
     return c;
-}
-
-cJSON *cJSON_GetObjectItem(const cJSON *object, const char *name)
-{
-    return get(object, name, 1);
-}
-
-cJSON *cJSON_GetObjectItemCaseSensitive(const cJSON *object, const char *name)
-{
-    return get(object, name, 0);
 }
 
 cJSON_bool cJSON_AddItemToArray(cJSON *array, cJSON *item)
@@ -146,7 +141,7 @@ static int name_it(cJSON *item, const char *name)
 {
     char *s;
 
-    if (item == NULL || name == NULL || (s = strdup(name)) == NULL) return 0;
+    if (item == NULL || name == NULL || (s = util_strdup(name)) == NULL) return 0;
     free(item->string);
     item->string = s;
     return 1;
@@ -169,20 +164,10 @@ cJSON *cJSON_DetachItemViaPointer(cJSON *parent, cJSON *item)
 
 cJSON *cJSON_DetachItemFromObject(cJSON *object, const char *name)
 {
-    return cJSON_DetachItemViaPointer(object, get(object, name, 1));
+    return cJSON_DetachItemViaPointer(object, cJSON_GetObjectItem(object, name));
 }
 
-cJSON *cJSON_DetachItemFromObjectCaseSensitive(cJSON *object, const char *name)
-{
-    return cJSON_DetachItemViaPointer(object, get(object, name, 0));
-}
-
-void cJSON_DeleteItemFromObjectCaseSensitive(cJSON *object, const char *name)
-{
-    cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(object, name));
-}
-
-static int replace(cJSON *parent, cJSON *old, cJSON *newitem)
+cJSON_bool cJSON_ReplaceItemViaPointer(cJSON *parent, cJSON *old, cJSON *newitem)
 {
     cJSON **pp = old != NULL ? slot(parent, old) : NULL;
 
@@ -196,15 +181,13 @@ static int replace(cJSON *parent, cJSON *old, cJSON *newitem)
     return 1;
 }
 
-cJSON_bool cJSON_ReplaceItemInArray(cJSON *array, int which, cJSON *newitem)
+cJSON_bool cJSON_SetItemInObject(cJSON *object, const char *name, cJSON *item)
 {
-    return replace(array, cJSON_GetArrayItem(array, which), newitem);
-}
+    cJSON *old = cJSON_GetObjectItem(object, name);     /* first: name may be freed */
 
-cJSON_bool cJSON_ReplaceItemInObjectCaseSensitive(cJSON *object, const char *name,
-                                                  cJSON *newitem)
-{
-    return name_it(newitem, name) && replace(object, get(object, name, 0), newitem);
+    return name_it(item, name)
+        && (old != NULL ? cJSON_ReplaceItemViaPointer(object, old, item)
+                        : cJSON_AddItemToArray(object, item));
 }
 
 /* Add a new item under name; NULL (and item freed) on failure. */
@@ -245,11 +228,6 @@ cJSON *cJSON_AddObjectToObject(cJSON *object, const char *name)
     return add(object, name, mk(cJSON_Object));
 }
 
-cJSON *cJSON_AddArrayToObject(cJSON *object, const char *name)
-{
-    return add(object, name, mk(cJSON_Array));
-}
-
 /* ------------------------------------------------------------------ */
 /* Parsing                                                             */
 /* ------------------------------------------------------------------ */
@@ -262,10 +240,17 @@ typedef struct {
 
 #define IS_DIGIT(c) ((c) >= '0' && (c) <= '9')
 
-/* Whitespace is every byte up to the space, as in cJSON. */
-static void ws(parser_t *ps)
+/* The byte at ps->p, or -1 at the end. */
+static int at(const parser_t *ps)
+{
+    return ps->p < ps->end ? *ps->p : -1;
+}
+
+/* The same after any whitespace: every byte up to the space, as in cJSON. */
+static int next(parser_t *ps)
 {
     while (ps->p < ps->end && *ps->p <= ' ') ps->p++;
+    return at(ps);
 }
 
 /* Four hex digits; an invalid digit makes it 0 (as cJSON does). */
@@ -285,7 +270,7 @@ static unsigned long hex4(const unsigned char *s)
     return h;
 }
 
-/* A quoted string at ps->p (which is '"'); malloc'd, or NULL. */
+/* The quoted string that starts at ps->p; malloc'd, or NULL. */
 static char *pstr(parser_t *ps)
 {
     static const char KEYS[] = "bfnrt\"\\/";
@@ -299,7 +284,6 @@ static char *pstr(parser_t *ps)
     int n;
     int k;
 
-    if (ps->p >= ps->end || *ps->p != '"') return NULL;
     while (q < ps->end && *q != '"') {
         if (*q == '\\' && ++q >= ps->end) return NULL;
         q++;
@@ -351,7 +335,7 @@ static int digits(parser_t *ps)
 {
     const unsigned char *start = ps->p;
 
-    while (ps->p < ps->end && IS_DIGIT(*ps->p)) ps->p++;
+    while (IS_DIGIT(at(ps))) ps->p++;
     return ps->p > start;
 }
 
@@ -360,19 +344,19 @@ static cJSON *pnum(parser_t *ps)
 {
     const unsigned char *start = ps->p;
 
-    if (*ps->p == '-') ps->p++;
-    if (ps->p < ps->end && *ps->p == '0') {
+    if (at(ps) == '-') ps->p++;
+    if (at(ps) == '0') {
         ps->p++;
     } else if (!digits(ps)) {
         return NULL;
     }
-    if (ps->p < ps->end && *ps->p == '.') {
+    if (at(ps) == '.') {
         ps->p++;
         if (!digits(ps)) return NULL;
     }
-    if (ps->p < ps->end && (*ps->p | 32) == 'e') {
+    if (at(ps) == 'e' || at(ps) == 'E') {
         ps->p++;
-        if (ps->p < ps->end && (*ps->p == '+' || *ps->p == '-')) ps->p++;
+        if (at(ps) == '+' || at(ps) == '-') ps->p++;
         if (!digits(ps)) return NULL;
     }
     return mks(cJSON_Number, (const char *)start, (size_t)(ps->p - start));
@@ -385,12 +369,11 @@ static cJSON *pvalue(parser_t *ps)
     cJSON **tail;
     cJSON *c;
     char *name;
-    unsigned char close;
     size_t n;
     int i;
+    int k = next(ps);
+    int close = k + 2;          /* ']' or '}' */
 
-    ws(ps);
-    if (ps->p >= ps->end) return NULL;
     for (i = 0; i < 3; i++) {
         n = strlen(LIT[i]);
         if ((size_t)(ps->end - ps->p) >= n && memcmp(ps->p, LIT[i], n) == 0) {
@@ -398,56 +381,37 @@ static cJSON *pvalue(parser_t *ps)
             return mk(1 << i);
         }
     }
-    if (*ps->p == '"') {
-        name = pstr(ps);
-        if (name == NULL || (it = mk(cJSON_String)) == NULL) {
-            free(name);
-            return NULL;
-        }
-        it->valuestring = name;
-        return it;
-    }
-    if (*ps->p != '[' && *ps->p != '{') return pnum(ps);
+    if (k == '"') return cJSON_TakeString(pstr(ps));
+    if (k != '[' && k != '{') return pnum(ps);
 
-    close = (unsigned char)(*ps->p + 2);        /* ']' or '}' */
     if (ps->depth >= CJSON_NESTING_LIMIT) return NULL;
     it = mk(close == '}' ? cJSON_Object : cJSON_Array);
     if (it == NULL) return NULL;
     ps->depth++;
-    ps->p++;
-    ws(ps);
     tail = &it->child;
-    if (ps->p < ps->end && *ps->p == close) {
-        ps->p++;
-    } else {
-        for (;;) {
-            name = NULL;
-            if (close == '}') {
-                ws(ps);
-                name = pstr(ps);
-                ws(ps);
-                if (name == NULL || ps->p >= ps->end || *ps->p++ != ':') {
-                    free(name);
-                    goto fail;
-                }
-            }
-            c = pvalue(ps);
-            if (c == NULL) {
-                free(name);
-                goto fail;
-            }
-            c->string = name;
-            *tail = c;
-            tail = &c->next;
-            ws(ps);
-            if (ps->p >= ps->end) goto fail;
-            if (*ps->p++ == ',') continue;
-            if (ps->p[-1] == close) break;
-            goto fail;
+    do {
+        ps->p++;                                /* '[', '{' or ',' */
+        k = next(ps);
+        if (k == close && it->child == NULL) break;
+        name = NULL;
+        if (close == '}') {
+            if (k != '"' || (name = pstr(ps)) == NULL) goto fail;
+            if (next(ps) != ':') goto fail_name;
+            ps->p++;
         }
-    }
+        c = pvalue(ps);
+        if (c == NULL) goto fail_name;
+        c->string = name;
+        *tail = c;
+        tail = &c->next;
+        k = next(ps);
+    } while (k == ',');
+    if (k != close) goto fail;
+    ps->p++;
     ps->depth--;
     return it;
+fail_name:
+    free(name);
 fail:
     cJSON_Delete(it);
     return NULL;
@@ -474,87 +438,66 @@ cJSON *cJSON_Parse(const char *value)
 /* Printing                                                            */
 /* ------------------------------------------------------------------ */
 
-/*
- * Each printer writes at o (o NULL: only counts) and returns the length.
- * Strings escape '"', '\\' and control characters, as cJSON does.
- */
-#define PUT(c) do { if (o != NULL) o[n] = (char)(c); n++; } while (0)
-#define AT (o != NULL ? o + n : NULL)
-
-static size_t print_str(const char *str, char *o)
+/* Strings escape '"', '\\' and control characters, as cJSON does. */
+static void print_str(strbuf_t *sb, const char *str)
 {
-    static const char ESC[] = "\b\f\n\r\t";
-    static const char HEX[] = "0123456789abcdef";
-    const unsigned char *s = (const unsigned char *)(str != NULL ? str : "");
+    static const char ESC[] = "\\\"\b\f\n\r\t";
+    const char *s = str != NULL ? str : "";
     const char *e;
-    size_t n = 0;
+    size_t n;
 
-    PUT('"');
-    for (; *s != '\0'; s++) {
-        if (*s >= ' ' && *s != '"' && *s != '\\') {
-            PUT(*s);
-            continue;
+    strbuf_appends(sb, "\"");
+    for (;;) {
+        for (n = 0; (unsigned char)s[n] >= ' ' && s[n] != '"' && s[n] != '\\'; n++) {
         }
-        PUT('\\');
-        if (*s >= ' ') {
-            PUT(*s);
-        } else if ((e = (const char *)memchr(ESC, *s, 5)) != NULL) {
-            PUT("bfnrt"[e - ESC]);
-        } else {
-            PUT('u');
-            PUT('0');
-            PUT('0');
-            PUT(HEX[*s >> 4]);
-            PUT(HEX[*s & 15]);
-        }
+        strbuf_append(sb, s, n);
+        s += n;
+        if (*s == '\0') break;
+        e = strchr(ESC, *s);
+        strbuf_appendf(sb, e != NULL ? "\\%c" : "\\u%04x",
+                       e != NULL ? "\\\"bfnrt"[e - ESC] : *s);
+        s++;
     }
-    PUT('"');
-    return n;
+    strbuf_appends(sb, "\"");
 }
 
-static size_t print_value(const cJSON *it, char *o)
+static void print_value(strbuf_t *sb, const cJSON *it)
 {
-    const char *lit;
     const cJSON *c;
-    size_t n = 0;
-    int obj;
+    int obj = it->type == cJSON_Object;
 
-    switch (it->type & 0xFF) {
-    case cJSON_False: lit = "false"; break;
-    case cJSON_True: lit = "true"; break;
-    case cJSON_Number: lit = it->valuestring; break;
-    case cJSON_String: return print_str(it->valuestring, o);
-    case cJSON_Array:
-    case cJSON_Object:
-        obj = (it->type & cJSON_Object) != 0;
-        PUT(obj ? '{' : '[');
+    if (it->type == cJSON_String) {
+        print_str(sb, it->valuestring);
+    } else if (obj || it->type == cJSON_Array) {
+        strbuf_appends(sb, obj ? "{" : "[");
         for (c = it->child; c != NULL; c = c->next) {
-            if (c != it->child) PUT(',');
+            if (c != it->child) strbuf_appends(sb, ",");
             if (obj) {
-                n += print_str(c->string, AT);
-                PUT(':');
+                print_str(sb, c->string);
+                strbuf_appends(sb, ":");
             }
-            n += print_value(c, AT);
+            print_value(sb, c);
         }
-        PUT(obj ? '}' : ']');
-        return n;
-    default: lit = "null"; break;
+        strbuf_appends(sb, obj ? "}" : "]");
+    } else {
+        strbuf_appends(sb, it->type == cJSON_Number ? it->valuestring
+                       : it->type == cJSON_True ? "true"
+                       : it->type == cJSON_False ? "false" : "null");
     }
-    for (; *lit != '\0'; lit++) PUT(*lit);
-    return n;
 }
 
 char *cJSON_PrintUnformatted(const cJSON *item)
 {
-    size_t n;
-    char *o;
+    strbuf_t sb;
+    char *p;
 
     if (item == NULL) return NULL;
-    n = print_value(item, NULL);
-    o = (char *)malloc(n + 1);
-    if (o != NULL) {
-        print_value(item, o);
-        o[n] = '\0';
+    strbuf_init(&sb);
+    print_value(&sb, item);
+    if (sb.oom) {
+        strbuf_free(&sb);
+        return NULL;
     }
-    return o;
+    p = (char *)realloc(sb.data, sb.len + 1);   /* give back the growth slack */
+    return p != NULL ? p : sb.data;
 }

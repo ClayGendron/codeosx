@@ -37,10 +37,15 @@ The model works in steps, and CodeOSX shows each tool call as it runs:
 • Read hello.c  7 lines
 
 • Edit hello.c  +1 -1
+  | 2
+  | 3   int main(void)
+  | 4   {
   | 5 -     printf("hello\n");
   | 5 +     printf("hello, world\n");
+  | 6       return 0;
+  | 7   }
 
-• Run cc -o hello hello.c && ./hello
+• Bash cc -o hello hello.c && ./hello
   | hello, world
 
 * Done. hello.c now prints hello, world; I built it with cc and ran it.
@@ -53,7 +58,9 @@ them from the top:
   it. CodeOSX refuses an edit to a file the model has not read, or that
   changed on disk since.
 - **Edit hello.c, +1 -1.** One line removed, one added. The lines under
-  it are the change, with line numbers: `-` before, `+` after.
+  it are the change, with line numbers: `-` before, `+` after, and the
+  lines around it. (`/show` prints the last call again in full, if its
+  output was long.)
 - **Run.** The command, and what it printed. A command that fails
   (non-zero exit status) gets an `x` instead of `•`.
 

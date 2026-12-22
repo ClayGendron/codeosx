@@ -1,17 +1,21 @@
 /*
- * lineedit.c - The input box: a small line editor between two rules
+ * lineedit.c - The input line: a small line editor after "> "
  *
- * The message being typed sits between a rule above and a rule below,
- * wrapped at spaces to the terminal's width. After each key the box is
- * drawn again whole, in one write, with the cursor hidden: it knows how
- * many rows it takes, so it can go back up to its top rule. Only a space
- * that ends a row reaches the last column, so the cursor always has a
- * place after the text. A
- * box taller than the screen shows the rows around the cursor. When the
- * terminal gets narrower, terminals that re-wrap old lines (Terminal.app,
- * iTerm2) make the box taller; the way back up counts that only where the
- * terminal is known to do it, so it never goes above the box's top rule.
- * On Enter the box is replaced by the message in grey.
+ * The message being typed follows "> ", wrapped at spaces to the
+ * terminal's width, the rows after the first indented under it. After
+ * each key its rows are drawn again, in one write, with the cursor
+ * hidden: it knows how many rows it takes, so it can go back up to its
+ * first. Nothing above that row is ever touched. Only a space that ends a
+ * row reaches the last column, so the cursor always has a place after
+ * the text. A message taller than the screen shows the rows around the
+ * cursor. When the terminal gets narrower, terminals that re-wrap old
+ * lines (Terminal.app, iTerm2) make it taller; the way back up counts
+ * that only where the terminal is known to do it, so it never goes above
+ * the first row. On Enter the message is drawn again in grey, where it
+ * was typed, and the cursor goes to the line below. A "!" typed first
+ * (a shell command) becomes the prompt in place of ">"; Backspace at the
+ * start, or Ctrl-C, takes it back. The prompt shown decides: text after
+ * ">" is a message even if it starts with a "!".
  *
  * Keys: Left/Right, Home/End (Ctrl-A/E), Ctrl-B/F, Alt or Ctrl with an
  * arrow (Alt-B/F) by word, Backspace, Delete, Ctrl-K/U (to the end/start
@@ -28,6 +32,7 @@
 
 #include "lineedit.h"
 #include "term.h"
+#include "util.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -44,12 +49,10 @@
 #define TAB_W     4         /* a tab is shown as this many spaces */
 #define ESC_MS    50        /* the rest of an escape sequence comes within */
 #define HIST_MAX  50
-#define HINT_MS   3000      /* the hint goes away after this long */
+#define IDLE_MS   300       /* how often lineedit_idle is asked */
 
 #define K_EOF     (-2)      /* le_getc: stdin closed */
 #define K_RESIZE  (-3)      /* le_getc: the terminal changed size */
-
-#define HINT_SPACES "  "
 
 typedef struct {
     size_t at;              /* byte offset where the row starts */
@@ -57,12 +60,12 @@ typedef struct {
 } le_row_t;
 
 typedef struct {
-    strbuf_t *b;            /* the text */
+    strbuf_t *b;            /* the text (without the "!" of a shell command) */
     size_t cur;             /* cursor: a byte offset in it */
-    int up;                 /* rows from the top rule down to the cursor */
-    int top;                /* first text row shown (box taller than screen) */
-    const char *hint;       /* under the box until a key is pressed */
-    const char *hint0;      /* the hint asked for (Ctrl-C shows it again) */
+    int bash;               /* 1: a shell command: "!" is the prompt */
+    int shown;              /* 1: drawn, and up says where its first row is */
+    int up;                 /* rows from the first row shown down to the cursor */
+    int top;                /* first row shown (taller than the screen) */
     int hpos;               /* history entry shown; g_hist_n: what was typed */
     char *draft;            /* what was typed, while going through history */
 
@@ -75,8 +78,8 @@ typedef struct {
 
     /* The last drawing: the way back up after a resize, and its shape */
     int drawn_w;
-    int drawn_vis;          /* text rows shown */
-    int drawn_hint;         /* 1: the hint was under it */
+    int drawn_lines;        /* rows shown */
+    int stale;              /* resized: the screen may not match it */
     int drawn_top;
     int drawn_crow;
     int drawn_ccol;
@@ -100,7 +103,7 @@ int lineedit_usable(void)
     return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && !term_is_dumb();
 }
 
-static long g_ahead;         /* bytes typed before the box opened, unread */
+static long g_ahead;         /* bytes typed before the input opened, unread */
 static int g_was_ahead;     /* the last byte read was one of them */
 
 /*
@@ -145,7 +148,7 @@ static void on_winch(int sig)
     g_winch = 1;
 }
 
-/* Killed while the box is up: the terminal as it was, then die. */
+/* Killed while reading: the terminal as it was, then die. */
 static void on_fatal(int sig)
 {
     static const char reset[] = "\033[?2004l\033[?25h";
@@ -154,8 +157,7 @@ static void on_fatal(int sig)
     if (write(STDOUT_FILENO, reset, sizeof(reset) - 1) < 0) {
         /* nothing to do */
     }
-    signal(sig, SIG_DFL);
-    raise(sig);
+    util_die(sig);
 }
 
 static void le_signals(int on)
@@ -280,7 +282,8 @@ static int le_layout(le_t *e, int w)
                     e->ccol -= sp_col - PROMPT_W;
                 }
                 col -= sp_col - PROMPT_W;
-            } else {
+            }
+            if (col + cw > w - 1) {     /* no space, or still too long: here */
                 if (le_addrow(e, i, col) != 0) return -1;
                 col = PROMPT_W;
             }
@@ -329,17 +332,6 @@ static size_t le_row_end(const le_t *e, int r, int *wrapped)
 /* Drawing                                                             */
 /* ------------------------------------------------------------------ */
 
-static void le_rule(strbuf_t *o, int w)
-{
-    /* An em dash (Mac Roman, in every Mac OS X font; box drawing is not) */
-    const char *dash = term_utf8() ? "\342\200\224" : "-";     /* U+2014 */
-    int k;
-
-    strbuf_appends(o, term_c(C_DIM));
-    for (k = 0; k < w; k++) strbuf_appends(o, dash);
-    strbuf_appends(o, term_c(C_RESET));
-}
-
 /* Row r with its prompt or indent; grey: the whole of it dimmed. */
 static void le_row(const le_t *e, strbuf_t *o, int r, int grey)
 {
@@ -351,7 +343,7 @@ static void le_row(const le_t *e, strbuf_t *o, int r, int grey)
     end = le_row_end(e, r, &wrapped);
     /* grey: all dim; else row 0's ">" bold */
     strbuf_appends(o, term_c(grey ? C_DIM : r ? "" : C_BOLD));
-    strbuf_appends(o, r ? " " : ">");
+    strbuf_appends(o, r ? " " : e->bash ? "!" : ">");
     if (!grey && !r) strbuf_appends(o, term_c(C_RESET));
     strbuf_appends(o, " ");
     for (; i < end; i++) {
@@ -370,13 +362,40 @@ static void le_csi(strbuf_t *o, int n, int c)
     if (n > 0) strbuf_appendf(o, "\033[%d%c", n, c);
 }
 
-/* Back to the top rule, everything below it cleared. */
+/*
+ * Back to the first row. Nothing is erased here: what is drawn next
+ * overwrites each line and clears the rest of it (ESC[K), and le_wipe
+ * clears the lines left over. Terminal.app before OS X 10.9 often did not
+ * show a line written right after ESC[J (erase below) until something
+ * else redrew it. After a resize the old rows may have been re-wrapped
+ * onto other lines: erase below.
+ */
 static void le_home(le_t *e, strbuf_t *o)
 {
     strbuf_appends(o, "\r");
     le_csi(o, e->up, 'A');
-    strbuf_appends(o, "\033[J");
+    if (e->stale) {
+        strbuf_appends(o, "\033[J");
+        e->drawn_lines = 0;
+        e->stale = 0;
+    }
     e->up = 0;
+}
+
+/*
+ * The cursor at the start of row `from` (0: the first shown): clear the
+ * rows from there to the end of the last drawing, and come back.
+ */
+static void le_wipe(le_t *e, strbuf_t *o, int from)
+{
+    int k;
+
+    for (k = from; k < e->drawn_lines; k++) {
+        if (k > from) strbuf_appends(o, "\n");
+        strbuf_appends(o, "\033[K");
+    }
+    le_csi(o, e->drawn_lines - 1 - from, 'A');
+    e->drawn_lines = 0;
 }
 
 static void le_write(strbuf_t *o)
@@ -387,26 +406,20 @@ static void le_write(strbuf_t *o)
 }
 
 /*
- * Draw the box. When it has the same shape as last time (width, rows,
- * hint), only its text rows are rewritten, each in place: the rules are
- * not touched and nothing is erased below. Less to draw on a slow Mac,
- * and Terminal.app before OS X 10.9 lost the top rule when every key
- * erased the box and drew it again. Otherwise it is erased from the top
- * rule down and drawn whole.
+ * Draw the rows, each over the one drawn before (ESC[K clears the rest
+ * of it), and clear the rows left over when there are fewer now.
  */
 static void le_draw(le_t *e)
 {
     strbuf_t o;
     int w = le_width();
     int vis;
-    int last;
     int line;
     int r;
-    int same;
 
     if (le_layout(e, w) != 0) return;
-    /* Text rows that fit on the screen with the rules (and the hint) */
-    vis = term_height() - 3 - (e->hint != NULL ? 1 : 0);
+    /* Rows that fit on the screen, with the blank line above */
+    vis = term_height() - 1;
     if (vis < 1) vis = 1;
     if (e->nrows <= vis) {
         vis = e->nrows;
@@ -417,44 +430,28 @@ static void le_draw(le_t *e)
         if (e->top > e->nrows - vis) e->top = e->nrows - vis;
     }
 
-    same = e->up > 0 && w == e->drawn_w && vis == e->drawn_vis && e->top == e->drawn_top
-           && (e->hint != NULL) == e->drawn_hint;
     strbuf_init(&o);
     strbuf_appends(&o, "\033[?25l");           /* cursor hidden while drawing */
-    if (same) {
-        strbuf_appends(&o, "\r");
-        le_csi(&o, e->up - 1, 'A');             /* the first text row */
-        for (r = e->top; r < e->top + vis; r++) {
-            if (r > e->top) strbuf_appends(&o, "\n");
-            le_row(e, &o, r, 0);
-            strbuf_appends(&o, "\033[K");      /* the rest of the old row */
-        }
-        last = vis;
-    } else {
-        le_home(e, &o);
-        le_rule(&o, w);
-        strbuf_appends(&o, "\n");
-        for (r = e->top; r < e->top + vis; r++) {
-            le_row(e, &o, r, 0);
-            strbuf_appends(&o, "\n");
-        }
-        le_rule(&o, w);
-        last = 1 + vis;
-        if (e->hint != NULL) {          /* ASCII, cut to fit on one row */
-            strbuf_appendf(&o, "\n%s%s%.*s%s", HINT_SPACES, term_c(C_DIM),
-                           w - 1 - (int)sizeof(HINT_SPACES), e->hint, term_c(C_RESET));
-            last++;
-        }
+    le_home(e, &o);
+    for (r = e->top; r < e->top + vis; r++) {
+        if (r > e->top) strbuf_appends(&o, "\n");
+        le_row(e, &o, r, 0);
+        strbuf_appends(&o, "\033[K");          /* the rest of the old row */
     }
-    line = 1 + e->crow - e->top;
-    le_csi(&o, last - line, 'A');
+    if (e->drawn_lines > vis) {                 /* there were more rows */
+        strbuf_appends(&o, "\n");
+        le_wipe(e, &o, vis);
+        le_csi(&o, 1, 'A');
+    }
+    e->drawn_lines = vis;
+    line = e->crow - e->top;
+    le_csi(&o, vis - 1 - line, 'A');
     strbuf_appends(&o, "\r");
     le_csi(&o, e->ccol, 'C');
     strbuf_appends(&o, "\033[?25h");
+    e->shown = 1;
     e->up = e->drawn_up = line;
     e->drawn_w = w;
-    e->drawn_vis = vis;
-    e->drawn_hint = e->hint != NULL;
     e->drawn_top = e->top;
     e->drawn_crow = e->crow;
     e->drawn_ccol = e->ccol;
@@ -471,7 +468,7 @@ static int le_reflowed(int len, int w)
  * 1 if the terminal is known to re-wrap old lines when it gets narrower:
  * iTerm2, and Terminal.app from OS X 10.9 (build 326) on. Others may cut
  * lines instead (xterm, older Terminal.app), and counting re-wrapped rows
- * there would go up past the box and erase the output above it.
+ * there would go up past the first row and erase the output above it.
  */
 static int le_rewraps(void)
 {
@@ -484,13 +481,13 @@ static int le_rewraps(void)
 }
 
 /*
- * The terminal changed size. The box's top rule is e->up rows up as
+ * The terminal changed size. The first row shown is e->up rows up as
  * drawn; nothing above it may be erased. If the terminal got narrower and
- * is known to re-wrap old lines, each line of the box (the rules are full
- * width) now takes more rows: count the way up again from the last
- * drawing, at the width it was drawn at. Elsewhere the distance stays as
- * drawn: a terminal that re-wraps unannounced keeps a stale piece of the
- * old box above the new one, but nothing else is lost.
+ * is known to re-wrap old lines, each row may now take more lines: count
+ * the way up again from the last drawing, at the width it was drawn at.
+ * Elsewhere the distance stays as drawn: a terminal that re-wraps
+ * unannounced keeps a stale piece of the old rows above the new ones,
+ * but nothing else is lost.
  */
 static void le_resized(le_t *e)
 {
@@ -499,11 +496,11 @@ static void le_resized(le_t *e)
     int up;
 
     g_winch = 0;
-    e->drawn_vis = 0;               /* the terminal may have cut the box: draw it whole */
-    if (e->up == 0) return;                             /* not on screen */
+    if (!e->shown) return;
+    e->stale = 1;                   /* the terminal may have cut the rows */
     e->up = e->drawn_up;
     if (w >= e->drawn_w || !le_rewraps()) return;
-    up = le_reflowed(e->drawn_w, w);                    /* the top rule */
+    up = 0;
     for (r = e->drawn_top; r < e->drawn_crow && r < e->nrows; r++) {
         up += le_reflowed(e->rows[r].w, w);
     }
@@ -517,19 +514,21 @@ static void le_erase(le_t *e)
 
     strbuf_init(&o);
     le_home(e, &o);
+    le_wipe(e, &o, 0);
+    e->shown = 0;
     le_write(&o);
 }
 
 void (*lineedit_clear)(void);
 
-/* Ctrl-L: the box erased, then the screen cleared as /clear does it. */
+/* Ctrl-L: erased, then the screen cleared as /clear does it. */
 static void le_clear(le_t *e)
 {
     le_erase(e);
     if (lineedit_clear != NULL) lineedit_clear();
 }
 
-/* The box gives way to the message in grey, every row of it. */
+/* The message in grey, every row of it, where it was typed; then a new line. */
 static void le_submit(le_t *e)
 {
     strbuf_t o;
@@ -537,12 +536,15 @@ static void le_submit(le_t *e)
 
     strbuf_init(&o);
     le_home(e, &o);
+    r = 0;
     if (le_layout(e, le_width()) == 0) {
-        for (r = 0; r < e->nrows; r++) {
+        for (; r < e->nrows; r++) {
             le_row(e, &o, r, 1);
-            strbuf_appends(&o, "\n");
+            strbuf_appends(&o, "\033[K\n");
         }
     }
+    le_wipe(e, &o, r);                  /* rows left over (none, as a rule) */
+    e->shown = 0;
     le_write(&o);
 }
 
@@ -616,10 +618,15 @@ static size_t le_line(const le_t *e, int d)
 #define le_bol(e)           le_line(e, -1)
 #define le_eol(e)           le_line(e, 1)
 
+/* Insert text at the cursor; a "!" typed (or pasted) first is the prompt. */
 static void le_insert(le_t *e, const char *s, size_t n)
 {
     size_t tail = e->b->len - e->cur;
 
+    if (e->cur == 0 && !e->bash && n == 1 && *s == '!') {
+        e->bash = 1;
+        return;
+    }
     if (strbuf_append(e->b, s, n) != 0) return;
     memmove(e->b->data + e->cur + n, e->b->data + e->cur, tail);
     memcpy(e->b->data + e->cur, s, n);
@@ -669,10 +676,24 @@ static void le_insert_char(le_t *e, int c)
     if (need > 0 && k < need && c >= 0) le_insert_char(e, c);  /* the byte that broke it */
 }
 
+/* A copy of the input for the history: its prompt (">" or "!"), then the text. */
+static char *le_save(const le_t *e)
+{
+    char *s = (char *)malloc(e->b->len + 2);
+
+    if (s == NULL) return NULL;
+    s[0] = e->bash ? '!' : '>';
+    if (e->b->len > 0) memcpy(s + 1, e->b->data, e->b->len);
+    s[e->b->len + 1] = '\0';
+    return s;
+}
+
+/* The input as le_save kept it (NULL: empty). */
 static void le_set(le_t *e, const char *s)
 {
     le_delete(e, 0, e->b->len);
-    if (s != NULL) strbuf_appends(e->b, s);
+    e->bash = s != NULL && s[0] == '!';
+    if (s != NULL) strbuf_appends(e->b, s + 1);
     e->cur = e->b->len;
 }
 
@@ -704,7 +725,7 @@ static void le_history(le_t *e, int dir)
         if (e->hpos == 0) return;
         if (e->hpos == g_hist_n) {
             free(e->draft);
-            e->draft = util_strdup(e->b->data != NULL ? e->b->data : "");
+            e->draft = le_save(e);
             if (e->draft == NULL) return;
         }
         e->hpos--;
@@ -716,13 +737,15 @@ static void le_history(le_t *e, int dir)
     }
 }
 
-static void le_hist_add(const char *s)
+static void le_hist_add(const le_t *e)
 {
-    char *copy;
+    char *copy = le_save(e);
 
-    if (g_hist_n > 0 && strcmp(g_hist[g_hist_n - 1], s) == 0) return;
-    copy = util_strdup(s);
     if (copy == NULL) return;
+    if (g_hist_n > 0 && strcmp(g_hist[g_hist_n - 1], copy) == 0) {
+        free(copy);
+        return;
+    }
     if (g_hist_n == HIST_MAX) {
         free(g_hist[0]);
         memmove(g_hist, g_hist + 1, sizeof(g_hist[0]) * (HIST_MAX - 1));
@@ -831,13 +854,14 @@ static void le_escape(le_t *e)
     }
 }
 
-/* Suspend (Ctrl-Z): the terminal as it was, then the box again. */
+/* Suspend (Ctrl-Z): the terminal as it was, then the input again. */
 static void le_suspend(le_t *e)
 {
     le_erase(e);
     le_raw_off();
     kill(getpid(), SIGTSTP);
     le_raw_on();
+    putchar('\n');                 /* below the shell's lines after fg */
 }
 
 /*
@@ -863,6 +887,10 @@ static int le_trim(le_t *e)
     return 1;
 }
 
+int lineedit_typed;
+int lineedit_shell;
+int (*lineedit_idle)(void);
+
 /* One key. Returns an LE_* result, or -1 to keep reading. */
 static int le_key(le_t *e, int c)
 {
@@ -873,13 +901,9 @@ static int le_key(le_t *e, int c)
     case 1: e->cur = le_bol(e); break;                      /* Ctrl-A */
     case 2: e->cur = le_prev(e, e->cur); break;             /* Ctrl-B */
     case 3:                                                 /* Ctrl-C */
-        if (e->b->len > 0) {
+        if (e->b->len > 0 || e->bash) {
             le_set(e, NULL);
             e->hpos = g_hist_n;
-            break;
-        }
-        if (e->hint == NULL && e->hint0 != NULL) {
-            e->hint = e->hint0;         /* the hint had gone: show it again */
             break;
         }
         le_erase(e);
@@ -895,6 +919,7 @@ static int le_key(le_t *e, int c)
     case 6: e->cur = le_next(e, e->cur); break;             /* Ctrl-F */
     case 8:
     case 127:                                               /* Backspace */
+        if (e->cur == 0) e->bash = 0;   /* the "!" before the text */
         le_delete(e, le_prev(e, e->cur), e->cur);
         break;
     case 10: le_insert(e, "\n", 1); break;                  /* Ctrl-J */
@@ -909,9 +934,13 @@ static int le_key(le_t *e, int c)
             e->b->data[e->cur - 1] = '\n';
         } else if (!g_was_ahead && le_ready(0)) {
             le_insert(e, "\n", 1);      /* more right behind: a paste */
-        } else if (le_trim(e)) {
+        } else if ((c = le_trim(e)) || e->bash) {
+            if (!c) le_delete(e, 0, e->b->len);     /* "!" alone: the caller explains */
             le_submit(e);
-            le_hist_add(e->b->data);
+            if (c) le_hist_add(e);
+            lineedit_shell = e->bash;
+            e->cur = 0;
+            if (e->bash) le_insert(e, "!", 1);  /* the caller sees the "!" */
             return LE_OK;
         }
         break;
@@ -927,35 +956,42 @@ static int le_key(le_t *e, int c)
     return -1;
 }
 
-int lineedit_read(strbuf_t *out, const char *hint)
+int lineedit_read(strbuf_t *out)
 {
     le_t e;
     int rc = -1;
+    int idle;
     int c;
 
     strbuf_init(out);
     memset(&e, 0, sizeof(e));
     e.b = out;
-    e.hint = e.hint0 = hint;
+    lineedit_typed = 0;
     e.hpos = g_hist_n;
     if (le_raw_on() != 0) return LE_FAIL;
     g_winch = 0;
     le_signals(1);
-    le_draw(&e);
     while (rc < 0) {
-        if (e.hint != NULL && !le_ready(HINT_MS)) {
-            e.hint = NULL;              /* shown long enough */
-            le_draw(&e);
-            continue;
+        idle = -1;
+        if (lineedit_idle != NULL && out->len == 0 && !e.bash && !le_ready(0)) {
+            idle = lineedit_idle();
         }
-        if (g_winch) {                  /* came while a key was handled */
-            le_resized(&e);
-            le_draw(&e);
+        if (idle > 0) {
+            if (e.shown) le_erase(&e);
+            rc = LE_WAKE;
+            break;
         }
+        if (g_winch) le_resized(&e);    /* came while a key was handled */
+        if (!e.shown || e.stale) le_draw(&e);
         g_resize_ok = 1;
-        c = le_getc(-1);
+        c = le_getc(idle < 0 ? -1 : IDLE_MS);
         g_resize_ok = 0;
-        if (c != 3 && c != K_RESIZE) e.hint = NULL;
+        if (c == -1) {                  /* no key */
+            if (!util_interrupted()) continue;
+            util_clear_interrupt();
+            c = 3;
+        }
+        if (c != 3 && c != K_RESIZE) lineedit_typed = 1;
         rc = le_key(&e, c);
         if (rc < 0 && !le_ready(0)) le_draw(&e);
     }

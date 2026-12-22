@@ -1,10 +1,10 @@
 # Interactive commands and keys
 
-In an interactive session you type into an input box: a rule above and
-a rule below the text. When you press Enter, the box is replaced by
-your message in grey and the reply is printed below it. On a terminal
-that cannot draw the box (standard input or output is not a terminal,
-or `TERM` is `dumb` or unset), CodeOSX uses a plain `> ` prompt instead.
+In an interactive session you type after `> `, in a small line editor.
+When you press Enter, your message turns grey where you typed it and the
+reply is printed below it. On a terminal that cannot take the editor
+(standard input or output is not a terminal, or `TERM` is `dumb` or
+unset), CodeOSX reads a plain line after `> ` instead.
 
 ## `/help`
 
@@ -17,6 +17,7 @@ Commands:
   /clear            Clear the screen and start a new conversation
   /model [NAME]     Choose the model (at the start of a chat)
   /effort [LEVEL]   How hard the model thinks: low, medium, high, xhigh, max
+  /show             Show all the output of the last tool call
   /status           Model, effort, folder, and tokens used so far
   /quit             Exit
 
@@ -45,14 +46,15 @@ does not. Any other line starting with `/` prints `Unknown command. Type /help.`
 | Command | What it does |
 |---|---|
 | `/help` | Prints the text above. |
-| `/clear` | Starts a new conversation: forgets the messages, the files read (so they must be read again before an edit) and any pending `!COMMAND` output. On a terminal it pushes the screen up into the scrollback and shows the banner at the top; nothing is erased. Without a terminal it prints `Conversation cleared.` |
+| `/clear` | Starts a new conversation: forgets the messages, the files read (so they must be read again before an edit) and any pending `!COMMAND` output, and stops background jobs. On a terminal it pushes the screen up into the scrollback and shows the banner at the top; nothing is erased. Without a terminal it prints `Conversation cleared.` |
 | `/model` | Lists the models, numbered, with the current one marked `(current)`, and asks for a number or a name. Enter alone keeps the current model. |
 | `/model NAME` | Uses model `NAME`, or the model with that number in the list (1 to 5). A name not in the list is accepted if it is one word without spaces that does not start with `/`; the first request then tells whether it exists. Only at the start of a chat: after the first message it prints `The model is chosen at the start of a chat. Type /clear to start a new chat, then /model.` |
 | `/effort` | Lists the effort levels and asks for a number or a name. |
 | `/effort LEVEL` | Sets the effort to `low`, `medium`, `high`, `xhigh` or `max`, by name or number, at any time. `default` sends no effort, which leaves it to the API. In the middle of a chat, the next request cannot use the prompt cache, so it costs more; CodeOSX says so. For a model that takes no effort setting, it says that the level is not sent. |
+| `/show` | Prints the last tool call (the model's, or your own `!COMMAND`) again with its whole output, diff or file: no lines left out, no line cut, up to 512 KB. `ask` does not count. After `/clear`, or before the first call: `No tool call to show yet.` |
 | `/status` | Prints the version, model, effort, folder, tokens used in this session, where the API key comes from, and the HTTPS provider. See below. |
 | `/usage` | The same as `/status`. |
-| `/quit`, `/exit` | Ends the session (exit status 0). |
+| `/quit`, `/exit` | Ends the session (exit status 0) and stops background jobs. |
 
 The model list:
 
@@ -87,8 +89,13 @@ The model list:
 ## `!COMMAND`
 
 A line that starts with `!` runs the rest of the line as a shell
-command, the same way the model's `bash` tool does (same shell, timeout
-and output limits), and shows it the same way. Nothing is sent yet: the
+command. In the line editor, a `!` typed first becomes the prompt in
+place of `>`, to show that the line is a shell command; Backspace at
+the start of the line, or Ctrl-C, makes it a message again. The prompt
+decides: text after `>` is sent to the model even if it starts with
+`!` (when you delete what was before it, say). The command is run
+the same way the model's `bash` tool does (same shell and output
+limits, and in the background after 60 seconds), and shown the same way. Nothing is sent yet: the
 command and its output are kept and sent with your next message,
 wrapped as:
 
@@ -103,7 +110,7 @@ OUTPUT
 A `!` alone prints `Type a command after !, for example !ls`. `/clear`
 drops output that was not sent yet.
 
-## Keys in the input box
+## Keys at the prompt
 
 | Key | Action |
 |---|---|
@@ -114,19 +121,19 @@ drops output that was not sent yet.
 | Alt-B, Alt-F, or Alt or Ctrl with Left or Right | Move one word. |
 | Home, End, Ctrl-A, Ctrl-E | Start or end of the line. |
 | Up, Down, Ctrl-P, Ctrl-N | Move between the rows of the message; past the first or last row, step through the last 50 messages sent in this session. |
-| Backspace | Delete the character before the cursor. |
+| Backspace | Delete the character before the cursor. At the start of a shell command (`!` prompt), make it a message again (`>`). |
 | Delete | Delete the character under the cursor. |
-| Ctrl-D | Delete the character under the cursor; on an empty box, exit. |
+| Ctrl-D | Delete the character under the cursor; with nothing typed, exit. |
 | Ctrl-K, Ctrl-U | Delete to the end or start of the line. |
 | Ctrl-W, Alt-Backspace | Delete the word before the cursor. |
 | Ctrl-L | Push the screen up into the scrollback and show the banner, keeping the conversation and what you typed. |
-| Ctrl-C | Clear the box. On an empty box, show `Press Ctrl-C again to exit`; a second Ctrl-C exits. |
+| Ctrl-C | Clear what you typed (and the `!` prompt). With nothing typed, write `Press Ctrl-C again to exit` and a new `> `; a second Ctrl-C exits. |
 | Ctrl-Z | Suspend CodeOSX (resume with `fg`). |
 
 While the model works, Ctrl-C interrupts it: a running command is
 killed, tools not started yet are not run, and `[interrupted]` is
 printed. Keys typed while a reply runs are not shown in it; they wait
-and appear in the next input box.
+and appear at the next prompt.
 
 With the plain `> ` prompt there is no line editing; end a line with
 `\` to continue the message on the next line.

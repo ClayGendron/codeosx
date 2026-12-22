@@ -5,6 +5,7 @@
  */
 
 #include "term.h"
+#include "util.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -60,6 +61,7 @@ unsigned long term_utf8_next(const char *str, size_t n, int *len)
     const unsigned char *s = (const unsigned char *)str;
     unsigned long cp = s[0];
     int need = cp < 0x80 ? 0 : cp < 0xC0 ? -1 : cp < 0xE0 ? 1 : cp < 0xF0 ? 2 : cp < 0xF8 ? 3 : -1;
+    static const unsigned long MIN[] = { 0, 0x80, 0x800, 0x10000 };     /* less: overlong */
     int k;
 
     *len = 1;
@@ -72,6 +74,7 @@ unsigned long term_utf8_next(const char *str, size_t n, int *len)
         }
         cp = (cp << 6) | (s[k] & 0x3F);
     }
+    if (cp < MIN[need] || cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000)) return 0xFFFD;
     *len = need + 1;
     return cp;
 }
@@ -145,6 +148,13 @@ int term_width(void)
     return term_dim(0);
 }
 
+int term_text_width(void)
+{
+    int w = term_width();
+
+    return w > TERM_TEXT ? TERM_TEXT : w;
+}
+
 int term_height(void)
 {
     return term_dim(1);
@@ -157,7 +167,10 @@ void term_safe_n(const char *s, size_t len)
 
     for (i = 0; i < len; i++) {
         c = (unsigned char)s[i];
-        if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f)) {
+        if (c == 0xC2 && i + 1 < len && (s[i + 1] & 0xE0) == 0x80) {
+            putchar('?');               /* U+0080 to U+009F: controls too */
+            i++;
+        } else if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f)) {
             putchar(c);
         } else {
             putchar('^');
@@ -282,8 +295,7 @@ static void echo_fatal(int sig)
 {
     paste_raw(0, 1);
     tcsetattr(STDIN_FILENO, TCSANOW, &g_echo_saved);
-    signal(sig, SIG_DFL);
-    raise(sig);
+    util_die(sig);
 }
 
 static void echo_handlers(int install);
@@ -339,7 +351,7 @@ int term_echo(int on)
     /*
      * Not line mode either: with echo off in line mode, Terminal.app shows
      * its password (key) icon. Return stays \r: as \n it would reach the
-     * input box as Ctrl-J, a new line in the message, not Enter. Ctrl-C
+     * line editor as Ctrl-J, a new line in the message, not Enter. Ctrl-C
      * still interrupts.
      */
     g_echo_quiet.c_lflag &= ~(tcflag_t)(ECHO | ECHONL | ICANON | IEXTEN);
@@ -358,9 +370,9 @@ int term_echo(int on)
 }
 
 /*
- * For the input box: the terminal as it was before term_echo(0), without
+ * For the line editor: the terminal as it was before term_echo(0), without
  * setting it. Going back through line mode would make the terminal replay
- * the keys typed meanwhile, echoed and with Return turned into \n; the box
+ * the keys typed meanwhile, echoed and with Return turned into \n; the editor
  * switches straight from one key-at-a-time mode to its own.
  */
 int term_echo_handoff(struct termios *orig)

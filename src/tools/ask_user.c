@@ -1,5 +1,5 @@
 /*
- * ask_user.c - ask_user tool: multiple-choice questions for the user
+ * ask_user.c - ask tool: multiple-choice questions for the user
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -14,13 +14,13 @@
 
 
 
-static void tool_ask_user(const cJSON *input, const config_t *config, tool_result_t *out) {
+static void tool_ask(const cJSON *input, const config_t *config, tool_result_t *out) {
     ask_state_t state;
     char *text;
 
     COMPAT_UNUSED(config);
     if (!isatty(0) || !isatty(1)) {
-        tool_error(out, "ask_user is unavailable: not running in an interactive terminal. "
+        tool_error(out, "The ask tool is unavailable: not running in an interactive terminal. "
                         "Proceed with your best judgment and state your assumptions.");
         return;
     }
@@ -45,5 +45,5 @@ static void tool_ask_user(const cJSON *input, const config_t *config, tool_resul
 }
 
 const tool_t TOOL_ASK_USER = {
-    "ask_user", S_ASK_USER_DESC, S_ASK_USER_SCHEMA, TOOL_READ_ONLY | TOOL_INTERACTIVE, tool_ask_user
+    "ask", S_ASK_DESC, S_ASK_SCHEMA, TOOL_READ_ONLY | TOOL_INTERACTIVE, tool_ask
 };

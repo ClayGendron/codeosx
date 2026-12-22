@@ -78,9 +78,10 @@ Rules for handlers:
   include its header there.
 - Add `src/tools/todo.c` to `SOURCES` in the `Makefile`. The fuzz
   build picks it up from there.
-- Add its short name to `NAMES` in `src/tool_display.c`
-  (`"list_todo\0Todo\0"`). The header shows `filePath` or `command` as
-  the target when the input has one.
+- Add its name with a capital, `Todo\0`, to the list in
+  `tool_display_name` (`src/tool_display.c`) if it is one word;
+  otherwise tool lines show it as it is (`list_todo`). The header shows
+  `filePath` or `command` as the target when the input has one.
 
 ## 4. Test it
 

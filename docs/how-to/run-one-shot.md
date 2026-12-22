@@ -51,10 +51,15 @@ I'll look at the file first.
 • Read hello.c  7 lines
 
 • Edit hello.c  +1 -1
+  | 2
+  | 3   int main(void)
+  | 4   {
   | 5 -     printf("hello\n");
   | 5 +     printf("hello, world\n");
+  | 6       return 0;
+  | 7   }
 
-• Run cc -o hello hello.c && ./hello
+• Bash cc -o hello hello.c && ./hello
   | hello, world
 
 Done. `hello.c` now prints **hello, world**; I built it with `cc` and ran it.
@@ -67,12 +72,28 @@ standard error.
 
 ## Things that behave differently without a terminal
 
-- `ask_user` does not ask; the model is told to decide on its own and
+- `ask` does not ask; the model is told to decide on its own and
   say what it assumed.
 - Apart from the key prompt (only in a terminal, only without a key),
   CodeOSX reads nothing from standard input in `-p` mode. To give the
   model a file, name it in the prompt; it reads files itself.
 - Each `-p` run is a new conversation. Nothing is saved between runs.
+
+## Use it as a sub agent
+
+CodeOSX starts itself this way: the model can hand a large, separate piece
+of work to `codeosx -p 'TASK'` as a [background
+job](../reference/tools.md#sub-agents) and is woken when it is done. You
+can ask for it ("use two sub agents: one for the docs, one for the
+tests"). Other agents and scripts can do the same:
+
+```
+$ codeosx -p 'Find every TODO in src/ and say which are still open' > todo.txt 2>&1 &
+```
+
+The answer is at the end of the file. Agents that work at the same time
+in one directory can overwrite each other's changes, so give each its own
+files.
 
 ## Feed several messages to one session
 
@@ -92,7 +113,7 @@ CodeOSX could not start; errors are printed and the next line is read.
 | Setting | Why |
 |---|---|
 | `CODEOSX_MAX_ITERATIONS=20` | Stop a run that goes on too long (default 50 rounds of tools). |
-| `CODEOSX_BASH_TIMEOUT=600` | Allow long builds (the most a command can run is 600 seconds). |
+| `CODEOSX_BASH_WAIT=3600` | Wait up to an hour for each command. By default one goes on in the background after 60 seconds, and jobs still running when the answer is done are stopped. |
 | `CODEOSX_EFFORT=low` | Faster, cheaper answers for simple tasks. |
 | `CODEOSX_STREAM=0` | Wait for whole replies; output appears per reply instead of per line. |
 | `NO_COLOR=1` | No colour even when the output is a terminal. |

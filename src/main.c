@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "config.h"
 #include "apikey.h"
@@ -20,6 +21,27 @@ static void print_usage(const char *prog)
 {
     printf(str_get(S_USAGE), prog);
     fputs(str_get(S_ENVHELP), stdout);
+}
+
+/*
+ * Started by a path (./codeosx): commands should still find "codeosx", to
+ * start a sub agent. Last in PATH, so nothing else changes.
+ */
+static void find_me(const char *prog)
+{
+    char dir[MAX_PATH_LEN];
+    strbuf_t sb;
+    const char *path = getenv("PATH");
+
+    if (strchr(prog, '/') == NULL || path == NULL || strlen(prog) >= sizeof(dir) / 2) return;
+    dir[0] = '\0';
+    if (*prog != '/' && getcwd(dir, sizeof(dir) / 2) == NULL) return;
+    strcat(strcat(dir, "/"), prog);
+    *strrchr(dir, '/') = '\0';
+    strbuf_init(&sb);
+    strbuf_appendf(&sb, "%s:%s", path, dir);
+    if (!sb.oom) setenv("PATH", sb.data, 1);
+    strbuf_free(&sb);
 }
 
 int main(int argc, char *argv[])
@@ -66,6 +88,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     config.debug = debug;
+    find_me(argv[0]);
 
     util_install_signals();
     util_set_tick(spinner_tick);    /* every wait loop keeps the spinner moving */

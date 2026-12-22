@@ -25,23 +25,46 @@ is a faithful record of the session.
 - **Replies stream a line at a time,** not a word at a time. A line is
   printed when it is complete, so Markdown can be rendered (bold, code,
   lists) and wrapped on whole words without ever going back. A table is
-  held until its last row has arrived, then printed with its columns
-  as wide as their widest cell.
+  held until its last row has arrived, because only then are the widths
+  of its columns known. It is then printed once, wrapped inside its
+  cells if it would be wider than prose.
 - **The spinner** is one line, redrawn in place with a carriage return,
   and replaced by the reply when it starts. Nothing above it moves.
-- **Tool lines** are redrawn in place only while the tool runs (the
-  glyph spins), then left alone. The command's output, diff or error
-  goes below.
-- **`ask_user`** asks in plain numbered lines, and you type the answer
-  as a normal line. There is no menu that redraws.
-- **The input box** is the one exception: its rules are erased when you
-  send, and drawn again when the reply ends. It is the bottom of the
-  screen, below everything else, so nothing earlier is touched.
+- **Tool calls** are listed one by one as the model writes them, so a
+  reply with five calls does not look stuck until the fifth is written.
+  None of them runs before the reply is complete: it can still be cut
+  off or refused, and then its calls must not run. Because a line that
+  scrolled past cannot be updated, each call gets a second line, with
+  its result, when it runs. A call alone in its reply needs only one.
+- **Tool lines** are redrawn in place only while the tool runs (a
+  spinner turns at the end of the line), then left alone. The command's output, diff or error
+  goes below. What is printed cannot be expanded later, so the limits
+  are generous (a diff is whole up to 60 lines), and `/show` prints the
+  last call again in full, below.
+- **A job that ends** wakes the model only at an empty prompt: the `> `
+  goes, and the note and the reply come in its place. With something
+  typed, that line would have to vanish while you write in it, so the
+  note waits until you send or clear it.
+- **`ask`** asks in plain numbered lines, wrapped like a reply,
+  and you type the answer as a normal line. There is no menu that redraws.
+- **The prompt** is a plain `> `, with no box or rules around it. The
+  line you are typing is redrawn as you edit it (the cursor goes up only
+  within a message of several rows), and on Enter it turns grey where
+  you typed it. It is the bottom of the screen, so nothing earlier is
+  touched.
+- **`/clear` and Ctrl-L** push the screen up into the scrollback with
+  newlines and draw the banner at the top; nothing is erased.
+- **No erasing below.** The editor never uses `ESC[J`: it overwrites
+  each row and clears the rest of it (`ESC[K`). Terminal.app before OS X
+  10.9 often did not show a line written after `ESC[J` until something
+  else redrew it (seen on 10.7.5). The one exception is the first redraw
+  after a resize, when the old rows may have been re-wrapped onto lines
+  the editor does not know.
 
 ## Characters that exist everywhere
 
 Every glyph CodeOSX prints is ASCII or a character that also exists in
-Mac Roman (`•`, `›`, `—`), so it can be shown on Mac OS X 10.0.
+Mac Roman (`•`, `·`, `›`, `—`), so it can be shown on Mac OS X 10.0.
 There are no box-drawing characters or symbols that need a modern font.
 Unless the locale (`LC_ALL`, `LC_CTYPE` or `LANG`) names UTF-8,
 CodeOSX prints plain ASCII instead (`o`, `>`, `-`). Text from the model and from commands is printed with

@@ -30,11 +30,12 @@
 #include "sse.h"
 
 typedef struct {
-    /* All optional. type is the block's "type" ("text", "tool_use", ...). */
+    /* type is the block's "type" ("text", "tool_use", ...). */
     void (*on_block_start)(void *ctx, int index, const char *type);
     /* A text_delta; text is NUL-terminated, len > 0. */
     void (*on_text)(void *ctx, int index, const char *text, size_t len);
-    void (*on_block_stop)(void *ctx, int index, const char *type);
+    /* The block is whole (not called if its tool input did not parse). */
+    void (*on_block_stop)(void *ctx, int index, const char *type, const cJSON *block);
     void *ctx;
 } ms_callbacks_t;
 
@@ -50,13 +51,11 @@ typedef struct {
     int sniffed;            /* first non-blank body byte seen: mode decided */
     cJSON *msg;             /* the message being built */
     cJSON *content;         /* msg's content array (owned by msg) */
-    int nblocks;
-    /* The one open string accumulator: block index + field. */
+    /* The one open string accumulator: block + field. */
     cJSON *acc_block;
-    int acc_index;
     const char *acc_field;  /* "text", "thinking", "signature", "input" */
     strbuf_t acc;
-    int bad_tool_input;     /* a tool_use input did not parse */
+    int bad_tool_input;     /* tool_use inputs that did not parse */
     int shown;              /* on_text was called */
     char err_type[64];
     char err_msg[256];
@@ -68,9 +67,10 @@ typedef struct {
     double t_last;          /* time of the last event (util_now_ms) */
     double max_gap_ms;      /* longest silence between events */
     sse_t sse;
-    ms_callbacks_t cb;
+    const ms_callbacks_t *cb;
 } msgstream_t;
 
+/* cb is not copied. */
 void ms_init(msgstream_t *ms, const ms_callbacks_t *cb, size_t max_total);
 
 /* http_sink_fn: feed raw body bytes. Non-zero stops the HTTP read. */

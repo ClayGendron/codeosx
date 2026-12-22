@@ -61,7 +61,7 @@ saves it in a file only you can read and confirms:
 Saved in /Users/you/.codeosx/api_key. To remove it: codeosx --logout
 ```
 
-Then it shows its banner and an input box between two rules:
+Then it shows its banner and a `>` prompt:
 
 ```
    ______          __     ____  ______  __
@@ -70,12 +70,10 @@ Then it shows its banner and an input box between two rules:
 / /___/ /_/ / /_/ /  __/ /_/ /___/ /   |
 \____/\____/\__,_/\___/\____//____/_/|_|
 
-CodeOSX: A terminal agent for Mac OS X (v0.1.0-dev)
+A terminal AI agent for Mac OS X (v0.1.0-dev)
 Type /help for commands
 
-————————————————————————————————————————————————————————————————————————————————
 > 
-————————————————————————————————————————————————————————————————————————————————
 ```
 
 Next time, CodeOSX uses the saved key and starts at the banner.
@@ -88,14 +86,14 @@ Type a question and press Enter:
 > What is in this folder?
 ```
 
-The rules disappear, your message turns grey, and a spinner runs while
+Your message turns grey, and a spinner runs while
 the model works. To answer, the model decides to look, and CodeOSX
 runs the command it asks for, without asking you:
 
 ```
 > What is in this folder?
 
-• Run ls -l
+• Bash ls -l
   | total 16
   | -rw-r--r--  1 you  staff  76 Dec 13 18:34 hello.c
   | -rw-r--r--  1 you  staff  36 Dec 13 18:34 Makefile
@@ -110,13 +108,13 @@ runs the command it asks for, without asking you:
 
 The model's words will be different. Read the output from the top:
 
-- `• Run ls -l` is a tool call: the model ran `ls -l`. `•` means it
+- `• Bash ls -l` is a tool call: the model ran `ls -l`. `•` means it
   succeeded; a failure shows `x`.
 - The lines starting with `|` are what the command printed.
 - The reply starts with `*`. Code and file names appear in another
   colour.
 
-Then the input box comes back for your next message.
+Then a new `>` prompt waits for your next message.
 
 ## 5. Look at the session
 

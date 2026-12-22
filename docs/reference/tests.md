@@ -7,8 +7,8 @@ first suite that fails.
 | Suite | Command | What it checks |
 |---|---|---|
 | Docs check | `tests/docs.sh BINARY` (`make test-docs`) | The docs against the code and the binary (below). |
-| End-to-end | `python3 tests/e2e.py BINARY` | 62 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
-| Streaming | `python3 tests/test_stream.py BINARY` | 72 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 13 streaming tests (byte-exact reconstruction, mid-stream errors, truncation, pings). |
+| End-to-end | `python3 tests/e2e.py BINARY` | 98 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
+| Streaming | `python3 tests/test_stream.py BINARY` | 111 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 16 streaming tests (byte-exact reconstruction, calls listed as they are written, mid-stream errors, truncation, pings). |
 
 `tests/run.sh BINARY` runs the last two. Both Python suites take
 `-k NAME` to run only the tests whose name contains `NAME`:
@@ -74,9 +74,10 @@ See [fuzz/README.md](../../fuzz/README.md).
 | `fuzz` | Fuzz targets with clang and libFuzzer: `make fuzz-check`, then `make fuzz-run` for 60 seconds per target; then the portable driver with gcc. |
 | `macos` | `make CFLAGS=-Werror`, `make test`, `make release`, and a check that each slice is under 131,072 bytes. |
 
-## Known problem
+## Known problems
 
-On the development Mac (macOS 26.5, arm64), the streaming test
-`reconstruct_byte_exact_vs_buffered` times out after 30 seconds, alone
-or in the full suite, so `make test` currently ends with `71/72 passed`
-and status 2. The other 71 pass.
+On Mac OS X 10.7.5, `pty_tool_line_escapes_control_chars` failed now and
+then (about 3 runs in 100 when several ran at once), because no output
+at all was read from the pseudo-terminal. The tests now read what is
+left after the program exits, before the terminal is closed; this has
+not been run on 10.7.5 yet.

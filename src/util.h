@@ -19,6 +19,10 @@
  */
 void util_install_signals(void);
 
+/* End the program by signal sig, from its handler; util_dying, if set, runs first. */
+void util_die(int sig);
+extern void (*util_dying)(void);
+
 /* Non-zero once Ctrl-C was pressed and not yet cleared. */
 int util_interrupted(void);
 
@@ -38,6 +42,15 @@ double util_now_ms(void);
  */
 void util_set_tick(void (*tick)(void));
 void util_tick(void);
+
+/*
+ * Wait up to ms milliseconds until fd can be read (or written, if want_write).
+ * Returns 0 when it can, -1 if select failed, or one of these (the values
+ * are net.h's NET_ERR, NET_TIMEOUT and NET_INTERRUPTED).
+ */
+#define UTIL_TIMEOUT     (-2)
+#define UTIL_INTERRUPTED (-3)
+int util_wait_fd(int fd, int want_write, long ms);
 
 /*
  * Sleep for up to ms milliseconds, waking early on interrupt.

@@ -11,7 +11,7 @@
  *   CODEOSX_MAX_ITERATIONS   default 50 (tool-use rounds per message)
  *   CODEOSX_MAX_RETRIES      default 4
  *   CODEOSX_TIMEOUT          default 600 (seconds of server silence before giving up)
- *   CODEOSX_BASH_TIMEOUT     default 120 (seconds per bash command)
+ *   CODEOSX_BASH_WAIT        default 60 (seconds until a command goes on in the background)
  *   CODEOSX_TLS              default auto: the system's TLS, then pqpipe if the
  *                            system's cannot reach the server; system; pqpipe
  *   CODEOSX_PQPIPE           pqpipe's full path (default: search PATH,
@@ -20,6 +20,7 @@
  *   CODEOSX_API_PORT         default 443 (80 when CODEOSX_USE_HTTPS=0)
  *   CODEOSX_USE_HTTPS        default 1; 0 is for local testing only
  *   CODEOSX_FSYNC            default 1 (fsync before rename); 0 none; full = F_FULLFSYNC
+ *   CODEOSX_SUB_AGENT        set by CodeOSX for the commands it runs
  *   CODEOSX_FALLBACKS        default 1: let the API fall back to another model
  *                            when the model declines a request; 0 disables
  *   CODEOSX_COMPACT_AT       default 500000: the API summarises older turns once
@@ -131,6 +132,7 @@ int config_load(config_t *c)
         c->api_key_source = KEY_FROM_ENV;
     }
 
+    c->sub_agent = getenv("CODEOSX_SUB_AGENT") != NULL;
     c->use_https = (int)env_int("USE_HTTPS", 1, 0, 1);
     if (env_str("API_HOST", "api.anthropic.com", c->api_host, sizeof(c->api_host)) != 0) {
         return -1;
@@ -149,7 +151,7 @@ int config_load(config_t *c)
     c->max_iterations = (int)env_int("MAX_ITERATIONS", DEFAULT_MAX_ITERATIONS, 1, 10000);
     c->max_retries = (int)env_int("MAX_RETRIES", DEFAULT_MAX_RETRIES, 0, 20);
     c->timeout_s = (int)env_int("TIMEOUT", DEFAULT_TIMEOUT_S, 5, 86400);
-    c->bash_timeout_s = (int)env_int("BASH_TIMEOUT", DEFAULT_BASH_TIMEOUT_S, 1, 86400);
+    c->bash_wait_s = (int)env_int("BASH_WAIT", DEFAULT_BASH_WAIT_S, 1, 86400);
     c->fallbacks = (int)env_int("FALLBACKS", 1, 0, 1);
     c->fsync_mode = FILES_SYNC_FSYNC;
     if ((v = getenv("CODEOSX_FSYNC")) != NULL) {

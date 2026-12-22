@@ -21,10 +21,10 @@
 #define DEFAULT_MAX_ITERATIONS  50
 #define DEFAULT_MAX_RETRIES     4
 #define DEFAULT_TIMEOUT_S       600     /* idle: no bytes from the server for this long */
-#define DEFAULT_BASH_TIMEOUT_S  120
+#define DEFAULT_BASH_WAIT_S     60
 #define DEFAULT_COMPACT_AT      500000  /* input tokens, counted by the API */
 
-/* config_t.fsync_mode: how write_file/edit_file make data durable before the rename */
+/* config_t.fsync_mode: how the write and edit tools make data durable before the rename */
 #define FILES_SYNC_NONE   0   /* fastest; a crash can leave a short file */
 #define FILES_SYNC_FSYNC  1   /* fsync() (default) */
 #define FILES_SYNC_FULL   2   /* F_FULLFSYNC on Mac OS X: also flushes the drive cache */
@@ -46,13 +46,14 @@ typedef struct {
     int max_iterations;
     int max_retries;
     int timeout_s;
-    int bash_timeout_s;
+    int bash_wait_s;
     int tls_mode;           /* NET_TLS_*: CODEOSX_TLS=auto|system|pqpipe */
     char pqpipe[MAX_PATH_LEN];  /* CODEOSX_PQPIPE: pqpipe's full path, or "" to search */
     int fsync_mode;         /* FILES_SYNC_*: CODEOSX_FSYNC=0|1|full */
     int fallbacks;          /* server-side model fallback (CODEOSX_FALLBACKS) */
     int stream;             /* SSE streaming responses (CODEOSX_STREAM, default 1) */
     long compact_at;        /* input tokens that trigger server-side compaction; 0 off */
+    int sub_agent;          /* started by a command of another CodeOSX (CODEOSX_SUB_AGENT) */
     int debug;              /* debug output to stderr (--debug) */
 } config_t;
 

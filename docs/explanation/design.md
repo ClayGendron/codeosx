@@ -34,8 +34,8 @@ decisions: every feature has to be worth its bytes.
 
 What the limit has shaped:
 
-- **Five tools.** `read_file`, `write_file`, `edit_file`, `bash` and
-  `ask_user`. Searching, listing and finding files go through `bash`,
+- **Five tools.** `read`, `write`, `edit`, `bash` and
+  `ask`. Searching, listing and finding files go through `bash`,
   which the model already knows how to use. Each extra tool would cost
   code, tokens in every request, and another way for the model to go
   wrong.

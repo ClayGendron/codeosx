@@ -1,5 +1,5 @@
 /*
- * files.c - read_file, write_file, edit_file tools
+ * files.c - read, write, edit tools
  *
  * Safety properties:
  *   - Writes are atomic (temp file + fsync + rename) and keep the file mode.
@@ -68,7 +68,7 @@ void files_reset_state(void)
 /* An error naming path (fmt takes path, then strerror(errno)). */
 static void err(tool_result_t *out, const char *fmt, const char *path)
 {
-    char msg[512];
+    char msg[1024];
 
     snprintf(msg, sizeof(msg), fmt, path, strerror(errno));
     tool_error(out, msg);
@@ -131,7 +131,7 @@ static char *target(const char *arg, tool_result_t *out, int stale)
         s = seen_find(path);
         if (s == NULL) {
             why = "File exists but has not been read in this session. "
-                  "Read it with read_file first.";
+                  "Read it with the read tool first.";
         } else if (s->mtime != st.st_mtime || s->size != st.st_size) {
             why = "File changed on disk since it was last read. "
                   "Read it again before modifying it.";
@@ -292,7 +292,7 @@ static long count_lines(const char *s, size_t len)
 }
 
 /* ------------------------------------------------------------------ */
-/* read_file                                                           */
+/* read                                                           */
 /* ------------------------------------------------------------------ */
 
 static int cmp_str(const void *a, const void *b)
@@ -310,12 +310,11 @@ static void list_directory(const char *path, tool_result_t *out)
     int i;
     int more = 0;
     strbuf_t res;
-    char msg[1024];
+    char msg[64];
 
     d = opendir(path);
     if (d == NULL) {
-        snprintf(msg, sizeof(msg), "Cannot open directory %s: %s", path, strerror(errno));
-        tool_error(out, msg);
+        err(out, "Cannot open directory %s: %s", path);
         return;
     }
     names = (char **)malloc(sizeof(char *) * LIST_MAX_ENTRIES);
@@ -360,7 +359,7 @@ static void list_directory(const char *path, tool_result_t *out)
 
 #define READ_CHUNK 65536
 
-static void tool_read_file(const cJSON *input, const config_t *config, tool_result_t *out)
+static void tool_read(const cJSON *input, const config_t *config, tool_result_t *out)
 {
     const char *arg = json_str(input, "filePath");
     char *path;
@@ -421,7 +420,12 @@ static void tool_read_file(const cJSON *input, const config_t *config, tool_resu
     }
 
     strbuf_init(&res);
-    for (; n > 0; n = read_full(fd, buf, READ_CHUNK)) {
+    for (;; n = read_full(fd, buf, READ_CHUNK)) {
+        if (n <= 0) {
+            if (col < 0) break;
+            buf[0] = '\n';      /* the last line had no newline */
+            n = 1;
+        }
         for (p = buf, e = buf + n; p < e; line++) {
             q = (const char *)memchr(p, '\n', (size_t)(e - p));
             if (line >= offset) {
@@ -458,11 +462,6 @@ static void tool_read_file(const cJSON *input, const config_t *config, tool_resu
             }
         }
     }
-    if (col >= 0) {             /* the last line had no newline */
-        strbuf_append(&res, "\n", 1);
-        if ((long)res.len > READ_MAX_OUTPUT) goto full;
-        shown++;
-    }
     goto stop;
 full:
     res.len = ls;
@@ -493,10 +492,10 @@ done:
 }
 
 /* ------------------------------------------------------------------ */
-/* write_file                                                          */
+/* write                                                          */
 /* ------------------------------------------------------------------ */
 
-static void tool_write_file(const cJSON *input, const config_t *config, tool_result_t *out)
+static void tool_write(const cJSON *input, const config_t *config, tool_result_t *out)
 {
     const char *arg = json_str(input, "filePath");
     const char *content = json_str(input, "content");
@@ -507,6 +506,8 @@ static void tool_write_file(const cJSON *input, const config_t *config, tool_res
     long lines;
     char msg[512];
     char summary[128];
+    strbuf_t old;
+    tool_result_t unused;
 
     if (arg == NULL || *arg == '\0' || content == NULL) {
         tool_error(out, "Missing required parameters: filePath and content");
@@ -515,6 +516,12 @@ static void tool_write_file(const cJSON *input, const config_t *config, tool_res
     if ((path = target(arg, out, 1)) == NULL) return;
     existed = stat(path, &st) == 0;
     len = strlen(content);
+    strbuf_init(&old);
+    if (existed && S_ISREG(st.st_mode)) {   /* for the terminal's diff, if it can be read */
+        tool_result_init(&unused);
+        slurp(path, &old, &unused);
+        tool_result_free(&unused);
+    }
     if (write_atomic(path, content, len, config->fsync_mode, out) == 0) {
         seen_record(path);
         lines = count_lines(content, len);
@@ -524,12 +531,17 @@ static void tool_write_file(const cJSON *input, const config_t *config, tool_res
                  existed ? "overwrote" : "created", lines, lines == 1 ? "" : "s");
         tool_ok(out, util_strdup(msg), summary);
         out->created = !existed;
+        if (old.data != NULL && memchr(old.data, '\0', old.len) == NULL) {
+            out->old_len = old.len;
+            out->old_text = strbuf_detach(&old);
+        }
     }
+    strbuf_free(&old);
     free(path);
 }
 
 /* ------------------------------------------------------------------ */
-/* edit_file                                                           */
+/* edit                                                           */
 /* ------------------------------------------------------------------ */
 
 /* Binary-safe substring search (memmem is not available on old systems). */
@@ -549,111 +561,154 @@ static const char *find_bytes(const char *hay, size_t hlen,
     return NULL;
 }
 
-static void tool_edit_file(const cJSON *input, const config_t *config, tool_result_t *out)
+typedef struct {
+    const char *old_s;
+    const char *new_s;
+    size_t old_len;
+    const char *hit;            /* its next match in the file */
+} edit_t;
+
+static void tool_edit(const cJSON *input, const config_t *config, tool_result_t *out)
 {
     const char *arg = json_str(input, "filePath");
-    const char *old_s = json_str(input, "oldString");
-    const char *new_s = json_str(input, "newString");
-    char *path;
+    const cJSON *list = cJSON_GetObjectItem(input, "edits");
+    const cJSON *item;
+    const cJSON *key;
+    cJSON *parsed = NULL;
+    edit_t *edits = NULL;
+    edit_t *e;
+    edit_t *last = NULL;
+    char *path = NULL;
     strbuf_t file;
     strbuf_t result;
+    strbuf_t bad;
     const char *p;
-    const char *hit;
-    const char *first = NULL;
     const char *end;
-    size_t old_len;
-    size_t new_len;
-    long count = 0;
+    long count;
+    long total = 0;
+    int n = 1;
+    int i;
     char msg[512];
 
-    if (arg == NULL || *arg == '\0' || old_s == NULL || new_s == NULL) {
-        tool_error(out, "Missing required parameters: filePath, oldString, newString");
-        return;
+    strbuf_init(&file);
+    strbuf_init(&result);
+    strbuf_init(&bad);
+    /* Models also send the list as a JSON string, or one edit without a list. */
+    if (json_str(input, "edits") != NULL) list = parsed = cJSON_Parse(json_str(input, "edits"));
+    item = list != NULL ? list : input;
+    if (cJSON_IsArray(item)) {
+        n = cJSON_GetArraySize(item);
+        item = item->child;
     }
-    old_len = strlen(old_s);
-    new_len = strlen(new_s);
-    if (old_len == 0) {
-        tool_error(out, "oldString is empty. Use write_file to create a file.");
-        return;
+    /* Either a list or one edit at the top: with both, one would be lost. */
+    if (arg == NULL || *arg == '\0' || item == NULL
+        || (list != NULL) == (json_str(input, "oldString") != NULL)) {
+        tool_error(out, "Missing required parameters: filePath, and edits: a list of "
+                        "{oldString, newString}");
+        goto done;
     }
-    if (strcmp(old_s, new_s) == 0) {
-        tool_error(out, "oldString and newString are identical; nothing to change.");
-        return;
-    }
-    if ((path = target(arg, out, 1)) == NULL) return;
-    if (slurp(path, &file, out) != 0) {
-        free(path);
-        return;
+    if ((path = target(arg, out, 1)) == NULL || slurp(path, &file, out) != 0) goto done;
+    if ((edits = (edit_t *)calloc((size_t)n, sizeof(edit_t))) == NULL) {
+        tool_error(out, "out of memory");
+        goto done;
     }
 
-    /* One pass: the new contents, and the count for the checks. */
-    strbuf_init(&result);
+    /* Every edit is matched against the file as it was read. */
     end = file.data + file.len;
-    for (p = file.data; (hit = find_bytes(p, (size_t)(end - p), old_s, old_len)) != NULL;
-         p = hit + old_len) {
-        if (count++ == 0) first = hit;
-        strbuf_append(&result, p, (size_t)(hit - p));
-        strbuf_append(&result, new_s, new_len);
+    for (i = 0; i < n; i++, item = item->next) {
+        const char *why = NULL;
+        e = &edits[i];
+        e->old_s = json_str(item, "oldString");
+        e->new_s = json_str(item, "newString");
+        count = 0;
+        if (e->old_s == NULL || e->new_s == NULL) {
+            why = "oldString and newString are required.";
+        } else if ((e->old_len = strlen(e->old_s)) == 0) {
+            why = "oldString is empty. Use the write tool to create a file.";
+        } else if (strcmp(e->old_s, e->new_s) == 0) {
+            why = "oldString and newString are identical; nothing to change.";
+        } else {
+            for (p = file.data; (p = find_bytes(p, (size_t)(end - p), e->old_s, e->old_len)) != NULL;
+                 p += e->old_len) {
+                if (count++ == 0) e->hit = p;
+            }
+            if (count == 0) {
+                why = "oldString was not found in the file. It must match exactly, "
+                      "including whitespace and indentation. Read the file again.";
+            } else if (count > 1 && !json_bool(item, "replaceAll", 0)) {
+                snprintf(msg, sizeof(msg),
+                         "oldString occurs %ld times. Add surrounding lines to make it unique, "
+                         "or set replaceAll to true.", count);
+                why = msg;
+            }
+        }
+        /* Models put a second replacement in "oldString2": never drop it silently. */
+        for (key = item->child; key != NULL; key = key->next) {
+            if (key->string != NULL && strncmp(key->string, "oldString", 9) == 0
+                && key->string[9] != '\0' && cJSON_IsString(key) && key->valuestring[0] != '\0') {
+                why = "Put each replacement in its own item of edits.";
+            }
+        }
+        total += count;
+        if (why != NULL) {
+            if (n > 1) {
+                char at[64];
+                sprintf(at, "%sedits[%d]: ", bad.len > 0 ? "\n" : "No edit was applied. ", i);
+                strbuf_appends(&bad, at);
+            }
+            strbuf_appends(&bad, why);
+        }
+    }
+
+    /* The new contents: the matches in file order. */
+    for (p = file.data; bad.len == 0; p = e->hit + e->old_len,
+             e->hit = find_bytes(p, (size_t)(end - p), e->old_s, e->old_len), last = e) {
+        e = NULL;
+        for (i = 0; i < n; i++) {
+            if (edits[i].hit != NULL && (e == NULL || edits[i].hit < e->hit)) e = &edits[i];
+        }
+        if (e == NULL) break;
+        if (e->hit < p) {
+            sprintf(msg, "No edit was applied. edits[%d] and edits[%d] overlap. "
+                    "Merge them into one edit.", (int)(last - edits), (int)(e - edits));
+            strbuf_appends(&bad, msg);
+            break;
+        }
+        strbuf_append(&result, p, (size_t)(e->hit - p));
+        strbuf_appends(&result, e->new_s);
     }
     strbuf_append(&result, p, (size_t)(end - p));
-    if (count == 0) {
-        tool_error(out, "oldString was not found in the file. It must match exactly, "
-                        "including whitespace and indentation. Read the file again.");
-    } else if (count > 1 && !json_bool(input, "replaceAll", 0)) {
-        snprintf(msg, sizeof(msg),
-                 "oldString occurs %ld times. Add surrounding lines to make it unique, "
-                 "or set replaceAll to true.", count);
-        tool_error(out, msg);
-    } else if (result.oom) {
+    if (bad.len > 0) {
+        tool_error(out, bad.data);
+    } else if (result.oom || bad.oom) {
         tool_error(out, "out of memory");
     } else if (write_atomic(path, result.data, result.len, config->fsync_mode, out) == 0) {
         seen_record(path);
         snprintf(msg, sizeof(msg), "Edited %s: replaced %ld occurrence%s.",
-                 path, count, count == 1 ? "" : "s");
+                 path, total, total == 1 ? "" : "s");
         tool_ok(out, util_strdup(msg), "");
-        if (count > 1) {
-            sprintf(out->summary, "%ld places", count);
-        } else {
-            /* The line the change starts on and the whole lines it touches, for
-               the terminal's diff (oldString can start or end mid-line) */
-            const char *ls = first;
-            const char *le = first + old_len;
-            strbuf_t a;
-            strbuf_t b;
-            while (ls > file.data && ls[-1] != '\n') ls--;
-            if (le[-1] != '\n') {
-                while (le < end && *le != '\n') le++;
-            }
-            strbuf_init(&a);
-            strbuf_init(&b);
-            strbuf_append(&a, ls, (size_t)(le - ls));
-            strbuf_append(&b, ls, (size_t)(first - ls));
-            strbuf_append(&b, new_s, new_len);
-            strbuf_append(&b, first + old_len, (size_t)(le - (first + old_len)));
-            if (a.oom || b.oom) {
-                strbuf_free(&a);
-                strbuf_free(&b);
-            } else {
-                out->line = 1;
-                for (p = file.data; p < first; p++) {
-                    if (*p == '\n') out->line++;
-                }
-                out->old_lines = a.data;
-                out->new_lines = b.data;
-            }
-        }
+        if (total > 1) sprintf(out->summary, "%ld places", total);
+        /* For the terminal's diff */
+        out->old_len = file.len;
+        out->old_text = strbuf_detach(&file);
+        out->new_len = result.len;
+        out->new_text = strbuf_detach(&result);
     }
+done:
+    free(edits);
+    cJSON_Delete(parsed);
+    strbuf_free(&bad);
     strbuf_free(&result);
     strbuf_free(&file);
     free(path);
 }
 
 const tool_t TOOL_READ_FILE = {
-    "read_file", S_READ_FILE_DESC, S_READ_FILE_SCHEMA, TOOL_READ_ONLY, tool_read_file
+    "read", S_READ_DESC, S_READ_SCHEMA, TOOL_READ_ONLY, tool_read
 };
 const tool_t TOOL_WRITE_FILE = {
-    "write_file", S_WRITE_FILE_DESC, S_WRITE_FILE_SCHEMA, 0, tool_write_file
+    "write", S_WRITE_DESC, S_WRITE_SCHEMA, 0, tool_write
 };
 const tool_t TOOL_EDIT_FILE = {
-    "edit_file", S_EDIT_FILE_DESC, S_EDIT_FILE_SCHEMA, 0, tool_edit_file
+    "edit", S_EDIT_DESC, S_EDIT_SCHEMA, 0, tool_edit
 };

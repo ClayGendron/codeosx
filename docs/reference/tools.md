@@ -11,7 +11,7 @@ CodeOSX was started in. Paths are not confined to that directory.
 Every tool result is made valid UTF-8 before it is sent: a byte that is
 not part of a valid UTF-8 sequence, and a NUL byte, become `?`.
 
-## `read_file`
+## `read`
 
 Read a text file with line numbers, or list a directory.
 
@@ -34,10 +34,10 @@ Read a text file with line numbers, or list a directory.
   directories ending in `/`, at most 1000, then `... and N more
   entries`. An empty one gives `(empty directory)`.
 - A successful read of a file records its modification time and size.
-  `write_file` and `edit_file` check them (below). `/clear` forgets
+  `write` and `edit` check them (below). `/clear` forgets
   them. CodeOSX remembers the last 256 files read.
 
-## `write_file`
+## `write`
 
 Create a file or replace all of it.
 
@@ -46,10 +46,10 @@ Create a file or replace all of it.
 | `filePath` | string | The file. Its directory must exist. |
 | `content` | string | The whole new content. |
 
-- An existing file must have been read with `read_file` in this
+- An existing file must have been read with `read` in this
   session, and must not have changed since (same modification time and
   size). Otherwise the call fails with `File exists but has not been
-  read in this session. Read it with read_file first.` or `File changed
+  read in this session. Read it with the read tool first.` or `File changed
   on disk since it was last read. Read it again before modifying it.`
   A new file needs no read.
 - The write is atomic: the content goes to `PATH.codeosx-PID.tmp` in the
@@ -61,26 +61,39 @@ Create a file or replace all of it.
 - The result is `Created PATH (N bytes, N lines)` or `Overwrote PATH (N
   bytes, N lines)`.
 
-## `edit_file`
+## `edit`
 
-Replace exact text in a file.
+Replace exact text in one file, in one place or several.
 
 | Input | Type | Default | Meaning |
 |---|---|---|---|
 | `filePath` | string | (required) | The file. |
-| `oldString` | string | (required) | The exact text to replace, white space included. |
-| `newString` | string | (required) | The replacement. |
-| `replaceAll` | boolean | false | Replace every occurrence. |
+| `edits` | array | (required) | The replacements, each with the inputs below. |
+| `edits[].oldString` | string | (required) | The exact text to replace, white space included. |
+| `edits[].newString` | string | (required) | The replacement. |
+| `edits[].replaceAll` | boolean | false | Replace every occurrence. |
 
 - The same read-before-write and unchanged-since checks as
-  `write_file`, and the same atomic write.
+  `write`, and the same atomic write.
+- Every `oldString` is matched against the file as it was before the
+  call, so the order of the edits does not matter and two edits can swap
+  two words. Edits must not overlap: `No edit was applied. edits[N] and
+  edits[N] overlap. Merge them into one edit.`
+- All edits are applied, in one write, or none. The error lists every
+  edit that failed, after `No edit was applied.`, as `edits[N]:` (counted
+  from 0) and one of the messages below; with a single edit, only the
+  message.
 - `oldString` must occur exactly once unless `replaceAll` is true.
   Errors: `oldString was not found in the file. It must match exactly,
   including whitespace and indentation. Read the file again.`;
   `oldString occurs N times. Add surrounding lines to make it unique, or
-  set replaceAll to true.`; `oldString is empty. Use write_file to
-  create a file.`; `oldString and newString are identical; nothing to
-  change.`
+  set replaceAll to true.`; `oldString is empty. Use the write tool to create a file.`; `oldString and newString are identical; nothing to
+  change.`; `oldString and newString are required.`
+- Models do not always follow the schema. `edits` as a JSON string, a
+  single edit without a list, and `oldString`, `newString` and
+  `replaceAll` next to `filePath` all work. A second replacement in an
+  invented input such as `oldString2` is refused, not ignored: `Put each
+  replacement in its own item of edits.`
 - Files up to 32 MB can be edited; larger ones give `PATH is too large
   to edit (N bytes)`. The match is byte for byte, so it works on any
   bytes, but the model only ever sees the file as cleaned UTF-8 (see
@@ -94,7 +107,7 @@ Run a shell command and return its output and exit code.
 | Input | Type | Default | Meaning |
 |---|---|---|---|
 | `command` | string | (required) | The command. |
-| `timeout` | integer | `CODEOSX_BASH_TIMEOUT` (120) | Seconds, from 1 to 600. Values outside are clamped. |
+| `background` | boolean | false | Make it a background job at once, for a server or a watcher. |
 
 - The command runs as `/bin/bash -c COMMAND`, or `/bin/sh -c COMMAND`
   where `/bin/bash` does not exist (Mac OS X 10.0 and 10.1), in the
@@ -103,26 +116,86 @@ Run a shell command and return its output and exit code.
 - Standard input is `/dev/null`, so a command that waits for input
   gets end of file instead of hanging. Standard output and standard
   error go to one pipe, in the order written.
-- The command runs in its own process group. On timeout or Ctrl-C the
-  whole group gets `SIGTERM`, then, after at most one second, `SIGKILL`.
+- The command runs in its own process group. On Ctrl-C the whole group
+  gets `SIGTERM`, then, after at most one second, `SIGKILL`.
+- A command that is still running after 60 seconds (`CODEOSX_BASH_WAIT`)
+  is not killed: it goes on as a background job (below), and the call
+  returns. There is no other time limit.
 - The result keeps the first 40 KB and the last 40 KB of output, with
   `[... N bytes omitted ...]` between them, then one last line:
-  `[Exit code N]`, `[Killed by signal N]`, `[Command timed out after N s
-  and was killed]` or `[Interrupted by the user]`. No output gives
-  `(no output)`.
+  `[Exit code N]`, `[Killed by signal N]`, `[Interrupted by the user]` or
+  the line of a background job. No output gives `(no output)`.
 - When the shell exits, CodeOSX waits at most 0.25 seconds more for
-  output, then returns. A background job (`server &`) that keeps the
-  output open cannot hang it; redirect such a job's output to a file.
+  output, then returns. A `server &` that keeps the output open cannot
+  hang it, but is on its own: it is not a job, and it stops when it next
+  writes, unless its output goes to a file.
 - The environment is CodeOSX's, plus `PAGER=cat`, `GIT_PAGER=cat` and
   `GIT_TERMINAL_PROMPT=0`.
 - A non-zero exit code is not an error for the API, but the tool line
   shows it as a failure.
 
-`!COMMAND` in the input box uses this tool, without a `timeout` input.
+`!COMMAND` at the prompt uses this tool, without `background`.
 
-## `ask_user`
+### Background jobs
 
-Ask you one to four multiple-choice questions.
+A command becomes a job after 60 seconds, or with `background` after one
+second, so that a command that fails at once gives a plain result with its
+output and exit code.
+
+- The call returns the output so far and, as its last line, `[Still
+  running, now as background job N; output in /tmp/codeosx-PID-N.log.
+  Stop it with kill -TERM -N]`.
+- `N` is the job's process group; the tool line shows it (`background job
+  N`). `kill -TERM -N` stops the job and
+  everything it started; `kill -0 N` tells whether it still runs.
+- The file has the output so far, as the call returned it, and collects
+  the rest. Only you can
+  read it. When it grows past 64 MB it starts again, with the line `[...
+  earlier output dropped ...]`.
+- When a job ends, `[Background job N ended with exit code N; output in
+  PATH]` or `[Background job N was killed by signal N; output in PATH]` is
+  shown and given to the model. While the model works, that is after the
+  result of the tool call that is running.
+- At an empty prompt, the end of a job wakes the model: the note takes the
+  prompt's place, and a turn starts with it as the message, followed by
+  `[The note above was sent by CodeOSX, not by the user.]`. The result of
+  the call that made the job ends with `. You will be woken when it ends]`. If
+  that turn fails or you interrupt it, the note goes along with your next
+  message (so does the output of a `!COMMAND`).
+- The note waits for your next message, and starts no turn, while you have
+  typed something, when the job was your own `!COMMAND` or was stopped with
+  `SIGTERM`, and without the line editor (a pipe, `TERM=dumb`).
+- `/clear` and the end of CodeOSX (`/quit`, the end of a `-p` run, a
+  closed window, `SIGTERM`) stop all jobs, with everything they started,
+  and remove their files: `SIGTERM` first, and `SIGKILL` for what is left
+  after a second. A command still in the foreground is stopped the same
+  way. Only `kill -9` on CodeOSX itself leaves them behind.
+- At most 16 jobs run at a time. With 16, a further command stays in the
+  foreground until it ends or a job does. The file of an ended job is
+  removed when 16 more have started.
+
+### Sub agents
+
+`codeosx -p 'TASK'` in a command is a sub agent: a separate CodeOSX with a
+conversation of its own, which does the task and prints its answer. The
+system prompt tells the model to start one with `background` for a large,
+separate piece of work. Nothing else is special about it: it is a
+background job, its end wakes the model, and it stops when CodeOSX exits.
+
+- It uses the model and effort chosen in this session, the same API key
+  and the same directory. It knows nothing else about the conversation.
+- `codeosx` is found even when you started it by its path: the program's
+  directory is added at the end of `PATH` for commands.
+- Its output file has its tool lines, then its answer at the end.
+- A sub agent is not told about sub agents (`CODEOSX_SUB_AGENT` is set),
+  so it does not start more of them on its own.
+- Each one makes API requests of its own, and like every CodeOSX it runs
+  tools without asking.
+
+## `ask`
+
+Ask you one to four multiple-choice questions, to find out what you need
+or to leave a decision to you.
 
 | Input | Type | Meaning |
 |---|---|---|
@@ -136,7 +209,7 @@ Ask you one to four multiple-choice questions.
   model gets `The user declined to answer. Ask what they would like to
   do instead.`
 - Without a terminal (`-p` into a pipe, or standard input not a
-  terminal) the tool does not ask: the model gets `ask_user is
+  terminal) the tool does not ask: the model gets `The ask tool is
   unavailable: not running in an interactive terminal. Proceed with your
   best judgment and state your assumptions.`
 - The result is `The user answered:` followed by each question and the
@@ -149,11 +222,11 @@ Ask you one to four multiple-choice questions.
 | `Unknown tool: NAME` | The model called a tool that does not exist. |
 | `Tool input must be a JSON object` | The input was not an object. |
 | `Tool produced no result` | A tool returned nothing (a bug). |
-| `Invalid input: expected {"questions": [{"question", "header", "options": [{"label", "description"}], "multiSelect"}]}` | `ask_user` got no usable question. |
-| `Missing required parameter: filePath`, `Missing required parameter: command`, `Missing required parameters: filePath and content`, `Missing required parameters: filePath, oldString, newString` | A required input was missing or empty. |
+| `Invalid input: expected {"questions": [{"question", "header", "options": [{"label", "description"}], "multiSelect"}]}` | `ask` got no usable question. |
+| `Missing required parameter: filePath`, `Missing required parameter: command`, `Missing required parameters: filePath and content`, `Missing required parameters: filePath, and edits: a list of {oldString, newString}` | A required input was missing or empty. |
 | `Cannot open PATH: REASON`, `Cannot open directory PATH: REASON`, `PATH is not a regular file`, `Error reading PATH`, `Cannot write PATH: REASON`, `Write failed for PATH: REASON`, `Cannot replace PATH: REASON` | The system call failed; `REASON` is the system's message. |
 | `Could not create pipe`, `Could not fork`, `Out of memory`, `out of memory` | `bash` or a file tool could not get resources. |
 | `Not run: the user interrupted.` | You pressed Ctrl-C before this call started. |
-| `Not run: your response hit max_tokens, so this call may be incomplete. Retry with smaller steps (e.g. shorter file content, several edits).` | The reply was cut off by `max_tokens`, or a tool input did not parse. No call in that reply runs. |
+| `Not run: your response hit max_tokens, so this call may be incomplete. Retry with smaller steps (e.g. shorter file content, several edit calls).` | The reply was cut off by `max_tokens`, or a tool input did not parse. No call in that reply runs. |
 
 How each call looks on the screen is in [Output format](output.md).

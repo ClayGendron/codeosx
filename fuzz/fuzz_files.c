@@ -1,16 +1,18 @@
 /*
- * fuzz_files.c - read_file line logic and edit_file matching (src/tools/files.c)
+ * fuzz_files.c - read line logic and edit matching (src/tools/files.c)
  *
  * The tools work on real files, so this target uses a private temporary
  * directory (fast enough on a local disk or tmpfs). Input layout:
- *   byte 0      flags: bit 0 replaceAll; bits 1-3 how often the content is
- *               repeated (to cross the 64 KB read chunks, the 2000-byte line
- *               cap and the 256 KB output cap)
+ *   byte 0      flags: bit 0 replaceAll (of the first edit); bits 1-3 how
+ *               often the content is repeated (to cross the 64 KB read
+ *               chunks, the 2000-byte line cap and the 256 KB output cap);
+ *               bit 4 a single edit goes in a list too; bits 5-7 replaceAll
+ *               of the other edits
  *   byte 1, 2   offset and limit selectors
- *   rest        content 0xFE oldString 0xFE newString
- * Oracle: read_file's text equals a plain reference implementation;
- * edit_file accepts or refuses exactly when it should, and the file then
- * holds the reference replacement.
+ *   rest        content, then up to 4 times 0xFE oldString 0xFE newString
+ * Oracle: read's text equals a plain reference implementation;
+ * edit accepts or refuses exactly when it should, and the file then
+ * holds the reference replacements (all of them, or none).
  */
 
 #include "fuzz.h"
@@ -80,7 +82,7 @@ static void slurp(fuzz_buf_t *out)
     close(fd);
 }
 
-/* What read_file should return for content c (the text, or NULL = error). */
+/* What read should return for content c (the text, or NULL = error). */
 static void reference_read(const unsigned char *c, size_t n, long offset, long limit,
                            fuzz_buf_t *res, int *is_error)
 {
@@ -137,27 +139,65 @@ static void reference_read(const unsigned char *c, size_t n, long offset, long l
     if (n == 0) fuzz_buf_add(res, "(empty file)\n", 13);
 }
 
-/* Non-overlapping, left to right; returns the count, builds the result. */
-static long reference_replace(const unsigned char *c, size_t n, const char *old_s,
-                              const char *new_s, fuzz_buf_t *out)
-{
-    size_t ol = strlen(old_s);
-    size_t i = 0;
-    long count = 0;
+#define MAX_EDITS 4
 
+typedef struct {
+    char *old_s;
+    char *new_s;
+    int all;
+} pair_t;
+
+/*
+ * Marks each edit's matches in the content (non-overlapping, left to right),
+ * then builds the result. Returns 0 if the edits must be refused.
+ */
+static int reference_edits(const unsigned char *c, size_t n, const pair_t *e, int ne,
+                           fuzz_buf_t *out)
+{
+    unsigned char *owner = (unsigned char *)calloc(n + 1, 1);   /* 1 + edit; 255: inside */
+    size_t ol;
+    size_t i;
+    long count;
+    int ok = 1;
+    int k;
+
+    FUZZ_ASSERT(owner != NULL);
     fuzz_buf_init(out);
-    if (ol == 0) return 0;              /* refused by edit_file */
-    while (i < n) {
-        if (ol <= n - i && memcmp(c + i, old_s, ol) == 0) {
-            fuzz_buf_add(out, new_s, strlen(new_s));
-            i += ol;
+    for (k = 0; k < ne; k++) {
+        ol = strlen(e[k].old_s);
+        if (ol == 0 || strcmp(e[k].old_s, e[k].new_s) == 0) {
+            ok = 0;
+            continue;
+        }
+        count = 0;
+        for (i = 0; ol <= n && i <= n - ol; ) {
+            if (memcmp(c + i, e[k].old_s, ol) != 0) {
+                i++;
+                continue;
+            }
             count++;
-        } else {
+            owner[i] = owner[i] != 0 ? 254 : (unsigned char)(k + 1);
+            if (owner[i] == 254) ok = 0;
+            for (i++, ol--; ol > 0; i++, ol--) {
+                if (owner[i] != 0) ok = 0;
+                owner[i] = 255;
+            }
+            ol = strlen(e[k].old_s);
+        }
+        if (count == 0 || (count > 1 && !e[k].all)) ok = 0;
+    }
+    for (i = 0; ok && i < n; ) {
+        if (owner[i] == 0) {
             fuzz_buf_add(out, c + i, 1);
             i++;
+        } else {
+            k = owner[i] - 1;
+            fuzz_buf_add(out, e[k].new_s, strlen(e[k].new_s));
+            i += strlen(e[k].old_s);
         }
     }
-    return count;
+    free(owner);
+    return ok;
 }
 
 static const long OFFSETS[] = { 1, 1, 1, 2, 3, 10, 1000, 2000, 2001, 99999, 0, -5 };
@@ -168,50 +208,58 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
 {
     const unsigned char *p;
     const unsigned char *end;
-    const unsigned char *s1;
-    const unsigned char *s2;
+    const unsigned char *s;
+    pair_t e[MAX_EDITS];
+    int ne = 0;
+    int accept;
     unsigned char *content;
     size_t clen;
     size_t one;
-    char *old_s;
-    char *new_s;
     int rep;
     int i;
-    int replace_all;
     long offset;
     long limit;
     long eoff;
     long elim;
-    long count;
     int ref_err;
     cJSON *in;
+    cJSON *list;
+    cJSON *it;
     tool_result_t res;
     fuzz_buf_t ref;
     fuzz_buf_t after;
     fuzz_buf_t want;
 
     if (size < 3) return 0;
-    replace_all = data[0] & 1;
     rep = REPEATS[(data[0] >> 1) & 7];
     offset = OFFSETS[data[1] % (sizeof(OFFSETS) / sizeof(OFFSETS[0]))];
     limit = LIMITS[data[2] % (sizeof(LIMITS) / sizeof(LIMITS[0]))];
     p = data + 3;
     end = data + size;
-    s1 = (const unsigned char *)memchr(p, 0xFE, (size_t)(end - p));
-    s2 = s1 ? (const unsigned char *)memchr(s1 + 1, 0xFE, (size_t)(end - s1 - 1)) : NULL;
-    one = (size_t)((s1 ? s1 : end) - p);
+    s = (const unsigned char *)memchr(p, 0xFE, (size_t)(end - p));
+    one = (size_t)((s ? s : end) - p);
     if (one * (size_t)rep > 2000000) rep = 1;
     clen = one * (size_t)rep;
     content = (unsigned char *)malloc(clen ? clen : 1);
     FUZZ_ASSERT(content != NULL);
     for (i = 0; i < rep; i++) memcpy(content + (size_t)i * one, p, one);
-    old_s = s1 ? fuzz_dupz(s1 + 1, (size_t)((s2 ? s2 : end) - s1 - 1)) : fuzz_dupz(p, 0);
-    new_s = s2 ? fuzz_dupz(s2 + 1, (size_t)(end - s2 - 1)) : fuzz_dupz(p, 0);
+    do {                                /* s: the 0xFE before an oldString, or NULL */
+        for (i = 0; i < 2; i++) {
+            const unsigned char *from = s ? s + 1 : end;
+            char *z;
+
+            s = s ? (const unsigned char *)memchr(from, 0xFE, (size_t)(end - from)) : NULL;
+            z = fuzz_dupz(from, (size_t)((s ? s : end) - from));
+            if (i == 0) e[ne].old_s = z;
+            else e[ne].new_s = z;
+        }
+        e[ne].all = ne == 0 ? data[0] & 1 : (data[0] >> (4 + ne)) & 1;
+    } while (++ne < MAX_EDITS && s != NULL);
 
     files_reset_state();
     write_file(content, clen);
 
-    /* read_file */
+    /* read */
     in = cJSON_CreateObject();
     cJSON_AddStringToObject(in, "filePath", g_path);
     cJSON_AddNumberToObject(in, "offset", (double)offset);
@@ -224,35 +272,40 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
     reference_read(content, clen, eoff, elim, &ref, &ref_err);
     FUZZ_ASSERT(res.text != NULL);
     if (ref_err != res.is_error) {
-        fuzz_fail("files: read_file is_error %d, expected %d (%.200s)", res.is_error,
+        fuzz_fail("files: read is_error %d, expected %d (%.200s)", res.is_error,
                   ref_err, res.text);
     }
     if (!ref_err && (strlen(res.text) != ref.len || memcmp(res.text, ref.data, ref.len) != 0)) {
-        fuzz_fail("files: read_file text differs from the reference (%lu vs %lu bytes)",
+        fuzz_fail("files: read text differs from the reference (%lu vs %lu bytes)",
                   (unsigned long)strlen(res.text), (unsigned long)ref.len);
     }
     tool_result_free(&res);
     fuzz_buf_free(&ref);
 
-    /* edit_file: allowed only after a successful read (an error is not a read) */
+    /* edit: allowed only after a successful read (an error is not a read) */
     in = cJSON_CreateObject();
     cJSON_AddStringToObject(in, "filePath", g_path);
-    cJSON_AddStringToObject(in, "oldString", old_s);
-    cJSON_AddStringToObject(in, "newString", new_s);
-    cJSON_AddBoolToObject(in, "replaceAll", replace_all);
+    list = ne > 1 || (data[0] & 16) ? cJSON_CreateArray() : NULL;
+    for (i = 0; i < ne; i++) {
+        it = list != NULL ? cJSON_CreateObject() : in;
+        cJSON_AddStringToObject(it, "oldString", e[i].old_s);
+        cJSON_AddStringToObject(it, "newString", e[i].new_s);
+        cJSON_AddBoolToObject(it, "replaceAll", e[i].all);
+        if (list != NULL) cJSON_AddItemToArray(list, it);
+    }
+    if (list != NULL) cJSON_AddItemToObject(in, "edits", list);
     tool_result_init(&res);
     TOOL_EDIT_FILE.handler(in, &g_config, &res);
     cJSON_Delete(in);
-    count = reference_replace(content, clen, old_s, new_s, &want);
+    accept = reference_edits(content, clen, e, ne, &want) && !ref_err;
     slurp(&after);
-    if (old_s[0] == '\0' || strcmp(old_s, new_s) == 0 || count == 0
-        || (count > 1 && !replace_all) || ref_err) {
-        if (!res.is_error) fuzz_fail("files: edit_file should have been refused");
+    if (!accept) {
+        if (!res.is_error) fuzz_fail("files: edit should have been refused");
         if (after.len != clen || (clen && memcmp(after.data, content, clen) != 0)) {
             fuzz_fail("files: a refused edit changed the file");
         }
     } else {
-        if (res.is_error) fuzz_fail("files: edit_file refused: %.200s", res.text);
+        if (res.is_error) fuzz_fail("files: edit refused: %.200s", res.text);
         if (!fuzz_buf_eq(&after, &want)) {
             fuzz_fail("files: edited file differs from the reference (%lu vs %lu bytes)",
                       (unsigned long)after.len, (unsigned long)want.len);
@@ -261,8 +314,10 @@ int LLVMFuzzerTestOneInput(const unsigned char *data, size_t size)
     tool_result_free(&res);
     fuzz_buf_free(&after);
     fuzz_buf_free(&want);
-    free(old_s);
-    free(new_s);
+    for (i = 0; i < ne; i++) {
+        free(e[i].old_s);
+        free(e[i].new_s);
+    }
     free(content);
     return 0;
 }

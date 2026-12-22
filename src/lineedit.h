@@ -1,5 +1,5 @@
 /*
- * lineedit.h - The input box: a small line editor between two rules
+ * lineedit.h - The input line: a small line editor after "> "
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -11,25 +11,42 @@
 
 #define LE_FAIL  (-1)   /* the terminal could not be set up: read another way */
 #define LE_OK    0      /* a message, in out */
-#define LE_EOF   1      /* Ctrl-D on an empty box, or stdin closed */
-#define LE_INTR  2      /* Ctrl-C on an empty box */
+#define LE_EOF   1      /* Ctrl-D with nothing typed, or stdin closed */
+#define LE_INTR  2      /* Ctrl-C with nothing typed */
+#define LE_WAKE  3      /* lineedit_idle wants the terminal */
 
 /* 1 if stdin and stdout are terminals that can take cursor movement. */
 int lineedit_usable(void);
 
 /*
- * Read a message in the input box, drawn at the start of the current
- * line: a rule, the text (wrapped; several lines if wanted), a rule, and
- * hint (or NULL) under it until a key is pressed. On Enter the box is
- * replaced by the message in grey and the cursor goes to the line below;
- * on LE_EOF and LE_INTR the box is erased and the cursor is where it was.
- * out is initialised here; the caller frees it.
+ * Read a message after "> ", drawn at the start of the current line (the
+ * text wrapped; several lines if wanted). On Enter the message is drawn
+ * again in grey where it was typed and the cursor goes to the line below;
+ * on the others it is erased and the cursor is at the start of its first
+ * line. out is initialised here; the caller frees it.
  */
-int lineedit_read(strbuf_t *out, const char *hint);
+int lineedit_read(strbuf_t *out);
 
 /*
- * Ctrl-L, called with the box erased and the cursor at the start of its
- * line, which is below a blank one: clears the screen (NULL: nothing).
+ * Asked while nothing is typed: > 0 ends the reading (LE_WAKE), 0 to be asked
+ * again soon, < 0 to wait for keys only. NULL: never asked.
+ */
+extern int (*lineedit_idle)(void);
+
+/* After lineedit_read: 1 if keys other than Ctrl-C were pressed in it. */
+extern int lineedit_typed;
+
+/*
+ * After LE_OK: 1 if the message was sent from the "!" prompt, a shell
+ * command (out starts with that "!"); 0 from ">", even if out starts with
+ * a "!" (what was before it was deleted).
+ */
+extern int lineedit_shell;
+
+/*
+ * Ctrl-L, called with the input erased and the cursor at the start of
+ * its line, which is below a blank one: clears the screen and leaves the
+ * cursor at the start of a line below a blank one (NULL: nothing).
  */
 extern void (*lineedit_clear)(void);
 

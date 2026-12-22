@@ -46,6 +46,8 @@ ifeq ($(OPT),)
 OPT     := -Os
 endif
 STRIP   := 1
+# Signed overflow wraps, and no vector code: a little smaller.
+OPT     += $(call cc_flag,-fno-strict-overflow) $(call cc_flag,-fno-slp-vectorize)
 ifndef HARDEN
 # Size: no unwind tables (C, no exceptions: ~20 KB of .eh_frame), no stack
 # protector or CET landing pads (~5 KB), no compiler ident string.
@@ -59,10 +61,17 @@ endif
 ifndef NOLTO
 ifeq ($(UNAME_S),Darwin)
 OPT     += $(call ld_flag,-flto)
-# Code generation happens at link time with LTO: the outliner and tail
-# merging there (measured: x86_64 -1.3 KB, arm64 -0.1 KB; LLVM options).
-LTO_LD  := $(call ld_flag,-flto -Wl$(comma)-mllvm$(comma)-enable-machine-outliner=always)
-LTO_LD  += $(call ld_flag,-flto -Wl$(comma)-mllvm$(comma)-tail-merge-size=1)
+# Plain calls instead of tail calls (they share more code), and no vector
+# registers to copy or clear small structs: arm64 -0.5 KB, x86_64 -0.6 KB.
+OPT     += $(call cc_flag,-fno-optimize-sibling-calls) $(call cc_flag,-mno-implicit-float)
+# Code generation happens at link time with LTO, so its options (LLVM's) go
+# to the linker. All choose the smaller code over the faster: the outliner,
+# tail merging, blocks left in source order, and constants and addresses
+# computed where they are used, not kept in registers across a loop.
+llvm_opt = $(call ld_flag,-flto -Wl$(comma)-mllvm$(comma)$(1))
+LTO_LD  := $(call llvm_opt,-enable-machine-outliner=always) $(call llvm_opt,-tail-merge-size=1)
+LTO_LD  += $(call llvm_opt,-disable-machine-licm) $(call llvm_opt,-consthoist-gep=true)
+LTO_LD  += $(call llvm_opt,-disable-block-placement) $(call llvm_opt,-disable-lsr)
 endif
 endif
 endif
@@ -85,8 +94,18 @@ ifeq ($(UNAME_S),Darwin)
 # no export table (nothing links against us).
 GC_LD   := -Wl,-dead_strip $(call ld_flag,-Wl$(comma)-no_data_const)
 GC_LD   += $(call ld_flag,-Wl$(comma)-exported_symbol$(comma)_main)
+# The code segment is nearly full (on arm64 it grows in steps of 16 KB) and the
+# data segment is not: constant tables and the packed strings go there, all in
+# one section (each has an 80-byte header).
+GC_LD   += $(call ld_flag,-Wl$(comma)-rename_section$(comma)__TEXT$(comma)__const$(comma)__DATA$(comma)__data)
+GC_LD   += $(call ld_flag,-Wl$(comma)-rename_section$(comma)__DATA$(comma)__const$(comma)__DATA$(comma)__data)
 # No function-starts table (only debuggers and profilers read it).
 GC_LD   += $(call ld_flag,-Wl$(comma)-no_function_starts)
+# System functions are looked up at start, not at their first call: for a
+# target before macOS 12 (make release) that saves about 1.8 KB of stubs.
+# For a later one it saves nothing and the linker warns, so it is left out.
+GC_LD   += $(if $(call ld_flag,$(LDFLAGS) -Wl$(comma)-fatal_warnings \
+               -Wl$(comma)-bind_at_load),-Wl$(comma)-bind_at_load)
 else
 GC_LD   := -Wl,--gc-sections
 ifndef DEBUG

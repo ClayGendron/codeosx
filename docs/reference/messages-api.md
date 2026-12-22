@@ -28,7 +28,7 @@ sent with the conversation in the middle:
 | `model` | `CODEOSX_MODEL` or `/model` |
 | `max_tokens` | `CODEOSX_MAX_TOKENS` |
 | `output_config.effort` | `CODEOSX_EFFORT` or `/effort`; left out for `default` and for models that take no effort |
-| `system` | The system prompt (`PROMPT` in `src/strings.txt`), with the operating system, the working directory and the date filled in at startup |
+| `system` | The system prompt (`PROMPT` in `src/strings.txt`), with the operating system, the computer's model identifier, processor, memory and disk space, the working directory and the date filled in at startup |
 | `tools` | The five tools, each with `eager_input_streaming: true` when streaming |
 | `messages` | The conversation, every message exactly as the API returned it or as CodeOSX first wrote it |
 | `cache_control` | `{"type": "ephemeral"}`: prompt caching of everything up to the last message |

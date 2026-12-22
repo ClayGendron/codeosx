@@ -10,7 +10,7 @@ not protect, and how to run it safely.
 Whatever you can do in that terminal. The tools run as your user, in
 the directory you started CodeOSX in, with your environment:
 
-- `read_file` and `write_file` take any path, inside or outside the
+- `read` and `write` take any path, inside or outside the
   working directory. There is no list of allowed paths.
 - `bash` runs any command: it can delete files, push to git, install
   software, or send data over the network.
@@ -18,8 +18,8 @@ the directory you started CodeOSX in, with your environment:
   it is set, and any other tokens in it.
 
 The system prompt asks the model to work in the working directory, read
-before it edits, and not run destructive commands (`rm -rf`,
-`git reset --hard`, overwriting data) unless you asked for them. That is
+before it edits, avoid dangerous or unrecoverable actions, and, when you
+ask for one, explain the danger and wait for your answer first. That is
 guidance to the model, not a limit CodeOSX enforces.
 
 ## Where the risk comes from
@@ -35,6 +35,12 @@ guidance to the model, not a limit CodeOSX enforces.
 - **Secrets in context.** Everything the model reads is sent to the
   API. Files with keys or customer data that it opens leave the
   machine.
+- **What every request says about your Mac.** The system version, the
+  model identifier (such as `MacBookPro18,3`), the processor, the size
+  of the memory and the disk, the free disk space, the working
+  directory and the date, so the model can judge what the Mac can do.
+  Not the computer's name, though the working directory often contains
+  your user name.
 
 ## Running it safely
 
@@ -65,8 +71,9 @@ guidance to the model, not a limit CodeOSX enforces.
   with control characters escaped, so neither can move the cursor,
   change the window title or hide output from you.
 - **Commands** get `/dev/null` as input, so they cannot read your
-  keystrokes, and are killed with their whole process group on timeout
-  or Ctrl-C.
+  keystrokes, and are killed with their whole process group on Ctrl-C.
+  Background jobs stop when CodeOSX exits; their output files in `/tmp`
+  are readable only by you and are removed with them.
 - **Writes** are atomic, and refused for files the model has not read
   or that changed since (see [Reliability](reliability.md)).
 

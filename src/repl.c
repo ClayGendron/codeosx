@@ -16,8 +16,10 @@
 #include "util.h"
 #include "tools/files.h"
 #include "tools/registry.h"
+#include "tools/shell.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
@@ -30,16 +32,10 @@
 /* Printed once: no animation, nothing redrawn. */
 static void print_banner(void)
 {
-    const char *t = "\nCodeOSX: A terminal agent for Mac OS X (v" CODEOSX_VERSION ")\n"
-                    "Type /help for commands\n\n";
-
-    /* The logo is 42 columns wide: a narrower terminal gets the text alone */
-    if (term_width() > 42) {
-        fputs(str_get(S_LOGO), stdout);
-    } else {
-        t++;
-    }
-    term_wrap(stdout, t, 0);
+    /* The logo is 42 columns wide */
+    fputs(term_width() > 42 ? str_get(S_LOGO) : "CodeOSX", stdout);
+    term_wrap(stdout, "\nA terminal AI agent for Mac OS X (v" CODEOSX_VERSION ")\n"
+                      "Type /help for commands\n\n", 0);
 }
 
 /* A line (or more) for the user, word-wrapped; dim: as a note. */
@@ -283,11 +279,14 @@ static void shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
         return;
     }
     tool_result_init(&res);
-    term_echo(0);               /* keys typed now wait for the next box */
+    term_echo(0);               /* keys typed now wait for the next prompt */
     tool_display_reset();
     tool_display_start("bash", input, 0);
     t0 = util_now_ms();
+    shell_by_user = 1;
     registry_execute("bash", input, ag->config, &res);
+    shell_by_user = 0;
+    res.by_user = 1;
     tool_display_end("bash", input, &res, (util_now_ms() - t0) / 1000.0);
     util_clear_interrupt();
     strbuf_appends(pending, "<user-shell-command>\n$ ");
@@ -304,7 +303,7 @@ static void shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
  * a line below a blank one, newlines push the screen up into the
  * scrollback (that line becomes the screen's first, so the blank line
  * stays in the scrollback), the cursor goes to the top, then the banner.
- * Ctrl-L in the input box, too.
+ * Ctrl-L at the prompt, too.
  */
 static void clear_screen(void)
 {
@@ -345,14 +344,17 @@ static int handle_command(agent_t *ag, const char *cmd, strbuf_t *pending)
         strbuf_free(pending);
         agent_reset(ag);
         files_reset_state();    /* files read before do not count as read now */
+        tool_display_forget();
         if (isatty(STDOUT_FILENO) && !term_is_dumb()) {
-            term_echo(0);       /* keys typed now wait for the input box */
+            term_echo(0);       /* keys typed now wait for the prompt */
             clear_screen();     /* the blank line above stays in the scrollback */
             return CMD_CLEARED;
         }
         printf("Conversation cleared.\n");
     } else if ((arg = word(cmd, "/effort")) != NULL) {
         effort_command(ag, arg);
+    } else if (strcmp(cmd, "/show") == 0) {
+        if (!tool_display_show()) say(0, "No tool call to show yet.", "", "");
     } else if (strcmp(cmd, "/status") == 0 || strcmp(cmd, "/usage") == 0) {
         status_command(ag);
     } else {
@@ -380,16 +382,33 @@ static void report(agent_t *ag, int rc)
     }
 }
 
+/*
+ * Background jobs that ended: shown now, and told to the model with the next
+ * message. Returns 1 if it should be told right away.
+ */
+static int job_news(strbuf_t *pending)
+{
+    int wake;
+    char *news = shell_job_news(&wake);
+
+    if (news == NULL) return 0;
+    tool_display_note(news);
+    strbuf_appendf(pending, "%s\n\n", news);
+    free(news);
+    return wake;
+}
+
 int repl_run_interactive(config_t *config)
 {
     agent_t ag;
     strbuf_t line;
-    strbuf_t pending;               /* !COMMAND output for the next message */
+    strbuf_t pending;               /* !COMMAND output, ended jobs: for the next message */
     int r;
+    int gap;                        /* a blank line is due before the prompt */
     int ctrl_c = 0;
-    int box = lineedit_usable();    /* the input box; else a plain prompt */
-    int again;
-    int gap;
+    int woken;                      /* a job's end starts the turn, not the user */
+    size_t keep;                    /* length of pending in the message */
+    int box = lineedit_usable();    /* the line editor; else a plain prompt */
 
     strbuf_init(&pending);
     strbuf_init(&line);
@@ -399,23 +418,25 @@ int repl_run_interactive(config_t *config)
     }
     print_banner();
     lineedit_clear = clear_screen;
+    lineedit_idle = shell_jobs_ended;
     term_echo(1);
     util_clear_interrupt();
     if (apikey_resolve(config, 1) != 0) {
         agent_cleanup(&ag);
         return 1;
     }
-    /* The banner ends with a blank line; the key prompt does not. */
-    again = config->api_key_source != KEY_FROM_PROMPT;
+    /* The banner ends with a blank line; the key prompt does not */
+    gap = config->api_key_source == KEY_FROM_PROMPT;
 
     for (;; strbuf_free(&line)) {
-        /* A blank line, then the input box (or a plain "> " prompt) */
-        gap = !again;
-        again = 0;
+        shell_wakes = box;
+        if (!box) job_news(&pending);
+        /* A blank line, then "> " (on Enter the message turns grey in place) */
+        if (!spinner_blank() && gap) putchar('\n');     /* (an empty reply left one) */
+        gap = 1;
         r = LE_FAIL;
         if (box) {
-            if (gap) printf("\n");
-            r = lineedit_read(&line, ctrl_c ? "Press Ctrl-C again to exit" : NULL);
+            r = lineedit_read(&line);
             if (r == LE_FAIL) {
                 strbuf_free(&line);
                 box = 0;
@@ -423,7 +444,7 @@ int repl_run_interactive(config_t *config)
         }
         if (r == LE_FAIL) {
             term_echo(1);
-            printf("%s%s>%s ", gap ? "\n" : "", term_c(C_BOLD), term_c(C_RESET));
+            printf("%s>%s ", term_c(C_BOLD), term_c(C_RESET));
             fflush(stdout);
             r = read_input(&line);
             if (r == READ_OK && !isatty(STDIN_FILENO)) {
@@ -432,14 +453,24 @@ int repl_run_interactive(config_t *config)
                 printf("\n");
             }
         }
+        woken = 0;
+        if (r == LE_WAKE) {             /* a job ended while nothing was typed */
+            term_echo(0);
+            tool_display_top = 1;       /* a blank line is above */
+            woken = job_news(&pending);
+            if (!woken) continue;
+            r = READ_OK;
+        }
         if (r == READ_INTR) {
             util_clear_interrupt();
+            if (box && lineedit_typed) ctrl_c = 0;  /* keys since the hint: ask again */
             if (!ctrl_c) {
                 ctrl_c = 1;
-                if (box) {
-                    again = 1;          /* the box again, in the same place */
+                if (box) {              /* on the line "> " was on */
+                    printf("%sPress Ctrl-C again to exit%s\n", term_c(C_DIM),
+                           term_c(C_RESET));
                 } else {
-                    printf("\n%s(Ctrl-C again or /quit to exit)%s", term_c(C_DIM),
+                    printf("\n%s(Ctrl-C again or /quit to exit)%s\n", term_c(C_DIM),
                            term_c(C_RESET));
                 }
                 continue;
@@ -451,14 +482,15 @@ int repl_run_interactive(config_t *config)
         }
         ctrl_c = 0;
         if (line.oom) goto oom;
+        if (woken) goto send;
         if (line.len == 0) continue;
         if (line.data[0] == '/') {
             r = handle_command(&ag, line.data, &pending);
             if (r == CMD_QUIT) break;
-            again = r == CMD_CLEARED;
+            gap = r != CMD_CLEARED;     /* the banner ends with a blank line */
             continue;
         }
-        if (line.data[0] == '!') {
+        if (line.data[0] == '!' && (!box || lineedit_shell)) {
             if (line.data[strspn(line.data + 1, " \t") + 1] == '\0') {
                 say(0, "\nType a command after !, for example !ls", "", "");
             } else {
@@ -467,15 +499,24 @@ int repl_run_interactive(config_t *config)
             util_clear_interrupt();
             continue;
         }
-        if (pending.len > 0) {      /* what the user ran, then the message */
-            strbuf_appends(&pending, line.data);
+        job_news(&pending);
+send:
+        keep = pending.len;
+        if (keep > 0) {             /* what the user ran, then the message */
+            strbuf_appends(&pending, woken ? "[The note above was sent by CodeOSX, not by the "
+                                             "user.]" : line.data);
             strbuf_free(&line);
             line = pending;
             strbuf_init(&pending);
             if (line.oom) goto oom;
         }
-        term_echo(0);               /* keys typed now wait for the next box */
-        report(&ag, agent_run(&ag, line.data)); /* echo stays off until the next box */
+        term_echo(0);               /* keys typed now wait for the next prompt */
+        report(&ag, agent_run(&ag, line.data)); /* echo stays off until the next prompt */
+        if (ag.forgot && keep > 0) {            /* the next message takes it along */
+            line.data[line.len = keep] = '\0';
+            pending = line;
+            strbuf_init(&line);
+        }
         util_clear_interrupt();
         continue;
 oom:

@@ -13,6 +13,7 @@ Streaming (SSE) tests for codeosx.
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -41,17 +42,23 @@ def sse(step, **opt):
 
 UNI = "naïve café ✓ 日本語 😀 \"quotes\" \\backslash\\ \t tab\nnew line </script>  "
 
-RICH = [
-    {"type": "thinking", "thinking": "Let me think.\n" + UNI * 3,
-     "signature": "EqQBCkgIARABGAIiQL" + "x9Zk/+=" * 60},
-    {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT" * 4},
-    text("First paragraph with **bold** and `code`.\n\n" + UNI + "\n"),
-    tool("nope_a", {"path": "a/b.txt", "content": UNI * 20, "n": 3, "f": 1.5,
-                    "nested": {"list": [1, "two", None, True, {"k": "v"}]}}, "toolu_A"),
-    text("Between tools."),
-    tool("nope_b", {}, "toolu_B"),
-    tool("nope_c", {"q": "x" * 3000, "esc": "\\u0041 \\n"}, "toolu_C"),
-]
+
+def rich(n):
+    """Every kind of block; n: how often the long values repeat."""
+    return [
+        {"type": "thinking", "thinking": "Let me think.\n" + UNI * min(n, 3),
+         "signature": "EqQBCkgIARABGAIiQL" + "x9Zk/+=" * (3 * n)},
+        {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT" * min(n, 4)},
+        text("First paragraph with **bold** and `code`.\n\n" + UNI + "\n"),
+        tool("nope_a", {"path": "a/b.txt", "content": UNI * n, "n": 3, "f": 1.5,
+                        "nested": {"list": [1, "two", None, True, {"k": "v"}]}}, "toolu_A"),
+        text("Between tools."),
+        tool("nope_b", {}, "toolu_B"),
+        tool("nope_c", {"q": "x" * (150 * n), "esc": "\\u0041 \\n"}, "toolu_C"),
+    ]
+
+
+RICH = rich(20)
 
 
 def assistant_raw(run, i=1):
@@ -103,23 +110,31 @@ def run(script, **kw):
 
 @stest
 def reconstruct_byte_exact_vs_buffered():
+    """However the stream is cut up, the history equals the one from a whole
+    response. The finest cuts (a network write per byte or two) get a short
+    message with the same blocks: a long one takes the mock over 30 s."""
     script = lambda s: [s, msg([text("ok")])]
-    base = run(script(msg(RICH, "tool_use")), env={"CODEOSX_STREAM": "0"})
-    check(len(base.requests) == 2, "buffered run made 2 requests", base)
-    ref = assistant_raw(base)
-    check(json.loads(ref)["content"] == RICH, "buffered history equals the response", base)
-    base.cleanup()
-    configs = [dict(delta=1, json_delta=1, chunk=1, split=1),
-               dict(delta=2, json_delta=3, chunk=3, split=5, crlf=True),
-               dict(delta=16, json_delta=10, chunk=13, split=7, ping_every=2, comments=True),
-               dict(delta=64, json_delta=64, chunked=False, split=4096),
-               dict(delta=500, json_delta=1000, chunk=4096, split=1)]
-    for i, c in enumerate(configs):
+    configs = [(1, dict(delta=1, json_delta=1, chunk=1, split=1)),
+               (1, dict(delta=2, json_delta=3, chunk=3, split=5, crlf=True)),
+               (20, dict(delta=1, json_delta=1, chunk=64, split=4096, crlf=True)),
+               (20, dict(delta=16, json_delta=10, chunk=13, split=7, ping_every=2, comments=True)),
+               (20, dict(delta=64, json_delta=64, chunked=False, split=4096)),
+               (20, dict(delta=500, json_delta=1000, chunk=4096, split=1))]
+    refs = {}
+    for n in (1, 20):
+        base = run(script(msg(rich(n), "tool_use")), env={"CODEOSX_STREAM": "0"})
+        check(len(base.requests) == 2, "buffered run made 2 requests", base)
+        refs[n] = assistant_raw(base)
+        check(json.loads(refs[n])["content"] == rich(n), "buffered history equals the response",
+              base)
+        base.cleanup()
+    for i, (n, c) in enumerate(configs):
         c["seed"] = i
-        r = run(script(sse(msg(RICH, "tool_use"), **c)))
+        r = run(script(sse(msg(rich(n), "tool_use"), **c)))
         check(len(r.requests) == 2, "config %r: 2 requests" % c, r)
         got = assistant_raw(r)
-        check(got == ref, "config %r: history bytes differ\n%r\n%r" % (c, got[:300], ref[:300]), r)
+        check(got == refs[n], "config %r: history bytes differ\n%r\n%r"
+              % (c, got[:300], refs[n][:300]), r)
         check("First paragraph" in r.out and "Between tools." in r.out, "text shown", r)
         r.cleanup()
 
@@ -136,7 +151,7 @@ def large_text_200k():
 @stest
 def large_tool_input_200k():
     content = "line of file content é\n" * 8000
-    r = run([sse(msg([tool("write_file", {"filePath": "big.txt", "content": content})],
+    r = run([sse(msg([tool("write", {"filePath": "big.txt", "content": content})],
                      "tool_use"), json_delta=40),
              msg([text("ok")])])
     check(r.code == 0, "exit 0", r)
@@ -237,7 +252,6 @@ def stall_mid_stream_times_out():
 @stest
 def ctrl_c_mid_stream():
     import pty
-    import select
     import signal
     s = sse(msg([text("word " * 400), tool("bash", {"command": "touch ran"})], "tool_use"),
             delta=5, delta_min=5, delay=0.02)
@@ -250,28 +264,21 @@ def ctrl_c_mid_stream():
     master, slave = pty.openpty()
     p = __import__("subprocess").Popen([e2e.BINARY, "-p", "hi", "--yes"], cwd=d, env=env,
                                        stdin=slave, stdout=slave, stderr=slave)
-    os.close(slave)
     out = b""
     sent = False
     t_sig = None
     deadline = time.time() + 20
     while time.time() < deadline:
-        r, _, _ = select.select([master], [], [], 0.1)
-        if r:
-            try:
-                data = os.read(master, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            out += data
+        data = e2e.pty_read(p, master)
+        if data == b"":
+            break
+        out += data or b""
         if not sent and out.count(b"word") >= 20:
             p.send_signal(signal.SIGINT)
             t_sig = time.time()
             sent = True
-        if p.poll() is not None and not r:
-            break
     p.wait(timeout=10)
+    os.close(slave)
     os.close(master)
     mock.close()
     txt = out.decode("utf-8", "replace")
@@ -280,6 +287,77 @@ def ctrl_c_mid_stream():
     check("nterrupted" in txt, "interruption reported:\n" + txt[-400:])
     check(not os.path.exists(os.path.join(d, "ran")), "tool from cut stream never ran")
     check(len(mock.requests) == 1, "no retry after Ctrl-C")
+
+
+def three_calls():
+    return [tool("bash", {"command": "echo out%d" % i}, "toolu_%d" % i) for i in (1, 2, 3)]
+
+
+@stest
+def calls_are_listed_as_they_are_written():
+    """Each call is on the screen once the model has written it, before the next
+    one is; they run once the whole reply is in. The spinner between them is
+    its phrase alone: no other label, no seconds. A lone call is not listed."""
+    m = msg([text("Three things.")] + three_calls(), "tool_use")
+    opt = {"seed": 7, "stall": 2.3}
+    ev = [e[0] for e in sse_mock.message_events(m["json"], opt)]
+    opt["stall_at"] = [i for i, e in enumerate(ev) if e == "content_block_start"][3] + 2
+    out, reqs = e2e.run_pty_keys(
+        [sse(m, **opt), msg([text("One."), tool("bash", {"command": "echo solo"}, "toolu_4")],
+                            "tool_use"), msg([text("All done.")])], [], e2e.ui_env())
+    plain = e2e.last_states(out)
+    frames = re.findall(r"\r(\* [A-Z][^\r\x1b]*)", re.sub(r"\x1b\[0?m", "", out.split("Bash echo out2", 2)[-1]
+                                                          .split("Bash echo out3")[0]))
+    check(len(frames) >= 10 and all(re.match(r"\* [A-Z][A-Za-z ]+ [-|/\\]$", f) for f in frames),
+          "waiting under the first two, phrase only:\n" + repr(frames))
+    check("Preparing" not in out, "no other label:\n" + repr(out))
+    check("Three things.\n\n\u00b7 Bash echo out1\n\u00b7 Bash echo out2\n\u00b7 Bash echo out3\n\n"
+          "\u2022 Bash echo out1\n  | out1\n\n\u2022 Bash echo out2\n  | out2\n\n"
+          "\u2022 Bash echo out3\n  | out3\n\n" in plain, "listed, then run:\n" + plain)
+    check("One.\n\n\u2022 Bash echo solo\n  | solo\n\n" in plain, "a lone call, once:\n" + plain)
+
+
+@stest
+def listed_calls_of_a_broken_reply_never_run():
+    """The connection drops after two whole calls: they were shown but do not
+    run. With no text shown the request is sent again, and the list too."""
+    whole = msg(three_calls(), "tool_use")
+    texted = msg([text("First.")] + three_calls(), "tool_use")
+    for m, tries in ((texted, 1), (whole, 2)):
+        ev = [e[0] for e in sse_mock.message_events(m["json"], {"seed": 7})]
+        cut = [i for i, e in enumerate(ev) if e == "content_block_stop"][-1]
+        out, reqs = e2e.run_pty_keys([sse(m, seed=7, cut_at=cut), whole, msg([text("All done.")])],
+                                     [], e2e.ui_env())
+        plain = e2e.last_states(out)
+        two = "\u00b7 Bash echo out1\n\u00b7 Bash echo out2\n\n"
+        check(two in plain, "listed, a blank line below:\n" + plain)
+        if tries == 1:
+            check("nothing was" in plain and "\u2022" not in plain and len(reqs) == 1,
+                  "not run, not sent again:\n" + plain)
+        else:
+            check("Retrying" in plain.split(two)[1] and plain.count("\u2022 Bash echo out1") == 1
+                  and len(reqs) == 3, "sent again, run once:\n" + plain)
+
+
+@stest
+def listed_calls_leave_nothing_behind():
+    """After a list, an error has one blank line above it, also when text came
+    between the calls, and a call of a failed try is not listed later on."""
+    fail = {"status": 500, "json": {"type": "error", "error": {"type": "api_error", "message": "boom"}}}
+    a, b, c = three_calls()
+    ev = lambda m, name, k: [i for i, e in enumerate(sse_mock.message_events(m["json"], {"seed": 7}))
+                             if e[0] == name][k]
+    m = msg([a, text("Some words."), b, c], "tool_use")
+    out, reqs = e2e.run_pty_keys([sse(m, seed=7, cut_at=ev(m, "content_block_stop", 2))], [], e2e.ui_env())
+    plain = e2e.last_states(out)
+    check(re.search(r"\u00b7 Bash echo out1\n\nSome words\.\n\nError: ", plain), "one blank line:\n" + plain)
+    m = msg([a, b], "tool_use")
+    out, reqs = e2e.run_pty_keys([sse(m, seed=7, error_at=ev(m, "content_block_stop", 1) + 1), fail],
+                                 [], e2e.ui_env(CODEOSX_MAX_RETRIES="1"))
+    plain = e2e.last_states(out)
+    check(re.search(r"\u00b7 Bash echo out1\n\u00b7 Bash echo out2\n\n  [^\n]*overloaded_error[^\u00b7]*"
+                    r"Retrying in \d+s \(attempt 2 of 2\)\.\.\.\n\nError: ", plain) and len(reqs) == 2
+          and plain.count("Bash echo out2") == 1, "not listed again:\n" + plain)
 
 
 def main():

@@ -21,9 +21,8 @@ typedef int (*sse_event_fn)(void *ctx, const char *event,
 
 typedef struct {
     strbuf_t line;          /* partial line carried between feeds */
-    strbuf_t data;          /* data lines of the current event, '\n'-joined */
+    strbuf_t data;          /* data lines of the current event, each with a '\n' */
     char event[32];         /* "event:" field of the current event */
-    int has_data;
     int skip_lf;            /* previous feed ended on CR: drop a leading LF */
     size_t max_event;       /* data larger than this is an error */
     sse_event_fn fn;

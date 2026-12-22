@@ -20,9 +20,149 @@
 
 ---
 
+## 2026-12-21: A long command becomes a background job; no timeout
+
+**Decision**: A `bash` command runs in the foreground for at most 60 seconds (`CODEOSX_BASH_WAIT`),
+then goes on as a background job, and the call returns its output so far. `background` does the same
+after one second. The `timeout` input is gone. The command always writes to a pipe; when it becomes
+a job, a forked copy of CodeOSX (the copier) reads the pipe and writes a 0600 file in /tmp.
+**Rationale**: Killing a build after two minutes loses it, and waiting for a server never ends. One
+path for all commands: what fails within a second is a plain result with its exit code. With the
+copier the file stays under 64 MB without a limit on what the command itself writes (`RLIMIT_FSIZE`
+would also stop a large download). Jobs stop with CodeOSX, so nothing is left running by accident.
+**Alternatives Considered**: Output to a file from the start (a flood would fill the disk within the
+60 seconds); separate tools to list, read and stop jobs (`tail` and `kill` do that); starting a turn
+when a job ends while the user is typing (the typed line would vanish until the turn is over).
+**The end of a job**: At an empty prompt it starts a turn, with a note that says it is not from the
+user, so the model need not wait or poll. The line editor asks every 0.3 seconds, and only while
+jobs run. The user's own `!COMMAND` jobs and those stopped with `SIGTERM` start none: the first are
+the user's business, the second were ended on purpose.
+**Trade-offs**: One more process for each job. With `-p` or without the line editor the model has
+to wait for a job with `sleep`, and jobs still running at the end are stopped.
+**Testing**: `bash_goes_on_in_the_background_after_the_wait`,
+`background_job_goes_on_and_reports_its_end`, `background_jobs_stop_with_codeosx`,
+`nohup_keeps_codeosx_running`, `pty_background_job_notes`, `pty_job_end_wakes_the_model`,
+`pty_job_end_that_wakes_nobody`
+**Status**: Active
+
+---
+
+## 2026-12-21: A sub agent is `codeosx -p` in a background job
+
+**Decision**: There is no tool for sub agents. The model runs `codeosx -p 'TASK'` with `bash` and
+`background`; a guideline in the system prompt says so. Commands get `CODEOSX_MODEL` and
+`CODEOSX_EFFORT` as chosen in the session, CodeOSX's directory at the end of `PATH` if it was started
+by a path, and `CODEOSX_SUB_AGENT=1`.
+**Rationale**: Background jobs already give everything a sub agent needs: it runs beside the
+conversation, its output is in a file, its end wakes the model, and it stops with CodeOSX. A process
+of its own keeps its memory and its crashes apart.
+**Alternatives Considered**: An `agent` tool (another schema in every request, and an agent loop that
+runs beside the first in one process); a flag to print only the last reply (the answer is at the end
+of the output, and `tail` reads it); a hard limit on sub agents of sub agents (they are not told
+that it is possible, which is enough, and a person may have a reason to nest them).
+**Trade-offs**: The model sees no progress unless it reads the file. Sub agents share the API key's
+rate limit; each retries on its own.
+**Testing**: `pty_sub_agent_in_the_background`, `system_prompt_describes_this_computer`
+**Status**: Active
+
+---
+
+## 2026-12-21: `edit` takes a list of changes
+
+**Decision**: `edit` has `filePath` and `edits`, a list of `oldString`, `newString` and `replaceAll`.
+Every `oldString` is matched against the file as it was before the call. All changes are applied in
+one write, or none, and the error names every change that failed.
+**Rationale**: Several changes to a file take one call, one diff and one write, and never leave the
+file half changed. Matching the original means the order does not matter and a swap works.
+**Alternatives Considered**: One change per call, several calls in a reply (it still works, and is
+what Claude Code does); applying the changes one after the other (a change can hit the text of an
+earlier one).
+**Trade-offs**: Models make more mistakes with nested lists, so the shapes they send by mistake are
+accepted when their meaning is clear, and refused with a reason when a change would be lost.
+**Testing**: `edit_makes_several_changes_at_once`, `edit_applies_all_changes_or_none`,
+`edit_takes_the_shapes_models_send`, `fuzz_files`
+**Status**: Active
+
+---
+
+## 2026-12-21: Large constant tables go in the data segment
+
+**Decision**: On macOS the linker puts all constant tables, the packed strings among them, in
+`__DATA` (`-rename_section`).
+**Rationale**: An arm64 file grows in 16 KB pages. The code segment was within 700 bytes of the next
+page, which is over the size limit, while 14 KB of the data segment's page was padding. Moving the
+tables freed 7,208 bytes of code segment and left the file's size as it was. A review of all
+sources the same day saved another 4.4 KB of code: duplicates merged, and compiler and linker
+options that prefer small code (each probed, see the Makefile).
+**Alternatives Considered**: Shared function prologues (LLVM's `-homogeneous-prolog-epilog`, 2.3 KB
+on arm64): off by default in LLVM, so little tested. Moving 103 more messages to the packed strings
+(4.9 KB of code segment, 3 KB of data): the compiler could no longer check their formats.
+**Trade-offs**: The tables are in memory that could be written to; nothing does.
+**Status**: Active
+
+---
+
+## 2026-12-21: The system prompt describes the computer
+
+**Decision**: The system prompt names the Mac's model identifier, processor, memory and disk space,
+read once at startup, next to the OS, the working directory and the date.
+**Rationale**: The same program runs on a 2001 PowerPC Mac and on a current one; the model should
+know which before it starts a large build or picks a tool. Read once, the values keep the prompt
+the same for the whole session, which prompt caching needs, so the free space is that of the start.
+**Alternatives Considered**: The computer's name (often its owner's name, and it would go to the
+API with every request); the marketing name (needs a table or `system_profiler`, which is slow).
+**Trade-offs**: About 1.7 KB of the binary for the longer prompt and these lines. `sysctl` by
+number and `statfs`, because Mac OS X 10.0 has them; the processor's name comes from
+`NXGetLocalArchInfo` on PowerPC. What cannot be read says "unknown" (always so on Linux, except
+the disk).
+**Testing**: `system_prompt_describes_this_computer`
+**Status**: Active
+
+---
+
+## 2026-12-21: Tool calls are listed as they are written, and run after the reply
+
+**Decision**: When a `tool_use` block of the stream ends, its header is shown at once as the live
+line. If another block follows, it becomes a permanent `·` line. The calls run when
+the message is complete, each printing its own header and result. The spinner shows only its
+phrase: no "Preparing tool call", no seconds.
+**Rationale**: Five calls took as long to appear as all five took to write. Running a call only
+after `message_stop` stays, because `stop_reason` comes last: a refusal, `max_tokens` or a dropped
+connection means that none of the calls may run.
+**Alternatives Considered**: Running each call as soon as it is written (one line per call, but it
+runs calls of replies that then fail); filling in the listed lines with results (the cursor would
+have to go up).
+**Trade-offs**: With two or more calls in a reply, each call's header is printed twice.
+**Testing**: `calls_are_listed_as_they_are_written`, `listed_calls_of_a_broken_reply_never_run`
+**Status**: Active
+
+---
+
+## 2026-12-21: Tool output: generous limits, `/show` for the rest
+
+**Decision**: Under each tool call, show a diff whole up to 60 lines, a new file's first 40, a
+command's output up to 20 (first 5, last 15; 50 after a failure or for `!COMMAND`), as wide as
+the window. Overwriting a file shows a diff, not the new file. `/show` prints the last call in
+full. Diffs are line by line (Myers' greedy algorithm, written here; it looks 800 changes ahead
+at a time, so a bigger diff is correct but may not be the shortest). Tables are wrapped inside their cells to the width of prose.
+**Rationale**: Tools run without asking, so the diff is how you see what the model changed, and
+append-only output cannot be expanded in place. The first limits (10 rows of diff, 5 lines of
+output) hid too much. The end of a command's output is usually what matters, hence 15 of 20.
+**Alternatives Considered**: Everything, always (a long build log buries the conversation); a
+pager or an expandable block (needs redrawing); shelling out to `diff` (a process and two
+temporary files per edit, and context lines that still have to be parsed).
+**Trade-offs**: More scrollback per call. The old and new text of a file are kept until its diff
+is drawn, and up to 512 KB of the last call for `/show`.
+**Testing**: Seven end-to-end tests (`pty_edit_shows_...` to `pty_table_in_parts_...`), the
+Markdown fuzz targets, and a sanitizer build.
+**Status**: Active
+
+---
+
 ## 2026-12-12: Scope and direction for 0.1
 
-**Decision**: Five tools (`read_file`, `write_file`, `edit_file`, `bash`, `ask_user`); keep the
+**Decision**: Five tools (`read_file`, `write_file`, `edit_file`, `bash`, `ask_user`; since
+2026-12-21 `read`, `write`, `edit`, `bash`, `ask`); keep the
 logo animation (later: the logo is printed once, without animation, so output stays
 append-only) and syntax highlighting; claim Mac OS X 10.0 via build-from-source, with official
 binaries for modern Macs only (universal arm64 + x86_64); stay on BearSSL TLS 1.2 (superseded

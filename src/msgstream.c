@@ -12,8 +12,8 @@
 
 #define MS_MAX_EVENT (16UL * 1024UL * 1024UL)   /* one SSE event's data */
 
-#define GET cJSON_GetObjectItemCaseSensitive
-#define DETACH cJSON_DetachItemFromObjectCaseSensitive
+#define GET cJSON_GetObjectItem
+#define DETACH cJSON_DetachItemFromObject
 
 static int on_event(void *ctx, const char *event, const char *data, size_t len);
 
@@ -21,7 +21,7 @@ void ms_init(msgstream_t *ms, const ms_callbacks_t *cb, size_t max_total)
 {
     memset(ms, 0, sizeof(*ms));
     sse_init(&ms->sse, on_event, ms, MS_MAX_EVENT);
-    if (cb != NULL) ms->cb = *cb;
+    ms->cb = cb;
     ms->max_total = max_total;
 }
 
@@ -44,27 +44,9 @@ static int bad(msgstream_t *ms, const char *why)
 {
     if (ms->state < MS_ERROR) {
         ms->state = MS_BAD;
-        snprintf(ms->err_msg, sizeof(ms->err_msg), "%s", why);
+        util_strncpy_safe(ms->err_msg, why, sizeof(ms->err_msg));
     }
     return -1;
-}
-
-/* Put item under key in obj, replacing any existing value. */
-static int put(cJSON *obj, const char *key_in, cJSON *item)
-{
-    char key[64];
-
-    if (item == NULL) return -1;
-    /* Copy: key_in may be item->string, which the cJSON calls free. */
-    if (strlen(key_in) >= sizeof(key)) {
-        cJSON_Delete(item);
-        return 0;
-    }
-    strcpy(key, key_in);
-    if (GET(obj, key) != NULL) {
-        return cJSON_ReplaceItemInObjectCaseSensitive(obj, key, item) ? 0 : -1;
-    }
-    return cJSON_AddItemToObject(obj, key, item) ? 0 : -1;
 }
 
 /*
@@ -81,7 +63,7 @@ static void merge(cJSON *dst, cJSON *src)
         while (src->child != NULL) {
             it = cJSON_DetachItemViaPointer(src, src->child);
             if (it->string == NULL || strcmp(it->string, "content") == 0
-                || put(dst, it->string, it) != 0) {
+                || !cJSON_SetItemInObject(dst, it->string, it)) {
                 cJSON_Delete(it);
             }
         }
@@ -113,41 +95,27 @@ static int acc_flush(msgstream_t *ms)
             v = cJSON_ParseWithLength(ms->acc.data, n);
             if (v == NULL) {
                 /* Incomplete (e.g. cut at max_tokens): never run it. */
-                ms->bad_tool_input = 1;
+                ms->bad_tool_input++;
                 v = cJSON_CreateObject();
             }
-            rc = put(ms->acc_block, "input", v);
+            rc = !cJSON_SetItemInObject(ms->acc_block, "input", v);
         }
         strbuf_free(&ms->acc);
     } else if (n > 0 || GET(ms->acc_block, ms->acc_field) == NULL) {
         s = strbuf_detach(&ms->acc);
         t = s ? (char *)realloc(s, n + 1) : NULL;   /* give back the growth slack */
         if (t != NULL) s = t;
-        v = GET(ms->acc_block, ms->acc_field);
-        if (s == NULL) {
-            rc = -1;
-        } else if (cJSON_IsString(v)) {
-            /* Store the buffer as the string without copying it. */
-            free(v->valuestring);
-            v->valuestring = s;
-        } else if ((v = cJSON_CreateString("")) == NULL) {
-            free(s);
-            rc = -1;
-        } else {
-            free(v->valuestring);
-            v->valuestring = s;
-            rc = put(ms->acc_block, ms->acc_field, v);
-        }
+        /* The buffer becomes the string: no copy. */
+        rc = !cJSON_SetItemInObject(ms->acc_block, ms->acc_field, cJSON_TakeString(s));
     }
     ms->acc_block = NULL;
     return rc != 0 ? bad(ms, "out of memory") : 0;
 }
 
-static cJSON *block_at(msgstream_t *ms, int index)
+/* The string after s in a list like the ones below. */
+static const char *skip(const char *s)
 {
-    if (ms->acc_block != NULL && ms->acc_index == index) return ms->acc_block;
-    if (index < 0 || index >= ms->nblocks) return NULL;
-    return cJSON_GetArrayItem(ms->content, index);
+    return s + strlen(s) + 1;
 }
 
 /* Delta types: type, the block field it extends, the delta's member. */
@@ -158,8 +126,9 @@ static const char DELTAS[] =
     "signature_delta\0signature\0signature\0"
     "compaction_delta\0content\0content\0";
 
-static int ev_block_delta(msgstream_t *ms, cJSON *root, int index, cJSON *block)
+static int ev_block_delta(msgstream_t *ms, cJSON *root, int index)
 {
+    cJSON *block = cJSON_GetArrayItem(ms->content, index);
     cJSON *delta = GET(root, "delta");
     const char *dt = json_str(delta, "type");
     const char *field;
@@ -175,7 +144,7 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index, cJSON *block)
         if (cit == NULL) return 0;
         if (!cJSON_IsArray(arr)) {
             arr = cJSON_CreateArray();
-            if (put(block, "citations", arr) != 0) {
+            if (!cJSON_SetItemInObject(block, "citations", arr)) {
                 cJSON_Delete(cit);
                 return bad(ms, "out of memory");
             }
@@ -183,16 +152,15 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index, cJSON *block)
         cJSON_AddItemToArray(arr, cit);
         return 0;
     }
-    for (field = DELTAS, n = 0; *field != '\0' && (n % 3 != 0 || strcmp(field, dt) != 0);
-         n++) {
-        field += strlen(field) + 1;
+    for (field = DELTAS; *field != '\0' && strcmp(field, dt) != 0; ) {
+        field = skip(skip(skip(field)));
     }
     if (*field == '\0') {
         ms->unknown++;                  /* a newer delta type: skip it */
         return 0;
     }
-    field += strlen(field) + 1;
-    s = json_str(delta, field + strlen(field) + 1);
+    field = skip(field);
+    s = json_str(delta, skip(field));
     if (s == NULL) {
         /* compaction_delta: the whole summary; null when none was written. */
         return field[1] == 'o' ? 0 : bad(ms, "malformed delta");
@@ -206,7 +174,6 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index, cJSON *block)
         }
         if (acc_flush(ms) != 0) return -1;
         ms->acc_block = block;
-        ms->acc_index = index;
         ms->acc_field = field;
         cur = GET(block, field);
         if (!is_json_field(field) && cJSON_IsString(cur)) {
@@ -219,7 +186,7 @@ static int ev_block_delta(msgstream_t *ms, cJSON *root, int index, cJSON *block)
     if (strbuf_append(&ms->acc, s, n) != 0) return bad(ms, "out of memory");
     if (field[1] == 'e' && n > 0) {     /* "text" */
         ms->shown = 1;
-        if (ms->cb.on_text) ms->cb.on_text(ms->cb.ctx, index, s, n);
+        ms->cb->on_text(ms->cb->ctx, index, s, n);
     }
     return 0;
 }
@@ -233,11 +200,13 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     msgstream_t *ms = (msgstream_t *)ctx;
     cJSON *root;
     cJSON *b;
+    cJSON *old;
     const char *type;
     const char *e;
     int index;
     int k;
     int rc = 0;
+    int bad_inputs = ms->bad_tool_input;
     double now = util_now_ms();
 
     if (ms->events++ > 0 && now - ms->t_last > ms->max_gap_ms) {
@@ -252,50 +221,51 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     if (type == NULL) type = event;
     index = (int)json_long(root, "index", -1);
 
-    for (k = 0, e = EVENTS; *e != '\0' && strcmp(e, type) != 0; k++) e += strlen(e) + 1;
+    for (k = 0, e = EVENTS; *e != '\0' && strcmp(e, type) != 0; k++) e = skip(e);
     switch (k) {
     case 0:                             /* content_block_delta */
-        rc = ev_block_delta(ms, root, index, block_at(ms, index));
+        rc = ev_block_delta(ms, root, index);
         break;
     case 1:
         ms->pings++;
         break;
     case 2:                             /* content_block_start */
         b = DETACH(root, "content_block");
-        if (ms->msg == NULL || !cJSON_IsObject(b) || index < 0 || index > ms->nblocks) {
+        old = cJSON_GetArrayItem(ms->content, index);
+        if (!cJSON_IsObject(b)
+            || (old == NULL && (ms->msg == NULL || index != cJSON_GetArraySize(ms->content)))) {
             cJSON_Delete(b);
             rc = bad(ms, "unexpected content_block_start");
             break;
         }
-        if (index == ms->nblocks) {
+        if (old == NULL) {
             cJSON_AddItemToArray(ms->content, b);
-            ms->nblocks++;
         } else {
-            if (ms->acc_index == index && acc_flush(ms) != 0) {
+            if (old == ms->acc_block && acc_flush(ms) != 0) {
                 cJSON_Delete(b);
                 rc = -1;
                 break;
             }
-            cJSON_ReplaceItemInArray(ms->content, index, b);
+            cJSON_ReplaceItemViaPointer(ms->content, old, b);
         }
         goto notify;
     case 3:                             /* content_block_stop */
-        if (ms->acc_block != NULL && ms->acc_index == index && acc_flush(ms) != 0) {
-            rc = -1;
-            break;
-        }
-        b = block_at(ms, index);
+        b = cJSON_GetArrayItem(ms->content, index);
         if (b == NULL) {
             rc = bad(ms, "unexpected content_block_stop");
+            break;
+        }
+        if (b == ms->acc_block && acc_flush(ms) != 0) {
+            rc = -1;
             break;
         }
     notify:
         type = json_str(b, "type");
         if (!type) type = "";
         if (k == 2) {
-            if (ms->cb.on_block_start) ms->cb.on_block_start(ms->cb.ctx, index, type);
-        } else if (ms->cb.on_block_stop) {
-            ms->cb.on_block_stop(ms->cb.ctx, index, type);
+            ms->cb->on_block_start(ms->cb->ctx, index, type);
+        } else if (ms->bad_tool_input == bad_inputs) {
+            ms->cb->on_block_stop(ms->cb->ctx, index, type, b);
         }
         break;
     case 4:                             /* message_start */
@@ -313,12 +283,11 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
         ms->content = GET(b, "content");
         if (!cJSON_IsArray(ms->content)) {
             ms->content = cJSON_CreateArray();
-            if (put(b, "content", ms->content) != 0) {
+            if (!cJSON_SetItemInObject(b, "content", ms->content)) {
                 rc = bad(ms, "out of memory");
                 break;
             }
         }
-        ms->nblocks = cJSON_GetArraySize(ms->content);
         ms->state = MS_STREAMING;
         break;
     case 5:                             /* message_delta */
@@ -327,14 +296,10 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
             break;
         }
         merge(ms->msg, DETACH(root, "delta"));
-        b = DETACH(root, "usage");
-        if (cJSON_IsObject(b) && !cJSON_IsObject(GET(ms->msg, "usage"))) {
-            put(ms->msg, "usage", b);
-        } else {
-            merge(GET(ms->msg, "usage"), b);
-        }
+        b = GET(ms->msg, "usage");
+        if (cJSON_IsObject(b)) merge(b, DETACH(root, "usage"));
         /* Anything else (e.g. context_management) is a message-level field. */
-        cJSON_DeleteItemFromObjectCaseSensitive(root, "type");
+        cJSON_Delete(DETACH(root, "type"));
         merge(ms->msg, root);
         return 0;
     case 6:                             /* message_stop */
@@ -345,9 +310,9 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
     case 7:                             /* error */
         b = GET(root, "error");
         e = json_str(b, "type");
-        snprintf(ms->err_type, sizeof(ms->err_type), "%s", e ? e : "error");
+        util_strncpy_safe(ms->err_type, e ? e : "error", sizeof(ms->err_type));
         e = json_str(b, "message");
-        snprintf(ms->err_msg, sizeof(ms->err_msg), "%s", e ? e : "");
+        util_strncpy_safe(ms->err_msg, e ? e : "", sizeof(ms->err_msg));
         ms->state = MS_ERROR;
         rc = 1;                         /* stop reading */
         break;
@@ -361,7 +326,6 @@ static int on_event(void *ctx, const char *event, const char *data, size_t len)
 int ms_feed(void *p, const char *data, size_t len)
 {
     msgstream_t *ms = (msgstream_t *)p;
-    size_t i;
 
     if (ms->state >= MS_ERROR) return 1;
     if (!ms->sniffed) {
@@ -370,15 +334,13 @@ int ms_feed(void *p, const char *data, size_t len)
          * Leading blanks may arrive in reads of their own, so decide on the
          * first non-blank byte of the body, whichever read it is in.
          */
-        for (i = 0; i < len && strchr(" \r\n\t", data[i]) != NULL && data[i]; i++) {
+        while (len > 0 && (unsigned char)*data <= ' ') {
+            data++;
+            len--;
         }
-        if (i < len) {
+        if (len > 0) {
             ms->sniffed = 1;
-            ms->json_mode = data[i] == '{';
-            if (ms->json_mode) {
-                data += i;          /* the blanks before it do not count */
-                len -= i;
-            }
+            ms->json_mode = *data == '{';
         }
     }
     if (ms->json_mode) {
@@ -410,7 +372,7 @@ int ms_finish(msgstream_t *ms, char *err, size_t err_size)
         snprintf(err, err_size, "API error (mid-stream) %s: %s",
                  ms->err_type, ms->err_msg);
     } else if (ms->state == MS_BAD) {
-        snprintf(err, err_size, "%s", ms->err_msg);
+        util_strncpy_safe(err, ms->err_msg, err_size);
     } else if (ms->state != MS_DONE) {
         snprintf(err, err_size, "stream ended early (%lu events, no message_stop)",
                  ms->events);

@@ -8,27 +8,46 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versions follo
 Nothing has been released yet. This is the state of the tree.
 
 ### Tools
-- Five tools: `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`.
+- Five tools: `read`, `write`, `edit`, `bash`, `ask` (called `read_file`, `write_file`,
+  `edit_file` and `ask_user` until December 2026; `bash` used to show as `Run`).
   Removed `glob`, `grep`, `find_files`, `list_directory`, `todos_read`, `todos_write`.
 - Tools run without asking: the approval prompts, `/auto` and `tool_approval.c` are gone
   (`-y`/`--yes` is still accepted and does nothing). Control characters in what is shown are
   escaped.
-- `ask_user` asks in plain lines: numbered choices, the answer typed as a normal line, nothing
-  redrawn.
+- `ask` asks in plain lines: numbered choices, the answer typed as a normal line, nothing
+  redrawn. Questions and options wrap on words where replies do (90 columns or the terminal's
+  width).
 - Atomic writes; edits require a prior read and are refused if the file changed on disk.
-- `bash`: process group, stdin from /dev/null, merged output, timeout and Ctrl-C kill the whole
-  group, head+tail capture, background jobs cannot hang the agent.
+- `edit` takes a list of changes to one file: all matched against the file as it was, all applied
+  or none, every problem listed. (It took one `oldString` and `newString`; that still works.)
+- `bash`: process group, stdin from /dev/null, merged output, Ctrl-C stops the whole group,
+  head+tail capture.
+- Background jobs: a command still running after 60 seconds (`CODEOSX_BASH_WAIT`) is no longer
+  killed but goes on in the background, and `background` moves it there at once. Its output goes
+  to a private file in /tmp, and `/clear` and leaving CodeOSX stop it. Its end is shown and wakes
+  the model, unless you are typing. The `timeout` input and `CODEOSX_BASH_TIMEOUT` are gone.
+- Sub agents: the model can start `codeosx -p 'TASK'` as a background job, with this session's
+  model and effort, and is woken with its answer.
+- Leaving CodeOSX, or closing its window, also stops the command in the foreground, and
+  processes that ignore `SIGTERM`.
 
 ### Agent and API
 - Transcript kept verbatim (thinking blocks preserved); tool results of a turn sent together.
 - `max_tokens`, `pause_turn` and `refusal` stop reasons handled; failed turns rolled back.
+- A `!COMMAND`'s output and the notes of ended jobs are kept for the next message when a turn
+  fails.
 - Retries with jittered backoff honoring `retry-after` / `x-should-retry`.
-- System prompt with OS, working directory and date; prompt caching; server-side model fallback
+- System prompt with OS, Mac model, processor, memory, disk space, working directory and date. It
+  asks for care with risky actions (explain, then wait for an answer), for questions when the work
+  is underspecified, and for short answers in basic Markdown. No colons or em dashes in it or in
+  the tool descriptions, and it asks the model to avoid them.
+- Prompt caching; server-side model fallback
   after a refusal (`CODEOSX_FALLBACKS=0` disables); a refusal names its category.
 - API version 2026-10-21 and the current models (Opus 5.5, Fable 5.2, Mythos 5.2, Sonnet 5.5,
   Haiku 5.5): `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
   streaming, `eager_input_streaming` on every tool, no sampling parameters.
 - `-p` one-shot mode, `/clear`, `/usage`; Ctrl-C interrupts a turn.
+- `/show` prints the last tool call again with its whole output, diff or file.
 - API key: `ANTHROPIC_API_KEY` first (never saved), then a saved key, else asked once at
   startup (hidden input) and saved in a 0600 key file, `~/.codeosx/api_key` or
   `CODEOSX_KEY_FILE`. Not the macOS Keychain, which asked for the login password at every
@@ -39,27 +58,45 @@ Nothing has been released yet. This is the state of the tree.
 
 ### Terminal output
 - Replies stream a line at a time, never word by word. Code blocks are highlighted line by
-  line as they arrive. A table is printed once its last row is in, its columns as wide as
-  their widest cell; output already printed is never redrawn.
+  line as they arrive. A table is printed once its last row is in; output already
+  printed is never redrawn.
 - Prose wraps at 90 columns (or the terminal's width, read again for each line) on whole
-  words; code, tables and over-long words (URLs) are not broken.
+  words; code and over-long words (URLs) are not broken.
+- Tables are never wider than prose: the widest columns get narrower and their text wraps
+  inside the cells; with too many columns for that, each row becomes a block of
+  `header | cell` lines.
+- Fixed: a control character split over two pieces of a reply left its first byte behind.
 - Syntax highlighting for 11 languages (C, C++, Objective-C, Swift, Go, Python, JavaScript,
   TypeScript, shell, JSON and diff), from one table-driven lexer.
 - A long paragraph sent as one line is shown an output line at a time as it fills.
-- A blank line before each reply. The spinner, in the normal text colour, sits a blank line
-  below your message and stays until the reply starts, which takes its place; later spinners
-  sit right under the tool lines. The cursor never moves up for them.
-- Tool calls are one line each: a status glyph (`•` done, `x` failed, `?` asks you), the
-  tool, its target and a summary, cut to fit. The glyph spins while it runs and the line is
-  redrawn in place. Under it: the ends of a command's output, an edit's diff with line
-  numbers, the start of a new file, or the error. A non-zero exit shows as a failure. One
-  blank line between calls. Every glyph is ASCII or Mac Roman, so it looks the same
-  on Mac OS X 10.0.
-- An input box with a rule above and below, gone when you send and back when the reply ends.
-  A small line editor: cursor keys, word moves, history, multi-line input, bracketed paste.
-- The message you send is redrawn in grey, `>` included.
-- Keys typed while a reply runs are not echoed into it; they wait and show up in the next
-  input box, and Enter typed then sends the message. Terminal.app no longer shows its
+- A blank line before each reply. The spinner (`* Thinking |`, the `*` where the reply's
+  goes), in the normal text colour, sits a blank line below your message, or below the tool
+  calls, and stays until what comes next (the reply, a tool line, an error) takes its place.
+  The cursor never moves up for it. It is only the phrase: no seconds.
+- Several tool calls in one reply are listed (`· Bash make`) one by one as the model writes
+  them, not all at once at the end; they still run only when the whole reply is in.
+- Tool calls are one line each: a status glyph (`•` done, `x` failed, `?` asks you), the tool, its
+  target and a summary, cut to fit. While it runs a spinner is at the end of the line, which is
+  redrawn in place. Under it, as wide as the window: a command's output (20 lines, or the first 5
+  and last 15; 50 if it failed or is your own `!COMMAND`), the diff of an edit or an overwritten
+  file (60 lines), the start of a new file (40), or the error. Diffs compare line by line, with
+  line numbers and three lines of context. A non-zero exit shows as a failure. One blank line
+  between calls. Every glyph is ASCII or Mac Roman, so it looks the same on Mac OS X 10.0.
+- You type after a plain `> `, one blank line below the output; there is no box or rule
+  around it. A small line editor: cursor keys, word moves, history, multi-line input,
+  bracketed paste. Apart from it, only the spinner (and `/clear`, Ctrl-L) redraws anything.
+- The message you send stays where you typed it, redrawn in grey, `>` included; a one-line
+  message never moves the cursor up.
+- Ctrl-C with nothing typed writes `Press Ctrl-C again to exit` on the prompt's line, then
+  a new `> `; a second Ctrl-C exits.
+- A `!` typed first turns the prompt into `!` (a shell command); Backspace at the start or
+  Ctrl-C turns it back into `>`. Recalled `!` commands show it too. The prompt decides: text
+  after `>` is a message even if it starts with `!`.
+- The input is redrawn without erasing below (`ESC[J`): each row is overwritten and the
+  rest of it cleared. Terminal.app before OS X 10.9 (checked on 10.7.5) often did not show a
+  line written after `ESC[J` until something else redrew it.
+- Keys typed while a reply runs are not echoed into it; they wait and show up at the next
+  prompt, and Enter typed then sends the message. Terminal.app no longer shows its
   password (key) icon while a reply runs. Lines typed ahead are sent one by one; a paste
   typed ahead stays one message where the terminal marks pastes. Ctrl-Z, `fg` and Ctrl-\ during
   a reply leave the terminal as it should be.
@@ -69,14 +106,14 @@ Nothing has been released yet. This is the state of the tree.
   model's, and sends the command and its output with your next message. `/help` lists the
   keys, a label then the key. Every answer to a command sits one blank line below it.
 - `/clear` pushes the screen up into the scrollback (nothing is erased, and one blank line
-  stays below the old output) and shows the logo at the top again, with an empty input box.
+  stays below the old output) and shows the logo at the top again, with an empty prompt.
   Ctrl-L does the same and keeps what you were typing.
 - `/model` chooses the model at the start of a chat (from a list, by number or by name; a
   number not in the list or a command is refused).
 - Messages (`/help`, `/status`, notes, errors) wrap on whole words at the terminal's width.
   Below 43 columns the banner leaves out the logo.
-- Resizing the terminal never erases output above the input box: the box counts re-wrapped
-  rows only on terminals known to re-wrap (Terminal.app from OS X 10.9, iTerm2).
+- Resizing the terminal never erases output above the input, which counts re-wrapped rows
+  only on terminals known to re-wrap (Terminal.app from OS X 10.9, iTerm2).
 - Output into a pipe (`-p`) does not start with a blank line.
 
 ### Network
@@ -100,12 +137,15 @@ Nothing has been released yet. This is the state of the tree.
   protector (`HARDEN=1` keeps them). Without BearSSL: 123,544 bytes on arm64 (was 153,928)
   and 111,640 on x86_64 (was 164,256, of which 19 KB was a signature x86_64 does not need;
   only arm64 binaries are signed now). `make size` and `make release` fail at 128 KiB.
+  `make release` looks system functions up at start, which saves about 1.8 KB on arm64.
+  Constant tables are in the data segment, duplicates in the code are merged, and the compiler
+  and linker prefer small code: together about 13 KB less code segment on arm64.
   Compiler flags are probed, so one Makefile serves GCC 2.95 through current clang.
 - `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`, `make SYSTLS=0`
   (pqpipe only), `make NW=0` (SecureTransport only).
 - Fuzz targets (`make fuzz`, `make fuzz-run`; libFuzzer in CI, a portable driver elsewhere) for
   SSE, stream reassembly, HTTP parsing, cJSON printing, the Markdown renderer and sanitiser, UTF-8
-  cleaning and read/edit_file. Fixed what they found: a use-after-free on a `message_delta`
+  cleaning and the read and edit tools. Fixed what they found: a use-after-free on a `message_delta`
   carrying `content`, JSON bodies misread as SSE, ±DBL_MAX re-serialised as `null` (in the
   vendored cJSON, since replaced), DEL reaching the terminal, and streamed Markdown differing
   from the whole render (see `fuzz/README.md`).
@@ -130,7 +170,7 @@ Nothing has been released yet. This is the state of the tree.
 - SSE streaming: first visible output after ~0.1 s instead of when the whole reply is done.
   `CODEOSX_STREAM=0` falls back to plain JSON.
 - `bash` wakes on a SIGCHLD self-pipe and captures output without extra copies; line-based
-  `read_file` (518 → 52 µs for 100 KB); faster edits. `CODEOSX_FSYNC` selects durability.
+  `read` (518 → 52 µs for 100 KB); faster edits. `CODEOSX_FSYNC` selects durability.
 - An untrusted certificate or a failed handshake fails at once instead of being retried.
 - Syntax-highlighting keyword tables packed into strings (about 400 fewer relocations).
 

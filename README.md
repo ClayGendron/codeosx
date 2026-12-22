@@ -13,16 +13,16 @@ builds on every Mac from Mac OS X 10.0 (2001) to today. One program
 file of about 120 KB, with no libraries but the system's.
 
 You type a request. The model reads files, edits code and runs
-commands in the current directory, through five tools: `read_file`,
-`write_file`, `edit_file`, `bash` and `ask_user`. **Tools run without
+commands in the current directory, through five tools: `read`,
+`write`, `edit`, `bash` and `ask`. **Tools run without
 asking**; CodeOSX shows each call, with its output or diff, as it runs.
 Work in a folder under version control (see
 [Running tools without asking](docs/explanation/security.md)).
 
 > **Status: alpha (0.1.0-dev).** Tested on current macOS (Apple
-> silicon) and in CI on macOS and Linux. Written for, but not yet run
-> on, Mac OS X 10.0 to 10.15 and PowerPC. See
-> [platforms](docs/reference/platforms.md).
+> silicon), on Mac OS X 10.7.5 (Intel), and in CI on macOS and Linux.
+> Written for, but not yet run on, the other versions from 10.0 to
+> 10.15 and PowerPC. See [platforms](docs/reference/platforms.md).
 
 ## Quick start
 

@@ -1,5 +1,5 @@
 /*
- * ask_user.h - ask_user tool
+ * ask_user.h - ask tool
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */

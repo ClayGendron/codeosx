@@ -20,7 +20,7 @@ $ make clean && make
 For a quick round while you work, run only the tests you are changing:
 
 ```
-$ python3 tests/e2e.py build/codeosx -k edit_file
+$ python3 tests/e2e.py build/codeosx -k edit
 $ python3 tests/test_stream.py build/codeosx -k truncat
 $ make test-docs
 ```

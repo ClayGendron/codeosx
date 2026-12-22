@@ -5,6 +5,7 @@
  * reader/writer. Same names and semantics for every call used here, except:
  *   - numbers keep their source text (valuestring) and print as written
  *     (no valuedouble); only JSON grammar numbers parse
+ *   - member names are always compared case-sensitively
  *   - only PrintUnformatted (no formatted printing, hooks, Duplicate, ...)
  *
  * Compatible with: Mac OS X 10.0+ (C89)
@@ -45,8 +46,8 @@ void cJSON_Delete(cJSON *item);
 
 int cJSON_GetArraySize(const cJSON *array);
 cJSON *cJSON_GetArrayItem(const cJSON *array, int index);
-cJSON *cJSON_GetObjectItem(const cJSON *object, const char *name);  /* any case */
-cJSON *cJSON_GetObjectItemCaseSensitive(const cJSON *object, const char *name);
+cJSON *cJSON_GetObjectItem(const cJSON *object, const char *name);
+#define cJSON_GetObjectItemCaseSensitive cJSON_GetObjectItem
 
 cJSON_bool cJSON_IsTrue(const cJSON *item);
 cJSON_bool cJSON_IsBool(const cJSON *item);
@@ -56,6 +57,8 @@ cJSON_bool cJSON_IsArray(const cJSON *item);
 cJSON_bool cJSON_IsObject(const cJSON *item);
 
 cJSON *cJSON_CreateString(const char *string);
+/* A string item that owns s (malloc'd; freed on failure). */
+cJSON *cJSON_TakeString(char *s);
 cJSON *cJSON_CreateArray(void);
 cJSON *cJSON_CreateObject(void);
 
@@ -65,12 +68,10 @@ cJSON_bool cJSON_AddItemToObject(cJSON *object, const char *name, cJSON *item);
 
 cJSON *cJSON_DetachItemViaPointer(cJSON *parent, cJSON *item);
 cJSON *cJSON_DetachItemFromObject(cJSON *object, const char *name);
-cJSON *cJSON_DetachItemFromObjectCaseSensitive(cJSON *object, const char *name);
-void cJSON_DeleteItemFromObjectCaseSensitive(cJSON *object, const char *name);
 /* Replace (and delete) the old item; 0 if there is none. */
-cJSON_bool cJSON_ReplaceItemInArray(cJSON *array, int which, cJSON *newitem);
-cJSON_bool cJSON_ReplaceItemInObjectCaseSensitive(cJSON *object, const char *name,
-                                                  cJSON *newitem);
+cJSON_bool cJSON_ReplaceItemViaPointer(cJSON *parent, cJSON *old, cJSON *newitem);
+/* Add item under name (which may be its own), replacing any item of that name. */
+cJSON_bool cJSON_SetItemInObject(cJSON *object, const char *name, cJSON *item);
 
 /* These return the new item, or NULL. AddNumber writes an integer. */
 cJSON *cJSON_AddTrueToObject(cJSON *object, const char *name);
@@ -78,7 +79,6 @@ cJSON *cJSON_AddBoolToObject(cJSON *object, const char *name, cJSON_bool boolean
 cJSON *cJSON_AddNumberToObject(cJSON *object, const char *name, double number);
 cJSON *cJSON_AddStringToObject(cJSON *object, const char *name, const char *string);
 cJSON *cJSON_AddObjectToObject(cJSON *object, const char *name);
-cJSON *cJSON_AddArrayToObject(cJSON *object, const char *name);
 
 #define cJSON_ArrayForEach(element, array) \
     for (element = (array) != NULL ? (array)->child : NULL; element != NULL; \

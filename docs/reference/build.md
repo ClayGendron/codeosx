@@ -53,11 +53,14 @@ Set them on the command line: `make OLD=1`.
   ident string (unless `HARDEN=1`); `-fomit-frame-pointer`. Each flag
   is used only if the compiler accepts it without a warning.
 - `-ffunction-sections -fdata-sections` and dead stripping (unless
-  `OLD=1`). On macOS: one data segment, only `_main` exported, no
-  function-starts table. On Linux: `--gc-sections`, `-O1`, no build id, no RELRO (unless
-  `HARDEN=1`).
-- On macOS, link-time optimisation with the machine outliner and tail
-  merging.
+  `OLD=1`). On macOS: one data segment, which also gets the constant
+  tables, only `_main` exported, no function-starts table, system
+  functions looked up at start. On Linux: `--gc-sections`, `-O1`, no
+  build id, no RELRO (unless `HARDEN=1`).
+- On macOS, link-time optimisation with the machine outliner, tail
+  merging, and LLVM options that choose smaller code over faster.
+- Signed overflow wraps (`-fno-strict-overflow`), no vector code, no tail
+  calls: smaller.
 - On macOS, HTTPS through the system:
   `-framework Security -framework CoreFoundation`, plus
   `-weak_framework Network` and `-fblocks` when the compiler has

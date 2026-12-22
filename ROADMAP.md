@@ -1,23 +1,27 @@
 # CodeOSX Roadmap: the most minimal agentic CLI for every Mac
 
-## Status (2026-12-13)
+## Status (2026-12-21)
 
 | Milestone | State |
 |---|---|
 | M0 Truth and hygiene | **Done.** Dead code, SQLite, unused UI widgets and stale docs deleted from the tree (history kept, per decision 5). CI added. Documentation rewritten as `docs/`, checked against the code by `make test`. |
 | M1 Stop the bleeding | **Done.** Every P0 item below is fixed: new `net.c`/`http.c`/`api.c`, rewritten `bash`, verbatim transcript, stop-reason handling, transactional turns, clock check. Two M1 items were later replaced: the allowlist approval (tools now run without asking) and the CA bundle support (BearSSL removed; the system's trust settings or pqpipe's apply). |
-| M2 Testable offline | **Done.** `tests/e2e.py` (62 tests) and `tests/test_stream.py` (72 tests: the e2e suite over SSE plus 13 streaming tests), also run under ASan/UBSan in CI; 8 fuzz targets in `fuzz/`; `tests/docs.sh` checks the docs. One streaming test, `reconstruct_byte_exact_vs_buffered`, times out on macOS 26.5 (open). |
+| M2 Testable offline | **Done.** `tests/e2e.py` (98 tests) and `tests/test_stream.py` (111 tests: the e2e suite over SSE plus 16 streaming tests), also run under ASan/UBSan in CI; 8 fuzz targets in `fuzz/`; `tests/docs.sh` checks the docs. All of them pass on macOS 27.3. |
 | M3 Get small | **Done.** 2026-12-13: BearSSL removed (HTTPS through the system's TLS, else pqpipe). `make` on arm64: 123,544 bytes; `make release` slices: arm64 123,968, x86_64 111,640. Every single-architecture build must stay under 128 KiB (131,072 bytes), checked by `make size`, `make release` and CI. Logo and syntax highlighting kept (decision 2). |
 | M4 Modern API client | **Done.** Retries, caching, server-side fallback, compaction, effort, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
-| M5 Every Mac | **Not started.** Nothing has run yet on Mac OS X 10.0 to 10.15, PowerPC, i386 or GCC 2.95. |
+| M5 Every Mac | **Started.** 2026-12-21, Mac OS X 10.7.5 on an Intel iMac: builds with clang 4.1 (64-bit) and llvm-gcc 4.2 (64-bit and i386), and both Python suites passed on all three builds, except one streaming test that was too large for its time limit (since fixed) and one pseudo-terminal test that fails now and then. Nothing has run yet on the other versions from 10.0 to 10.15, on PowerPC or with GCC 2.95. |
 | M6 Ship v0.1.0 | **Not started.** No release, no `SECURITY.md`. |
 | M7 Side quests | Not started. "The 128K Club" is moot: the default build already fits. "A kinder clock error" is partly done (`the system clock is wrong: set the correct date and time`). |
 
 Open, in rough order:
 
-- Run on old Macs (M5): build with `make OLD=1` on 10.0 to 10.3, with `make` on 10.4 to 10.12,
-  and talk to the API through pqpipe there.
+- Run on the other old Macs (M5; 10.7.5 is done): build with `make OLD=1` on 10.0 to 10.3, with
+  `make` on 10.4 to 10.12, and talk to the API through pqpipe there.
 - Fix or explain the streaming test timeout above.
+- Test the tree of 21 December on the 10.7.5 iMac again (background jobs, sub agents, `edit` with
+  several changes): it was last tested there before them.
+- Small display gaps: an `edit` whose changes cancel out shows no diff and does not say that nothing
+  changed; `Press Ctrl-C again to exit` is not wrapped on words in a window under 30 columns.
 - `SECURITY.md` with the threat model of tools that run without asking (the docs page
   `docs/explanation/security.md` is a start).
 - Release v0.1.0 (M6), following `docs/how-to/maintain-release.md`.
@@ -38,8 +42,8 @@ Results (x86_64 Linux, measured by the spikes before and after each change):
 | Network, 6 turns, 50 ms RTT | 1240 ms | 466 ms |
 | First visible output (long reply) | 20.0 s (whole reply) | 0.10 s (streaming) |
 | `bash` spawn (`fork`, 2 MB heap, macOS arm64) | — | 1.27 ms; `vfork` saved 35 µs, so it was dropped |
-| `read_file` 100 KB | 518 µs | 52 µs |
-| `edit_file` 10 MB | 19 ms | 9 ms |
+| `read` 100 KB | 518 µs | 52 µs |
+| `edit` 10 MB | 19 ms | 9 ms |
 | Untrusted certificate | 12.8 s of retries | 7 ms, clear error |
 | Binary (stripped) | 210 KB | 162 KB; without BearSSL (2026-12-13) 123,544 bytes arm64 (`make`), 111,640 x86_64 (`make release` slice) |
 
@@ -59,7 +63,7 @@ table above is what is true now; items below marked "Superseded" were replaced l
 
 **It works.** `make` builds cleanly from a fresh clone, BearSSL is vendored, and the binary
 runs. It has an 11-tool ReAct loop, an inline TUI with markdown and syntax highlighting,
-tool approval prompts, and an arrow-key `ask_user` UI. SQLite was already removed from the
+tool approval prompts, and an arrow-key `ask` UI. SQLite was already removed from the
 *build* in `d0043a9`.
 
 **It is not ready to share yet.** Three kinds of problem stand in the way:
@@ -365,7 +369,7 @@ Each milestone is shippable on its own and ends with green CI.
 - Turn the current `test-unit` into an opt-in `make test-live` that runs only when a key is set.
 
 ### M3: Get small (≈2–3 days)
-- **Tool set (decided):** `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`. Drop
+- **Tool set (decided):** `read`, `write`, `edit`, `bash`, `ask`. Drop
   `grep`, `find_files`, `glob`, `list_directory` and `todos_*` (bash covers search).
 - Plain-text tool results. Compact (`PrintUnformatted`) request JSON, built once.
 - Delete the unused `src/ui/` widgets. Keep the logo animation and syntax highlighting
@@ -476,7 +480,7 @@ Rules that keep this matrix working:
 
 ## 8. Decisions (answered 2026-12-12)
 
-1. **Tool set:** `read_file`, `write_file`, `edit_file`, `bash`, `ask_user`.
+1. **Tool set:** `read`, `write`, `edit`, `bash`, `ask`.
 2. **TUI:** keep the logo animation and syntax highlighting. They stay, and are skipped
    automatically when output is not a terminal. *(The logo is now static.)*
 3. **Oldest OS:** claim Mac OS X 10.0. The code is written so it compiles on the machine itself

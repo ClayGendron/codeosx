@@ -28,105 +28,67 @@ void sse_free(sse_t *s)
     strbuf_free(&s->data);
 }
 
-/* Handle one complete line (terminator removed). */
-static int sse_line(sse_t *s, const char *p, size_t n)
+/* Handle the complete line in s->line (terminator removed). */
+static int sse_line(sse_t *s)
 {
+    const char *p = s->line.data;       /* NUL-terminated */
+    size_t n = s->line.len;
     const char *v;
-    size_t fn;
-    size_t vn;
-    int rc;
+    size_t k;
+    int rc = 0;
 
+    s->line.len = 0;
     if (n == 0) {                       /* blank line: dispatch */
-        if (!s->has_data) {
-            s->event[0] = '\0';
-            return 0;
+        if (s->data.len > 0) {
+            s->events++;
+            s->data.data[--s->data.len] = '\0';     /* the last line's LF */
+            rc = s->fn(s->ctx, s->event[0] ? s->event : "message",
+                       s->data.data, s->data.len);
+            s->data.len = 0;            /* keep the allocation */
         }
-        s->events++;
-        rc = s->fn(s->ctx, s->event[0] ? s->event : "message",
-                   s->data.data ? s->data.data : "", s->data.len);
-        s->data.len = 0;                /* keep the allocation */
-        if (s->data.data) s->data.data[0] = '\0';
-        s->has_data = 0;
         s->event[0] = '\0';
         return rc;
     }
     v = (const char *)memchr(p, ':', n);
-    fn = v ? (size_t)(v - p) : n;       /* ":..." (fn 0) is a comment */
-    v = p + fn + (v != NULL);
-    vn = n - (size_t)(v - p);
-    if (vn > 0 && *v == ' ') {
-        v++;
-        vn--;
+    k = v != NULL ? (size_t)(v - p) : n;        /* ":..." (k 0) is a comment */
+    v = p + k + (v != NULL);
+    if (*v == ' ') v++;
+    n -= (size_t)(v - p);
+    if (k == 4 && memcmp(p, "data", 4) == 0) {
+        if (s->data.len + n + 1 > s->max_event || strbuf_append(&s->data, v, n) != 0) {
+            return -1;
+        }
+        return strbuf_append(&s->data, "\n", 1);
     }
-    if (fn == 4 && memcmp(p, "data", 4) == 0) {
-        if (s->data.len + vn + 1 > s->max_event) {
-            return -1;
-        }
-        if (s->has_data && strbuf_append(&s->data, "\n", 1) != 0) {
-            return -1;
-        }
-        if (strbuf_append(&s->data, v, vn) != 0) {
-            return -1;
-        }
-        s->has_data = 1;
-    } else if (fn == 5 && memcmp(p, "event", 5) == 0) {
-        if (vn >= sizeof(s->event)) {
-            vn = sizeof(s->event) - 1;
-        }
-        memcpy(s->event, v, vn);
-        s->event[vn] = '\0';
+    if (k == 5 && memcmp(p, "event", 5) == 0) {
+        util_strncpy_safe(s->event, v, sizeof(s->event));
     }
     return 0;
 }
 
 int sse_feed(sse_t *s, const char *buf, size_t len)
 {
-    const char *p;
-    const char *end;
-    const char *eol;
+    size_t n;
     int rc;
 
-    p = buf;
-    end = buf + len;
-    if (s->skip_lf && p < end) {
-        if (*p == '\n') p++;
-        s->skip_lf = 0;
-    }
-    while (p < end) {
-        /* Find the next CR or LF. */
-        eol = p;
-        while (eol < end && *eol != '\n' && *eol != '\r') eol++;
-        if (eol == end) {
-            /* Partial line: keep it for the next feed. */
-            if (s->line.len + (size_t)(end - p) > s->max_event) {
-                return -1;
-            }
-            if (strbuf_append(&s->line, p, (size_t)(end - p)) != 0) {
-                return -1;
-            }
-            return 0;
-        }
-        if (s->line.len > 0) {
-            /* Complete a carried-over line. */
-            if (strbuf_append(&s->line, p, (size_t)(eol - p)) != 0) {
-                return -1;
-            }
-            rc = sse_line(s, s->line.data, s->line.len);
-            s->line.len = 0;
+    while (len > 0) {
+        if (s->skip_lf && *buf == '\n') {
+            n = 0;                      /* the LF of a CRLF */
+            s->skip_lf = 0;
         } else {
-            rc = sse_line(s, p, (size_t)(eol - p));   /* zero-copy */
-        }
-        if (*eol == '\r') {
-            if (eol + 1 < end) {
-                if (eol[1] == '\n') eol++;
-            } else {
-                s->skip_lf = 1;
+            for (n = 0; n < len && buf[n] != '\n' && buf[n] != '\r'; n++) {
             }
+            if (s->line.len + n > s->max_event || strbuf_append(&s->line, buf, n) != 0) {
+                return -1;
+            }
+            s->skip_lf = 0;
+            if (n == len) break;        /* a partial line: kept for the next feed */
+            s->skip_lf = buf[n] == '\r';
+            rc = sse_line(s);
+            if (rc != 0) return rc;
         }
-        p = eol + 1;
-        if (rc != 0) {
-            return rc;
-        }
+        buf += n + 1;
+        len -= n + 1;
     }
     return 0;
 }

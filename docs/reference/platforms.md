@@ -11,7 +11,8 @@ CodeOSX is written for every Mac OS X and macOS release from 10.0
 | macOS 26.5, Apple silicon, Apple clang 17 | Built and tested: `make`, `make test`, the real API through Network.framework and through pqpipe. |
 | macOS (GitHub's `macos-latest`), Apple clang | Built with `-Werror` and tested in CI; `make release` builds the universal binary. |
 | Linux (Ubuntu, GCC and clang) | Built with `-Werror`, tested, tested under ASan/UBSan, and fuzzed in CI. HTTPS through pqpipe only. |
-| Mac OS X 10.0 to 10.15, PowerPC and older Intel Macs | Not yet run. The code and the Makefile are written for them, as below. |
+| Mac OS X 10.7.5, Intel (Core 2 Duo), Apple clang 4.1 and llvm-gcc 4.2 | Built as x86_64 with both and as i386 with llvm-gcc; the offline test suites run on each (2026-12-21, with Python 2.7 through a small adapter that is not in the tree). See the [known problems](tests.md#known-problems). `-Werror` works with llvm-gcc; clang 4.1 stops at one format warning in `src/net.c`. |
+| The other versions from 10.0 to 10.15, and PowerPC | Not yet run. The code and the Makefile are written for them, as below. |
 
 ## What the code assumes
 

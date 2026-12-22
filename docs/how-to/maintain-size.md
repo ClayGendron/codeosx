@@ -9,7 +9,7 @@ size or above, locally and in CI. The current sizes are in
 
 ```
 $ make clean && make && make size
-binary: 123544 bytes
+binary: 123624 bytes
 ...
 ```
 
@@ -26,8 +26,8 @@ configuration give wrong numbers.
 
 ## Where the bytes are
 
-On arm64 (123,544 bytes): about 70 KB of code, 10 KB of C strings,
-8 KB of constant tables, and the rest is Mach-O structure, the dynamic
+On arm64 (123,624 bytes): about 75 KB of code, 10 KB of C strings,
+9 KB of constant tables, and the rest is Mach-O structure, the dynamic
 symbol stubs and the code signature. The packed strings
 (`src/strpack.c`) hold the system prompt, tool descriptions and help
 text.
@@ -37,8 +37,9 @@ text.
 The Makefile builds with `-Oz` (else `-Os`), link-time optimisation on
 macOS, `-ffunction-sections -fdata-sections` with dead stripping, no
 unwind tables, no stack protector, no exported symbols, no
-function-starts table, one data segment, and `strip`. Long strings are
-packed by `scripts/strpack.py`. TLS is the system's or pqpipe's, so no
+function-starts table, no lazy binding, one data segment that also holds
+the constant tables, LLVM options that prefer small code, and `strip`.
+Long strings are packed by `scripts/strpack.py`. TLS is the system's or pqpipe's, so no
 TLS library is linked in. See [Build](../reference/build.md).
 
 ## When a change makes it too big
@@ -49,14 +50,21 @@ In rough order of what has worked:
    `src/term.c` or `src/cJSON.c`.
 2. Move long string constants to `src/strings.txt` (see
    [Change the long strings](maintain-strings.md)).
-3. Prefer tables to code: `MODEL_FLAGS` in `src/agent.c` and `NAMES`
-   in `src/tool_display.c` are packed strings rather than arrays of
-   structs.
+3. Prefer tables to code: `MODEL_FLAGS` in `src/agent.c` and the
+   tool names in `src/tool_display.c` are packed strings rather than
+   arrays of structs.
 4. Each new library function adds a stub and a symbol name; check
    `nm -u build/codeosx` for new imports.
-5. Check the x86_64 slice too, with `make release` on a machine with
-   Xcode. It has been smaller than arm64 so far, but not by a fixed
-   amount.
+5. Check both slices of `make release` too, on a machine with Xcode.
+   They target older systems, so the linker lays them out differently
+   from a plain `make`.
+
+On arm64 the file grows in steps: code and constants fill 16 KB pages,
+and the file jumps by 16 KB when `__TEXT` needs one page more than its
+98,304 bytes, which is over the limit. The file size does not show how
+close that is. Add up the sections of `__TEXT` in `size -m`, plus about
+1.6 KB of headers. On 21 December 2026 the release had 10 KB left there,
+and 5 KB in the page of `__DATA`.
 
 Do not trade correctness, error messages or tests for bytes. A change
 that does something new and must be larger is a reason to discuss the

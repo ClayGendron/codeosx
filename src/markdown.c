@@ -6,13 +6,14 @@
  * print the same thing. Nothing waits for a block to end: each line of a
  * fenced code block is highlighted as it arrives (syntax.c keeps the lexer
  * state between lines). A table is the exception: its rows are kept until
- * the line after it, then it is printed once, its columns as wide as their
- * widest cell (output is never redrawn).
+ * the line after it, then it is printed once (output is never redrawn), its
+ * columns as wide as their widest cell if that fits, else narrower with the
+ * text wrapped inside the cells.
  *
- * Prose is word-wrapped at MD_WRAP columns (or the terminal width if that
- * is narrower; it is read again for each output line). Code blocks and
- * tables are never wrapped, and a word too long for a line (a URL) is kept
- * whole. A paragraph that comes as one long line is not held back until it
+ * Prose is word-wrapped at TERM_TEXT columns (or the terminal width if that
+ * is narrower; it is read again for each output line), and tables are no
+ * wider than that. Code blocks are never wrapped, and in prose a word too
+ * long for a line (a URL) is kept whole. A paragraph that comes as one long line is not held back until it
  * ends: each output line is printed as soon as the next word does not fit
  * on it.
  *
@@ -33,18 +34,17 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Wrap prose at this many columns, margin included */
-#define MD_WRAP 90
-
 /* AI message prefix and continuation margin */
 #define AI_PREFIX    "* "
 #define AI_MARGIN    "  "
 #define MARGIN_W     2
 
-/* Tables: rows and columns rendered as one table, bytes shown per cell */
+/* Tables: rows and columns rendered as one table */
 #define TABLE_ROWS 100
 #define TABLE_COLS 20
-#define CELL_MAX   255
+#define CELL_WORD  12       /* narrower columns only break words longer than this */
+#define CELL_PIECE 1024     /* bytes of a word laid out at a time */
+#define PIPE       '\001'   /* an escaped \| in a stored row (model text has no such byte) */
 
 /* Inline formatting that is open */
 typedef struct {
@@ -92,11 +92,15 @@ typedef struct {
 /*
  * If t[i] is an inline marker (` code, ** bold, * italic), toggle it, set
  * *n to its length and return the escape codes to print; else NULL. Inside
- * `code` only another backtick counts. Closing bold or italic resets all
- * attributes, so the other one is turned back on.
+ * `code` only another backtick counts, and stars before a space open nothing
+ * ("2 * 3"). Closing bold or italic resets all attributes, so the other one
+ * is turned back on.
  */
 static const char *md_mark(md_fmt_t *f, const char *t, int i, int len, int *n)
 {
+    int two;
+    int end;
+
     *n = 1;
     if (t[i] == '`') {
         f->code = !f->code;
@@ -105,7 +109,13 @@ static const char *md_mark(md_fmt_t *f, const char *t, int i, int len, int *n)
     if (f->code || t[i] != '*') {
         return NULL;
     }
-    if (i + 1 < len && t[i + 1] == '*') {
+    two = i + 1 < len && t[i + 1] == '*';
+    end = i + 1 + two;
+    if ((end >= len || t[end] == ' ')
+        && (!(two ? f->bold : f->italic) || i == 0 || t[i - 1] == ' ')) {
+        return NULL;
+    }
+    if (two) {
         *n = 2;
         f->bold = !f->bold;
         if (f->bold) return C_BOLD;
@@ -136,7 +146,7 @@ static int md_inline(md_fmt_t *f, strbuf_t *out, const char *t, int len)
             continue;
         }
         cp = term_utf8_next(t + i, (size_t)(len - i), &n);
-        if (out != NULL) strbuf_append(out, t + i, n);
+        if (out != NULL) strbuf_append(out, t[i] == PIPE ? "|" : t + i, n);
         width += term_cp_width(cp);
         i += n;
     }
@@ -195,11 +205,10 @@ static void md_endline(md_state_t *st)
     st->col = 0;
 }
 
-/* Prose wraps at the terminal's width now (it may have changed), at most MD_WRAP. */
+/* Prose wraps at the terminal's width now (it may have changed), at most TERM_TEXT. */
 static void md_width(md_state_t *st)
 {
-    st->width = term_width();
-    if (st->width > MD_WRAP) st->width = MD_WRAP;
+    st->width = term_text_width();
 }
 
 /* The margin (or the AI prefix on the first line), into st->out. */
@@ -327,16 +336,20 @@ static void md_header(md_state_t *st, const char *t, int len, int level)
 /* Tables                                                              */
 /* ------------------------------------------------------------------ */
 
-/* The cells of one table row (trimmed, at most CELL_MAX bytes each). */
+/* The cells of one table row (trimmed). */
 typedef struct {
     int start[TABLE_COLS];
     int len[TABLE_COLS];
     int n;
-    int is_sep;         /* only -, : and spaces: a separator row */
+    int is_sep;         /* a separator row: |---|:-:| */
 } md_row_t;
 
-/* Parse the row t[0..len) (it starts with '|' after the indent). */
-static void md_table_row(const char *t, int len, md_row_t *row)
+/*
+ * Parse row r, t[0..len) (it starts with '|' after the indent). A separator
+ * has only -, : and spaces, and 3 or more in each cell unless it is below
+ * the header (| - | is a cell with a dash).
+ */
+static void md_table_row(const char *t, int len, md_row_t *row, int r)
 {
     int ci;
     int cell;
@@ -357,10 +370,11 @@ static void md_table_row(const char *t, int len, md_row_t *row)
         while (ce >= cs && t[ce] == ' ') ce--;
         if (ci == len && ce < cs) break;        /* nothing after the last | */
         row->start[row->n] = cs;
-        row->len[row->n] = ce - cs + 1 > CELL_MAX ? CELL_MAX : ce - cs + 1;
+        row->len[row->n] = ce - cs + 1;
         for (k = cs; k < cs + row->len[row->n]; k++) {
             if (t[k] != '-' && t[k] != ':' && t[k] != ' ') row->is_sep = 0;
         }
+        if (r != 1 && row->len[row->n] < 3) row->is_sep = 0;
         row->n++;
         cell = ci + 1;
     }
@@ -381,95 +395,265 @@ static const char *md_tbl_line(md_state_t *st, int r, int *len)
     return p;
 }
 
-static void md_table_widths(md_state_t *st, int *w, int *ncols)
-{
-    md_row_t row;
-    md_fmt_t f;
+/* A cell being printed: its text, how far it is, the formatting open there. */
+typedef struct {
     const char *t;
     int len;
-    int r;
-    int c;
-    int cw;
+    int pos;
+    md_fmt_t f;
+} md_cell_t;
 
-    memset(w, 0, sizeof(int) * TABLE_COLS);
-    *ncols = 0;
-    for (r = 0; r < st->tbl_rows; r++) {
-        t = md_tbl_line(st, r, &len);
-        md_table_row(t, len, &row);
-        if (row.n > *ncols) *ncols = row.n;
-        if (row.is_sep) continue;
-        for (c = 0; c < row.n; c++) {
-            memset(&f, 0, sizeof(f));
-            cw = md_inline(&f, NULL, t + row.start[c], row.len[c]);
-            if (cw > w[c]) w[c] = cw;
+/* Column widths that show t[0..len) on one line (*w), and without breaking a word (*lng). */
+static void md_measure(const char *t, int len, int *w, int *lng)
+{
+    md_fmt_t f;
+    int i = 0;
+    int k;
+    int n;
+
+    memset(&f, 0, sizeof(f));
+    n = md_inline(&f, NULL, t, len);
+    if (n > *w) *w = n;
+    memset(&f, 0, sizeof(f));
+    while (i < len) {
+        for (k = i; k < len && t[k] != ' ' && t[k] != '\t'; k++) {
         }
-    }
-    for (c = 0; c < *ncols; c++) {
-        if (w[c] < 3) w[c] = 3;
+        n = md_inline(&f, NULL, t + i, k - i);
+        if (n > *lng) *lng = n;
+        i = k + 1;
     }
 }
 
-/* Row r of the stored table, or a +-----+---+ border if r < 0. */
-static void md_table_line(md_state_t *st, int r, const int *w, int ncols)
+/*
+ * Make n columns fit in room, the widest first. Returns 0 if they do as
+ * they are, 1 if the text must wrap, 2 if words of up to CELL_WORD columns
+ * must be broken.
+ */
+static int md_fit(int *w, const int *lng, int n, int room)
 {
-    md_row_t row;
-    md_fmt_t f;
-    const char *t = NULL;
-    int len;
+    int sum = 0;
+    int pass = 0;
+    int best;
+    int least;
     int c;
+
+    for (c = 0; c < n; c++) {
+        if (w[c] > room + 1) w[c] = room > 0 ? room + 1 : 1;
+        sum += w[c];
+    }
+    if (sum <= room) return 0;
+    while (sum > room && pass < 3) {
+        best = -1;
+        for (c = 0; c < n; c++) {
+            least = pass == 2 ? 1 : pass == 1 && lng[c] > CELL_WORD ? CELL_WORD : lng[c];
+            if (w[c] > least && (best < 0 || w[c] > w[best])) best = c;
+        }
+        if (best < 0) {
+            pass++;
+        } else {
+            w[best]--;
+            sum--;
+        }
+    }
+    return pass < 2 ? 1 : 2;
+}
+
+/* The next words of the cell that fit in w columns, into st->out; their width. */
+static int md_cell(md_state_t *st, md_cell_t *c, int w)
+{
+    const char *t = c->t;
+    const char *code;
+    md_fmt_t f;
+    int used = 0;
+    int j;
     int k;
+    int n;
     int cw;
 
-    if (r >= 0) {
-        t = md_tbl_line(st, r, &len);
-        md_table_row(t, len, &row);
-        if (row.is_sep) r = -1;
+    if (c->pos > 0) {           /* on from the line above */
+        if (c->f.bold) strbuf_appends(&st->out, C_BOLD);
+        if (c->f.italic) strbuf_appends(&st->out, C_ITALIC);
+        if (c->f.code) strbuf_appends(&st->out, C_CYAN);
     }
-    md_put_margin(st);
-    strbuf_appends(&st->out, r < 0 ? C_DIM "+" : C_DIM "|" C_RESET);
-    for (c = 0; c < ncols; c++) {
-        if (r < 0) {
-            for (k = 0; k < w[c] + 2; k++) strbuf_append(&st->out, "-", 1);
-            strbuf_append(&st->out, "+", 1);
+    while (c->pos < c->len) {
+        for (j = c->pos; j < c->len && (t[j] == ' ' || t[j] == '\t'); j++) {
+        }
+        for (k = j; k < c->len && k < j + CELL_PIECE && t[k] != ' ' && t[k] != '\t'; k++) {
+        }
+        if (k == j + CELL_PIECE) {      /* not inside a character or a ** */
+            while (k > j + 1 && ((t[k] & 0xC0) == 0x80 || t[k] == '*')) k--;
+        }
+        f = c->f;
+        cw = md_inline(&f, NULL, t + j, k - j);
+        n = used > 0 ? j - c->pos : 0;
+        if (used + n + cw <= w) {
+            md_put_spaces(st, n);
+            md_inline(&c->f, &st->out, t + j, k - j);
+            used += n + cw;
+            c->pos = k;
             continue;
         }
-        strbuf_append(&st->out, " ", 1);
-        memset(&f, 0, sizeof(f));
-        cw = c < row.n ? md_inline(&f, &st->out, t + row.start[c], row.len[c]) : 0;
-        md_put_spaces(st, w[c] - cw + 1);
-        strbuf_appends(&st->out, C_RESET C_DIM "|" C_RESET);
+        if (used > 0) break;
+        /* A word longer than the column: as much of it as fits */
+        for (c->pos = j; c->pos < k; c->pos += n) {
+            code = md_mark(&c->f, t, c->pos, k, &n);
+            if (code != NULL) {
+                strbuf_appends(&st->out, code);
+                continue;
+            }
+            cw = term_cp_width(term_utf8_next(t + c->pos, (size_t)(k - c->pos), &n));
+            if (used > 0 && used + cw > w) break;
+            strbuf_append(&st->out, t[c->pos] == PIPE ? "|" : t + c->pos, n);
+            used += cw;
+        }
+        break;
     }
-    if (r < 0) strbuf_appends(&st->out, C_RESET);
+    return used;
+}
+
+/* A row of n cells: as many output lines as its longest cell needs. */
+static void md_table_line(md_state_t *st, md_cell_t *cell, const int *w, int n)
+{
+    int more;
+    int c;
+
+    do {
+        more = 0;
+        md_put_margin(st);
+        strbuf_appends(&st->out, C_DIM "|" C_RESET);
+        for (c = 0; c < n; c++) {
+            strbuf_append(&st->out, " ", 1);
+            md_put_spaces(st, w[c] - md_cell(st, &cell[c], w[c]) + 1);
+            strbuf_appends(&st->out, C_RESET C_DIM "|" C_RESET);
+            if (cell[c].pos < cell[c].len) more = 1;
+        }
+        md_endline(st);
+    } while (more);
+}
+
+/* A +-----+---+ border. */
+static void md_table_border(md_state_t *st, const int *w, int n)
+{
+    int c;
+    int k;
+
+    md_put_margin(st);
+    strbuf_appends(&st->out, C_DIM "+");
+    for (c = 0; c < n; c++) {
+        for (k = 0; k < w[c] + 2; k++) strbuf_append(&st->out, "-", 1);
+        strbuf_append(&st->out, "+", 1);
+    }
+    strbuf_appends(&st->out, C_RESET);
     md_endline(st);
 }
 
-/* The table received, printed whole between two borders. */
-static void md_table_end(md_state_t *st)
+static void md_set_cell(md_cell_t *cell, const char *t, const md_row_t *row, int c)
 {
+    memset(cell, 0, sizeof(*cell));
+    if (c < row->n) {
+        cell->t = t + row->start[c];
+        cell->len = row->len[c];
+    }
+}
+
+/*
+ * The table received, printed whole between two borders, no wider than
+ * prose. If its cells must wrap, a border goes below every row. With too
+ * many columns for that, each row becomes a block of "header | cell" lines
+ * (just the cells if it has no header). more: its next rows follow, below
+ * the header again.
+ */
+static void md_table_end(md_state_t *st, int more)
+{
+    md_row_t head;
+    md_row_t row;
+    md_cell_t cell[TABLE_COLS];
     int w[TABLE_COLS];
-    int ncols;
+    int lng[TABLE_COLS];
+    const char *ht;
+    const char *t;
+    int len;
+    int has;                /* it has a header, and rows below */
+    int n = 0;              /* columns printed */
+    int flip = 0;           /* 1: a block for each row */
+    int fit;
     int r;
+    int c;
+    int k;
 
     if (st->tbl_rows == 0 || st->tbl.oom) {     /* out of memory: dropped */
         strbuf_free(&st->tbl);
         st->tbl_rows = 0;
         return;
     }
-    md_table_widths(st, w, &ncols);
-    md_gap(st);
-    for (r = -1; r <= st->tbl_rows; r++) {
-        md_table_line(st, r < st->tbl_rows ? r : -1, w, ncols);
+    md_width(st);
+    row.is_sep = 0;
+    if (st->tbl_rows > 2) {
+        t = md_tbl_line(st, 1, &len);
+        md_table_row(t, len, &row, 1);
     }
-    st->tbl.len = 0;
-    st->tbl.data[0] = '\0';
-    st->tbl_rows = 0;
+    has = row.is_sep;
+    ht = md_tbl_line(st, 0, &len);
+    md_table_row(ht, len, &head, 0);
+    for (;;) {
+        for (c = 0; c < TABLE_COLS; c++) w[c] = lng[c] = 3;
+        for (r = 0; r < st->tbl_rows; r++) {
+            t = md_tbl_line(st, r, &len);
+            md_table_row(t, len, &row, r);
+            if (!flip && row.n > n) n = row.n;
+            if (row.is_sep) continue;
+            for (c = 0; c < row.n; c++) {
+                k = flip ? has && r > 0 : c;
+                md_measure(t + row.start[c], row.len[c], &w[k], &lng[k]);
+            }
+        }
+        fit = md_fit(w, lng, n, st->width - MARGIN_W - 1 - 3 * n);
+        if (flip || fit < 2 || n < 3
+            || (!has && MARGIN_W + 1 + 4 * n <= st->width)) break;
+        flip = 1;
+        n = 1 + has;
+    }
+    md_gap(st);
+    md_table_border(st, w, n);
+    for (r = flip && has; r < st->tbl_rows; r++) {
+        t = md_tbl_line(st, r, &len);
+        md_table_row(t, len, &row, r);
+        if (row.is_sep) {
+            if (fit == 0 && !flip) md_table_border(st, w, n);
+            continue;
+        }
+        if (flip) {
+            for (c = 0; c < row.n || (has && c < head.n); c++) {
+                if (has) md_set_cell(&cell[0], ht, &head, c);
+                md_set_cell(&cell[has], t, &row, c);
+                md_table_line(st, cell, w, n);
+            }
+        } else {
+            for (c = 0; c < n; c++) md_set_cell(&cell[c], t, &row, c);
+            md_table_line(st, cell, w, n);
+        }
+        if (fit > 0 || flip) md_table_border(st, w, n);
+    }
+    if (fit == 0 && !flip) md_table_border(st, w, n);
+    st->blank = more;
+    st->tbl_rows = more && has ? 2 : 0;
+    st->tbl.len = more && has ? (size_t)(md_tbl_line(st, 2, &len) - st->tbl.data) : 0;
+    st->tbl.data[st->tbl.len] = '\0';
 }
 
 static void md_table_add(md_state_t *st, const char *t, int len)
 {
-    if (st->tbl_rows == TABLE_ROWS) md_table_end(st);
+    int i;
+    int k;
+
+    if (st->tbl_rows == TABLE_ROWS) md_table_end(st, 1);
     if (st->tbl_rows == 0) md_reset_fmt(st);
-    strbuf_append(&st->tbl, t, len);
+    for (i = 0; i < len; i = k + 2) {
+        for (k = i; k < len && !(t[k] == '\\' && k + 1 < len && t[k + 1] == '|'); k++) {
+        }
+        strbuf_append(&st->tbl, t + i, k - i);
+        if (k < len) strbuf_append(&st->tbl, "\001", 1);        /* PIPE */
+    }
     strbuf_appends(&st->tbl, "\n");
     st->tbl_rows++;
 }
@@ -512,7 +696,7 @@ static int md_prose_begin(md_state_t *st, const char *t, int len)
     int i;
 
     lead = (int)strspn(t, " \t");      /* t[len] is a newline or the NUL */
-    if (st->tbl_rows > 0) md_table_end(st);
+    if (st->tbl_rows > 0) md_table_end(st, 0);
     st->prose = 1;
     st->pgap = 1;
     md_put_margin(st);
@@ -629,7 +813,7 @@ static void md_line(md_state_t *st, const char *t, int len)
         return;
     }
     k = md_kind(t, len, 0);
-    if (st->tbl_rows > 0 && k != K_TABLE) md_table_end(st);
+    if (st->tbl_rows > 0 && k != K_TABLE) md_table_end(st, 0);
     if (k == K_BLANK || k == K_RULE) {  /* a rule is not drawn: a blank line */
         if (st->started) st->blank = 1;
         if (k == K_BLANK) md_reset_fmt(st);
@@ -658,19 +842,31 @@ static struct {
     int plain_col;          /* plain mode: the last byte out was not a newline */
 } g_md;
 
-/* Append text without control characters other than newline and tab. */
+/*
+ * Append text without control characters other than newline and tab: C0,
+ * DEL, and C1 (U+0080 to U+009F, 0xC2 and a byte below 0xA0). A 0xC2 without
+ * its second byte goes too: with the markup after it gone, it could meet one.
+ */
 static void md_append_clean(strbuf_t *sb, const char *text, size_t len)
 {
     size_t i;
-    unsigned char c;
+    unsigned char c = 0;
+    int lead;                       /* the byte before is 0xC2 */
+    int ctl = 0;
 
     while (len > 0) {
+        lead = sb->len > 0 && sb->data[sb->len - 1] == '\xc2';
         for (i = 0; i < len; i++) {
             c = (unsigned char)text[i];
-            if (!((c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t')) break;
+            ctl = c < 0x20 ? c != '\n' && c != '\t' : c == 0x7f;
+            if (ctl || (lead && (c < 0xA0 || c > 0xBF))) break;
+            lead = c == 0xC2;
         }
         strbuf_append(sb, text, i);
-        if (i < len) i++;           /* drop the control character */
+        if (i < len) {
+            if (!ctl && sb->len > 0) sb->data[--sb->len] = '\0';    /* the 0xC2 */
+            if (ctl || (c & 0xE0) == 0x80) i++;     /* else look at c again */
+        }
         text += i;
         len -= i;
     }
@@ -761,7 +957,7 @@ void md_stream_end(void)
     if (!g_md.open) return;
     if (g_md.color) {
         if (g_md.pend.len > 0) md_line(&g_md.st, g_md.pend.data, (int)g_md.pend.len);
-        md_table_end(&g_md.st);
+        md_table_end(&g_md.st, 0);
         md_reset_fmt(&g_md.st);
         printf("%s", C_RESET);
     } else {

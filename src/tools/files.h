@@ -1,5 +1,5 @@
 /*
- * files.h - read_file, write_file, edit_file tools
+ * files.h - read, write, edit tools
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */

@@ -203,7 +203,7 @@ SOURCES = {
         ("src/apikey.c", r"fprintf\(stderr,"),
         ("src/net.c", r"snprintf\((?:c->err|err|first)\b|install_help\(err|\bm = "),
         ("src/http.c", r"snprintf\(err,"),
-        ("src/api.c", r"snprintf\(err|fprintf\(stderr, \"  "),
+        ("src/api.c", r"snprintf\((?:err|note)\b"),
         ("src/msgstream.c", r"\bbad\(ms,|snprintf\(err,"),
         ("src/agent.c", r"set_error\(ag,|snprintf\(ag->error,"),
         ("src/repl.c", r"term_wrap\(stderr,"),
@@ -214,13 +214,13 @@ SOURCES = {
     ],
     "docs/reference/tools.md": [
         ("src/tools/files.c", r"tool_error\(out,|\berr\(out,|snprintf\(msg,|strbuf_appendf\(&res,|strbuf_appends\(&res,|\bwhy = "),
-        ("src/tools/shell.c", r"tool_error\(out,|\berr = |strbuf_appendf\(&?sb,|strbuf_appends\(&sb,"),
+        ("src/tools/shell.c", r"tool_error\(out,|\berr = |strbuf_appendf\(&?sb,|strbuf_appends\(&sb,|strbuf_appendf\(&g_job_news,"),
         ("src/tools/ask_user.c", r"tool_error\(out,"),
         ("src/tools/registry.c", r"tool_error\(out,|snprintf\(msg,"),
         ("src/agent.c", r"add_tool_result\(results, id, \"|run_tools\(ag, content,\s*\""),
     ],
     "docs/reference/output.md": [
-        ("src/agent.c", r"\bprintf\("),
+        ("src/agent.c", r"\bprintf\(|print_note\((?=\")|snprintf\(cut,"),
     ],
 }
 for doc, srcs in SOURCES.items():
@@ -254,15 +254,15 @@ for h in re.findall(r"^#{2,4} (.*`.*)$", read("docs/how-to/troubleshoot.md"), re
 # ---------------------------------------------------------------- tools, models, versions
 tools_doc = read("docs/reference/tools.md")
 output_doc = read("docs/reference/output.md")
+shown = re.search(r'for \(p = "([^"]*)"', read("src/tool_display.c"))
+shown = shown.group(1).split("\\0") if shown else []
 for name in re.findall(r'^const tool_t TOOL_[A-Z_]+ = \{\s*"([a-z_]+)"', "".join(
         read("src/tools/" + f) for f in sorted(os.listdir("src/tools")) if f.endswith(".c")), re.M):
     check("\n## `%s`\n" % name in tools_doc, "tool %s has no section in docs/reference/tools.md" % name)
-names_c = re.search(r'NAMES\[\] =\s*"([^;]*)";', read("src/tool_display.c")).group(1)
-pairs = names_c.replace('"', "").split("\\0")
-for tool, short in zip(pairs[0::2], pairs[1::2]):
-    if tool:
-        check("| `%s` | `%s` |" % (tool, short) in output_doc,
-              "tool %s (%s) not in docs/reference/output.md" % (tool, short))
+    short = name.capitalize()
+    check(short in shown, "tool %s is not in tool_display_name (src/tool_display.c)" % name)
+    check("| `%s` | `%s` |" % (name, short) in output_doc,
+          "tool %s (%s) not in docs/reference/output.md" % (name, short))
 
 api_doc = read("docs/reference/messages-api.md")
 agent = read("src/agent.c")

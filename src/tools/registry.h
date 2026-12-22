@@ -25,10 +25,12 @@ typedef struct {
     char summary[160];      /* short summary for the terminal ("12 lines", "exit 2") */
     int is_output;          /* text is a command's output: the terminal shows its ends */
     int failed;             /* failed for the terminal (exit != 0), even if not is_error */
-    int created;            /* write_file made a new file */
-    long line;              /* edit_file: line where the change starts, 0 if unknown */
-    char *old_lines;        /* edit_file: the whole lines changed, before... */
-    char *new_lines;        /* ...and after (malloc'd, or NULL) */
+    int created;            /* write made a new file */
+    int by_user;            /* the user's own !COMMAND */
+    char *old_text;         /* the file before an edit or overwrite (malloc'd), or NULL... */
+    size_t old_len;
+    char *new_text;         /* ...and after an edit (after a write: the input's content) */
+    size_t new_len;
 } tool_result_t;
 
 typedef void (*tool_handler_fn)(const cJSON *input, const config_t *config,
@@ -42,7 +44,7 @@ typedef struct {
     tool_handler_fn handler;
 } tool_t;
 
-/* The tools (a fixed table: read_file, write_file, edit_file, bash, ask_user). */
+/* The tools (a fixed table: read, write, edit, bash, ask). */
 const tool_t *registry_find(const char *name);
 
 /* Build the API "tools" array (new cJSON; caller deletes). */

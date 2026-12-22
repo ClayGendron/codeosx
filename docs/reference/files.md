@@ -18,7 +18,7 @@ memory and end with the session.
 
 ## Files the model's tools write
 
-`write_file` and `edit_file` write files where the model asks; a
+`write` and `edit` write files where the model asks; a
 relative path is relative to the directory CodeOSX was started in. Each write goes to a temporary
 file next to the target, `PATH.codeosx-PID.tmp`, which is synced
 (`CODEOSX_FSYNC`) and renamed over the target. If CodeOSX is killed in
@@ -43,7 +43,7 @@ The `bash` tool can write anything the user running CodeOSX can.
 | The key file | The API key, if `ANTHROPIC_API_KEY` is not set. |
 | `/bin/bash`, else `/bin/sh` | The shell for the `bash` tool. |
 | `pqpipe` in `CODEOSX_PQPIPE`, `PATH`, `/usr/local/bin`, `/opt/homebrew/bin` | HTTPS through pqpipe. |
-| Any file the model asks for | `read_file`. |
+| Any file the model asks for | `read`. |
 
 The Mac's TLS reads the system's trust settings and root certificates;
 pqpipe has its own roots, plus `PQPIPE_CA_FILE` if set.

@@ -8,14 +8,19 @@
 #define SPINNER_H
 
 /*
- * A spinner on the cursor's line, which must be at the start of a line
- * (no-op when stdout is not a terminal); spinner_start_below leaves a blank
- * line first. spinner_stop erases it and leaves the cursor on its line.
- * Starting it while it is up only changes the label (if not NULL).
+ * A spinner a blank line below the cursor's line, which must be at the
+ * start of a line (no-op when stdout is not a terminal). spinner_stop
+ * erases it and leaves the cursor on its line. Starting it while it is up
+ * only changes the label (if not NULL).
  */
 void spinner_start(const char *label);   /* NULL: a random phrase */
-void spinner_start_below(const char *label);
 void spinner_stop(void);
+
+/* The last random phrase, right here: no blank line is made above it. */
+void spinner_again(void);
+
+/* Print a blank line unless one is above, and have spinner_blank say so. */
+void spinner_space(void);
 
 /*
  * 1 if the last spinner_stop left the cursor under a blank line (asking
@@ -31,11 +36,12 @@ int spinner_blank(void);
 int spinner_clear(void);
 
 /*
- * The spinner as part of a line: "\r" pre, the frame, a space, text, then the
- * seconds after 2 s (dim). text must fit with 6 columns to spare; both must
- * stay valid while it is up.
+ * The spinner at the end of a line: text, two spaces, the frame. They must
+ * fit (text: SPINNER_COLS less than the line), and text, which ends without
+ * a colour, must stay valid while it is up.
  */
-void spinner_line(const char *pre, const char *text);
+#define SPINNER_COLS 3
+void spinner_line(const char *text);
 
 int spinner_usable(void);                /* stdout is a terminal that can draw it */
 void spinner_tick(void);                 /* safe to call often */

@@ -375,12 +375,18 @@ match the locale. Set `LANG=en_US.UTF-8` in a UTF-8 terminal, or unset
 **Colours in a log file.** Colour is off when output is not a terminal.
 To turn it off in a terminal, set `NO_COLOR=1`.
 
-**The input box draws badly after resizing.** Older terminals that cut
-lines instead of re-wrapping them can leave a piece of the old box
-above the new one; nothing else is lost. Ctrl-L redraws on a clean
+**The prompt draws badly after resizing.** Older terminals that cut
+lines instead of re-wrapping them can leave a piece of a long message
+above its redrawn rows; nothing else is lost. Ctrl-L redraws on a clean
 screen.
 
-**A command hangs until its timeout.** Commands get no input
-(`/dev/null`); a program that waits for a key anyway, or a server
-started in the foreground, runs until `CODEOSX_BASH_TIMEOUT` or the
-model's timeout. Press Ctrl-C to kill it.
+**A command hangs.** Commands get no input (`/dev/null`), but a program
+may wait for a key anyway, or a server may start in the foreground.
+Press Ctrl-C to stop it. After 60 seconds (`CODEOSX_BASH_WAIT`) it goes
+on in the background and the model goes on too; ask it to stop the job,
+or type `!kill -TERM -N` with the job's number, which its tool line
+shows.
+
+**A server the model started is gone.** Background jobs stop at `/clear`
+and when CodeOSX exits. Start a server that must stay in another window,
+or with `!nohup COMMAND > FILE 2>&1 &`.

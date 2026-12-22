@@ -52,7 +52,7 @@ pqpipe.
 
 ## Atomic writes
 
-`write_file` and `edit_file` never write into the file you have. They
+`write` and `edit` never write into the file you have. They
 write a temporary file next to it, sync it to disk, and rename it over
 the original. A crash, a full disk or Ctrl-C leaves either the old file
 or the new one, never a half-written mix.
@@ -73,7 +73,7 @@ model is told to read it again. This catches the model writing from a
 stale memory of a file, and you editing a file while the agent works on
 it.
 
-`edit_file` replaces exact text that must occur once (or every
+`edit` replaces exact text that must occur once (or every
 occurrence, if asked). If the text is not found, or found more than
 once, nothing is written.
 
@@ -84,9 +84,11 @@ pqpipe's report, a running command, the pause between retries) waits in
 slices of at most 100 milliseconds, with `select()` or, for
 Network.framework, a semaphore, and checks for Ctrl-C and its deadline
 between slices. Nothing blocks forever: a server that stops sending times out
-after `CODEOSX_TIMEOUT`, a command after its timeout, a pqpipe
-handshake after 30 seconds. A command is killed with its whole process
-group, so background jobs it started do not keep running.
+after `CODEOSX_TIMEOUT`, a pqpipe handshake after 30 seconds, and a
+command goes on as a background job after 60 seconds
+(`CODEOSX_BASH_WAIT`). Ctrl-C stops a command with its whole process
+group, and leaving CodeOSX, also by a closed window, does the same for
+every background job.
 
 ## Strict parsing
 

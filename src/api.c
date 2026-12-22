@@ -8,6 +8,7 @@
 #include "http.h"
 #include "net.h"
 #include "spinner.h"
+#include "tool_display.h"
 #include "term.h"
 #include "util.h"
 #include "cJSON.h"
@@ -63,53 +64,58 @@ static void describe_http_error(const http_response_t *r, char *err, size_t size
     cJSON_Delete(root);
 }
 
-static int status_retryable(int status)
+/* 429 only when the server says how long to wait. */
+static int status_retryable(const http_response_t *r)
 {
-    return status == 408 || status == 409 || status == 429
-        || status >= 500;    /* includes 529 overloaded */
+    return r->status == 408 || r->status == 409 || r->status >= 500     /* 529: overloaded */
+        || (r->status == 429 && r->retry_after >= 0);
 }
 
 /* Exponential backoff with +/-25% jitter, capped at 60 s. */
 static long backoff_ms(int attempt, long retry_after_s)
 {
-    long ms;
-    long jitter;
+    long ms = attempt < 5 ? 1000L << attempt : 30000L;
 
-    ms = 1000L << (attempt < 6 ? attempt : 6);
-    if (ms > 30000L) {
-        ms = 30000L;
-    }
-    jitter = (long)(rand() % (int)(ms / 2 + 1)) - ms / 4;
-    ms += jitter;
+    ms += (long)(rand() % (int)(ms / 2 + 1)) - ms / 4;
     if (retry_after_s >= 0 && retry_after_s * 1000L > ms) {
         ms = retry_after_s * 1000L;
     }
     if (ms > 60000L) {
         ms = 60000L;
     }
-    return ms < 250 ? 250 : ms;
+    return ms;
 }
 
 /* Wait before the next attempt; returns 0, or API_INTERRUPTED. */
 static int retry_wait(int attempt, long retry_after, const char *err)
 {
     long wait_ms = backoff_ms(attempt, retry_after);
+    char note[1024];
 
-    spinner_clear();            /* the message goes where the spinner was */
-    fprintf(stderr, "  %s\n  Retrying in %lds (attempt %d of %d)...\n",
-            err, (wait_ms + 999) / 1000, attempt + 2, g_cfg->max_retries + 1);
+    tool_display_replied();     /* the message goes where the spinner was */
+    if (!spinner_blank()) putchar('\n');
+    fflush(stdout);
+    snprintf(note, sizeof(note), "  %.800s\n  Retrying in %lds (attempt %d of %d)...\n",
+             err, (wait_ms + 999) / 1000, attempt + 2, g_cfg->max_retries + 1);
+    term_wrap(stderr, note, 0);
     if (util_sleep_ms(wait_ms) != 0) {
         return API_INTERRUPTED;
     }
-    spinner_start_below(NULL);  /* a blank line under the message */
+    spinner_start(NULL);        /* a blank line under the message */
     return 0;
 }
 
 /* Mid-stream error types worth another attempt. */
 static int stream_error_retryable(const char *type)
 {
-    return strcmp(type, "overloaded_error") == 0 || strcmp(type, "api_error") == 0
-        || strcmp(type, "timeout_error") == 0 || strcmp(type, "rate_limit_error") == 0;
+    static const char TYPES[] = "overloaded_error\0api_error\0timeout_error\0"
+                                "rate_limit_error\0";
+    const char *t;
+
+    for (t = TYPES; *t != '\0'; t += strlen(t) + 1) {
+        if (strcmp(type, t) == 0) return 1;
+    }
+    return 0;
 }
 
 int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
@@ -187,8 +193,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
         } else if (rc == 0) {
             describe_http_error(&resp, err, err_size);
             retry = resp.should_retry == 1
-                 || (resp.should_retry != 0 && status_retryable(resp.status)
-                     && (resp.status != 429 || resp.retry_after >= 0));
+                 || (resp.should_retry != 0 && status_retryable(&resp));
         } else {
             /* Connection failed, or broke mid-body (timeout, reset, bad chunk). */
             snprintf(err, err_size, ok2xx ? "%s (stream incomplete after %lu events)"
@@ -197,9 +202,10 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
         }
 
         /*
-         * Retry only while nothing reached the screen: tools never run from
+         * Retry only while no text reached the screen: tools never run from
          * an incomplete stream, so the only cost of a late retry would be
-         * duplicated text. We surface the error instead.
+         * duplicated text. We surface the error instead. (Calls listed by
+         * then are listed again; they are one line each.)
          */
         if (ms.shown && retry) {
             size_t n = strlen(err);

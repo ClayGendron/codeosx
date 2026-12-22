@@ -53,6 +53,10 @@ int term_cp_width(unsigned long cp);
 /* Columns of stdout's terminal ($COLUMNS, else 80, if unknown). */
 int term_width(void);
 
+/* Where text for reading wraps (replies, tables, questions): that, at most TERM_TEXT. */
+#define TERM_TEXT 90
+int term_text_width(void);
+
 /* Rows of stdout's terminal ($LINES, else 24, if unknown). */
 int term_height(void);
 
@@ -82,13 +86,13 @@ void term_error(const char *msg);
 /*
  * Typed keys not echoed (on = 0) while output is going on, so they cannot
  * land in it; they wait in the terminal, unprocessed (Return stays \r),
- * for the input box, which takes over with term_echo_handoff(). on = 1 puts
+ * for the line editor, which takes over with term_echo_handoff(). on = 1 puts
  * the terminal back as it was. Returns 1 if echo was off before, 0 if on, -1 if not a tty.
  */
 int term_echo(int on);
 
 /*
- * The input box starting: fill *orig with the terminal as it was before
+ * The line editor starting: fill *orig with the terminal as it was before
  * term_echo(0) (or as it is now) and take over restoring it. The keys
  * typed meanwhile stay unread and unechoed. Returns 0 or -1.
  */

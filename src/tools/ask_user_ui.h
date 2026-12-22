@@ -1,5 +1,5 @@
 /*
- * ask_user_ui.h - Questions for the ask_user tool, in plain lines
+ * ask_user_ui.h - Questions for the ask tool, in plain lines
  *
  * Each question with its numbered choices, then a prompt where the answer
  * is typed as a normal line ("2", or "1 3" when several may be chosen);

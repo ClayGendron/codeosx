@@ -30,15 +30,35 @@ static void on_sigint(int sig)
     g_interrupted = 1;
 }
 
+void (*util_dying)(void) = NULL;
+
+/* Only async-signal-safe calls here and in util_dying. */
+void util_die(int sig)
+{
+    if (util_dying != NULL) util_dying();
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
 void util_install_signals(void)
 {
+    static const int fatal[] = { SIGTERM, SIGHUP, SIGQUIT };
     struct sigaction sa;
+    struct sigaction old;
+    int i;
 
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_sigint;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;            /* no SA_RESTART: let blocking calls see EINTR */
     sigaction(SIGINT, &sa, NULL);
+
+    sa.sa_handler = util_die;
+    for (i = 0; i < 3; i++) {   /* ignored (nohup codeosx ...) stays ignored */
+        if (sigaction(fatal[i], NULL, &old) == 0 && old.sa_handler != SIG_IGN) {
+            sigaction(fatal[i], &sa, NULL);
+        }
+    }
 
     /* A dropped connection must surface as a write error, not kill us. */
     sa.sa_handler = SIG_IGN;
@@ -80,30 +100,42 @@ void util_tick(void)
     }
 }
 
-int util_sleep_ms(long ms)
+int util_wait_fd(int fd, int want_write, long ms)
 {
-    double end;
-    double now;
+    fd_set set;
     struct timeval tv;
+    double end = util_now_ms() + (double)ms;
     long left;
+    int r;
 
-    end = util_now_ms() + (double)ms;
     for (;;) {
         if (util_interrupted()) {
-            return -1;
+            return UTIL_INTERRUPTED;
         }
-        now = util_now_ms();
-        if (now >= end) {
-            return 0;
+        left = (long)(end - util_now_ms());
+        if (left <= 0) {
+            return UTIL_TIMEOUT;
         }
-        left = (long)(end - now);
-        if (left > 100) {
-            left = 100;
+        FD_ZERO(&set);
+        if (fd >= 0) {
+            FD_SET(fd, &set);
         }
         tv.tv_sec = 0;
-        tv.tv_usec = left * 1000;
-        select(0, NULL, NULL, NULL, &tv);
+        tv.tv_usec = (left < 100 ? left : 100) * 1000;
+        r = select(fd + 1, want_write ? NULL : &set, want_write ? &set : NULL, NULL, &tv);
+        if (r < 0 && errno != EINTR) {
+            return -1;
+        }
+        util_tick();        /* when data keeps coming too: the spinner still moves */
+        if (r > 0) {
+            return 0;
+        }
     }
+}
+
+int util_sleep_ms(long ms)
+{
+    return util_wait_fd(-1, 0, ms) == UTIL_TIMEOUT ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -119,7 +151,7 @@ void strbuf_init(strbuf_t *sb)
 static int strbuf_grow(strbuf_t *sb, size_t extra, int exact)
 {
     size_t need = sb->len + extra + 1;
-    size_t cap = sb->cap ? sb->cap : 256;
+    size_t cap = sb->cap * 2;
     char *p;
 
     if (sb->oom) {
@@ -132,15 +164,11 @@ static int strbuf_grow(strbuf_t *sb, size_t extra, int exact)
     if (need <= sb->cap) {
         return 0;
     }
-    if (exact && need > cap) {
-        cap = need;
+    if (cap < 256) {
+        cap = 256;
     }
-    while (cap < need) {
-        if (cap > ((size_t)-1) / 2) {
-            cap = need;
-            break;
-        }
-        cap *= 2;
+    if (exact || cap < need) {
+        cap = need;
     }
     p = (char *)realloc(sb->data, cap);
     if (p == NULL) {
@@ -190,10 +218,17 @@ int strbuf_appendf(strbuf_t *sb, const char *fmt, ...)
     if (n < 0) {
         return -1;
     }
-    if ((size_t)n >= sizeof(tmp)) {
-        n = (int)sizeof(tmp) - 1;
+    if ((size_t)n < sizeof(tmp)) {
+        return strbuf_append(sb, tmp, (size_t)n);
     }
-    return strbuf_append(sb, tmp, (size_t)n);
+    if (strbuf_grow(sb, (size_t)n, 0) != 0) {
+        return -1;
+    }
+    va_start(ap, fmt);
+    vsnprintf(sb->data + sb->len, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    sb->len += (size_t)n;
+    return 0;
 }
 
 char *strbuf_detach(strbuf_t *sb)
@@ -273,18 +308,7 @@ char *util_strncpy_safe(char *dest, const char *src, size_t size)
 
 char *util_strdup(const char *s)
 {
-    size_t n;
-    char *p;
-
-    if (s == NULL) {
-        return NULL;
-    }
-    n = strlen(s) + 1;
-    p = (char *)malloc(n);
-    if (p != NULL) {
-        memcpy(p, s, n);
-    }
-    return p;
+    return s != NULL ? strdup(s) : NULL;
 }
 
 int util_is_absolute_path(const char *path)

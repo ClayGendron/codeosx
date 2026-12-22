@@ -13,7 +13,8 @@
  *
  * Oracles (CONTRIBUTING.md: untrusted text goes through term_safe() or
  * the Markdown renderer, "which strip control characters"):
- *   - no C0 control byte except LF and TAB, and no DEL, reaches stdout;
+ *   - no C0 control byte except LF and TAB, no DEL and no C1 control
+ *     (U+0080 to U+009F) reaches stdout;
  *   - ESC appears only as the renderer's own SGR sequences ESC [ 0-9; m
  *     (none at all without colour);
  *   - the streamed render (text cut at random points) prints exactly what
@@ -156,6 +157,10 @@ static void check_terminal_safe(const fuzz_buf_t *o, int color, const char *what
         if ((c < 0x20 && c != '\n' && c != '\t') || c == 0x7f) {
             fuzz_fail("%s: raw control byte 0x%02x reached the terminal at byte %lu",
                       what, (unsigned)c, (unsigned long)i);
+        }
+        if (c == 0xC2 && i + 1 < o->len && o->data[i + 1] >= 0x80 && o->data[i + 1] < 0xA0) {
+            fuzz_fail("%s: C1 control U+%04x reached the terminal at byte %lu",
+                      what, (unsigned)o->data[i + 1], (unsigned long)i);
         }
     }
 }

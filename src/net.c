@@ -109,47 +109,6 @@ static char g_sys_why[128];          /* why it failed (auto then uses pqpipe) */
 static char g_status[320];           /* provider and what it negotiated */
 static char g_fail[256];             /* why the last connection failed, if none worked */
 
-/* ------------------------------------------------------------------ */
-/* The one wait loop                                                   */
-/* ------------------------------------------------------------------ */
-
-/*
- * Wait until fd is readable (want_write == 0) or writable (want_write != 0).
- * Returns 0 when ready, NET_TIMEOUT after timeout_ms of nothing,
- * NET_INTERRUPTED on Ctrl-C, NET_ERR on select failure.
- */
-static int wait_fd(int fd, int want_write, long timeout_ms)
-{
-    fd_set set;
-    struct timeval tv;
-    double deadline;
-    int r;
-
-    deadline = util_now_ms() + (double)timeout_ms;
-    for (;;) {
-        if (util_interrupted()) {
-            return NET_INTERRUPTED;
-        }
-        if (util_now_ms() >= deadline) {
-            return NET_TIMEOUT;
-        }
-        FD_ZERO(&set);
-        FD_SET(fd, &set);
-        tv.tv_sec = 0;
-        tv.tv_usec = 100000;
-        r = select(fd + 1, want_write ? NULL : &set, want_write ? &set : NULL,
-                   NULL, &tv);
-        if (r > 0) {
-            util_tick();        /* data keeps coming: the spinner still moves */
-            return 0;
-        }
-        if (r < 0 && errno != EINTR) {
-            return NET_ERR;
-        }
-        util_tick();
-    }
-}
-
 static int raw_read(net_conn_t *c, unsigned char *buf, size_t len)
 {
     ssize_t n;
@@ -169,7 +128,7 @@ static int raw_read(net_conn_t *c, unsigned char *buf, size_t len)
             return 0;
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            w = wait_fd(c->fd, 0, c->idle_ms);
+            w = util_wait_fd(c->fd, 0, c->idle_ms);
             if (w != 0) {
                 c->io_code = w;
                 return -1;
@@ -202,7 +161,7 @@ static int raw_write_all(net_conn_t *c, const unsigned char *p, size_t len)
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            w = wait_fd(c->fd, 1, c->idle_ms);
+            w = util_wait_fd(c->fd, 1, c->idle_ms);
             if (w != 0) {
                 return c->io_code = w;
             }
@@ -276,15 +235,13 @@ static void tls_describe(net_conn_t *c, long e)
     snprintf(c->err, sizeof(c->err), "%s (error %ld)", m, e);
 }
 
-static const char *tls_version(unsigned v)
+/* The /status text: TLS 1.<minor>, or just TLS if minor is negative (not known). */
+static void set_status(int minor, const char *provider)
 {
-    switch (v) {
-    case 0x0304: case 10: return "TLS 1.3";
-    case 0x0303: case 8:  return "TLS 1.2";
-    case 0x0302: case 7:  return "TLS 1.1";
-    case 0x0301: case 4:  return "TLS 1.0";
-    default:              return "TLS";
-    }
+    char v[16];
+
+    sprintf(v, " 1.%d", minor);
+    snprintf(g_status, sizeof(g_status), "system, TLS%s (%s)", minor < 0 ? "" : v, provider);
 }
 #endif
 
@@ -322,7 +279,7 @@ static int connect_one(net_conn_t *c, const struct sockaddr_in *addr,
         return NET_ERR;
     }
     if (r < 0) {
-        r = wait_fd(c->fd, 1, timeout_ms);
+        r = util_wait_fd(c->fd, 1, timeout_ms);
         if (r != 0) {
             snprintf(c->err, sizeof(c->err), "connect: %s",
                      r == NET_TIMEOUT ? "timed out" : code_text(r));
@@ -340,7 +297,7 @@ static int connect_one(net_conn_t *c, const struct sockaddr_in *addr,
             return NET_ERR;
         }
     }
-    /* Stay non-blocking: every read/write goes through wait_fd(). */
+    /* Stay non-blocking: every read/write goes through util_wait_fd(). */
     return 0;
 }
 
@@ -348,25 +305,31 @@ static int tcp_open(net_conn_t *c, const net_opts_t *opts, long cto)
 {
     struct hostent *he;
     struct sockaddr_in addr;
-    int i;
+    const char *list = NULL;
+    char *ip = NULL;
     int r;
 
     util_tick();
     he = gethostbyname(opts->host);
-    if (he == NULL || he->h_addrtype != AF_INET || he->h_addr_list[0] == NULL) {
+    /* The list of pointers is not aligned on some systems (macOS): copy each */
+    if (he != NULL) list = (const char *)he->h_addr_list;
+    if (list != NULL) memcpy(&ip, list, sizeof(ip));
+    if (ip == NULL || he->h_addrtype != AF_INET) {
         snprintf(c->err, sizeof(c->err), "cannot resolve host %s", opts->host);
         return NET_ERR;
     }
     r = NET_ERR;
-    for (i = 0; he->h_addr_list[i] != NULL; i++) {
+    while (ip != NULL) {
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         addr.sin_port = htons((unsigned short)opts->port);
-        memcpy(&addr.sin_addr, he->h_addr_list[i], sizeof(addr.sin_addr));
+        memcpy(&addr.sin_addr, ip, sizeof(addr.sin_addr));
         r = connect_one(c, &addr, cto);
         if (r == 0 || r == NET_INTERRUPTED) {
             break;
         }
+        list += sizeof(ip);
+        memcpy(&ip, list, sizeof(ip));
     }
     return r;
 }
@@ -450,8 +413,8 @@ static int st_open(net_conn_t *c, const net_opts_t *opts, long cto)
     }
     v = kSSLProtocolUnknown;
     SSLGetNegotiatedProtocolVersion(c->ssl, &v);
-    snprintf(g_status, sizeof(g_status), "system, %s (SecureTransport)",
-             tls_version((unsigned)v));
+    /* Numbers, not names: old SDKs lack kTLSProtocol11 (7), 12 (8) and 13 (10). */
+    set_status(v == 10 ? 3 : v == 8 ? 2 : v == 7 ? 1 : v == 4 ? 0 : -1, "SecureTransport");
     return 0;
 }
 
@@ -517,14 +480,24 @@ typedef struct {
 #define NWOP_SENT  2
 #define NWOP_CLOSE 3
 
-static void nw_maybe_free(struct nwc *w)
+/* The end of every step on the queue: wake nw_wait(), free w when all is done. */
+static void nw_done(struct nwc *w)
 {
+    dispatch_semaphore_signal(w->sem);
     if (w->closing && w->state == NWS_CANCELLED && !w->rx_busy && !w->tx_busy) {
         nw_release(w->conn);
         dispatch_release(w->sem);
         dispatch_release(w->q);
         free(w);
     }
+}
+
+/* The error's code, never 0. */
+static int nw_code(nw_error_t e)
+{
+    int code = nw_error_get_error_code(e);
+
+    return code != 0 ? code : -1;
 }
 
 static void nw_on_state(struct nwc *w, nw_connection_state_t s, nw_error_t e)
@@ -563,8 +536,7 @@ static void nw_on_state(struct nwc *w, nw_connection_state_t s, nw_error_t e)
     } else if (s == nw_connection_state_cancelled) {
         w->state = NWS_CANCELLED;
     }
-    dispatch_semaphore_signal(w->sem);
-    nw_maybe_free(w);
+    nw_done(w);
 }
 
 static void nw_on_receive(struct nwc *w, dispatch_data_t content, int complete,
@@ -588,26 +560,18 @@ static void nw_on_receive(struct nwc *w, dispatch_data_t content, int complete,
     if (complete) {
         w->rx_eof = 1;
     } else if (e != NULL) {
-        w->rx_err = nw_error_get_error_code(e);
-        if (w->rx_err == 0) {
-            w->rx_err = -1;
-        }
+        w->rx_err = nw_code(e);
     }
-    dispatch_semaphore_signal(w->sem);
-    nw_maybe_free(w);
+    nw_done(w);
 }
 
 static void nw_on_sent(struct nwc *w, nw_error_t e)
 {
     w->tx_busy = 0;
     if (e != NULL) {
-        w->tx_err = nw_error_get_error_code(e);
-        if (w->tx_err == 0) {
-            w->tx_err = -1;
-        }
+        w->tx_err = nw_code(e);
     }
-    dispatch_semaphore_signal(w->sem);
-    nw_maybe_free(w);
+    nw_done(w);
 }
 
 /* Runs on the queue (dispatch_sync_f / dispatch_async_f). */
@@ -654,7 +618,7 @@ static void nw_step(void *ctx)
         if (w->state != NWS_CANCELLED) {
             nw_connection_cancel(w->conn);
         }
-        nw_maybe_free(w);
+        nw_done(w);
         free(o);
         break;
     }
@@ -737,8 +701,8 @@ static int nw_open(net_conn_t *c, const net_opts_t *opts, long cto)
         }
         return NET_ERR;
     }
-    snprintf(g_status, sizeof(g_status), "system, %s (Network.framework)",
-             tls_version(w->tls_ver));
+    /* The version number in the protocol: 0x0303 is TLS 1.2; 0 if not known */
+    set_status((int)(w->tls_ver & 0xff) - 1, "Network.framework");
     return 0;
 }
 
@@ -848,10 +812,9 @@ static int install_help(char *err, size_t err_size, const char *first)
  */
 static int pq_find(char *err, size_t err_size)
 {
-    static const char FIXED[] = "/usr/local/bin\0/opt/homebrew/bin\0";
-    const char *path;
     const char *p;
     size_t n;
+    int fixed;
 
     if (g_pq[0] != '\0') {
         return 0;
@@ -865,25 +828,19 @@ static int pq_find(char *err, size_t err_size)
                  "(give its full path).", g_pq_env);
         return NET_CONFIG;
     }
-    path = getenv("PATH");
-    for (p = path != NULL ? path : ""; ; p += n + 1) {
-        n = strcspn(p, ":");
-        if (p[0] == '/' && n + 8 < sizeof(g_pq)) {
-            memcpy(g_pq, p, n);
-            strcpy(g_pq + n, "/pqpipe");
-            if (is_exec(g_pq)) {
-                return 0;
+    p = getenv("PATH");
+    for (fixed = 0; fixed < 2; fixed++) {
+        for (; p != NULL; p = p[n] != '\0' ? p + n + 1 : NULL) {
+            n = strcspn(p, ":");
+            if (p[0] == '/' && n + 8 < sizeof(g_pq)) {
+                memcpy(g_pq, p, n);
+                strcpy(g_pq + n, "/pqpipe");
+                if (is_exec(g_pq)) {
+                    return 0;
+                }
             }
         }
-        if (p[n] == '\0') {
-            break;
-        }
-    }
-    for (p = FIXED; *p != '\0'; p += strlen(p) + 1) {
-        sprintf(g_pq, "%s/pqpipe", p);
-        if (is_exec(g_pq)) {
-            return 0;
-        }
+        p = "/usr/local/bin:/opt/homebrew/bin";
     }
     g_pq[0] = '\0';
     return NET_CONFIG;
@@ -939,7 +896,10 @@ static void pq_drain(net_conn_t *c, char *buf, size_t size)
     }
 }
 
-/* Wait for pqpipe to exit (it has closed its end). Returns its status. */
+/*
+ * Wait for pqpipe to exit (it has closed its end). Returns its exit code, or
+ * -1 if it was killed.
+ */
 static int pq_reap(net_conn_t *c)
 {
     int status = -1;
@@ -964,7 +924,22 @@ static int pq_reap(net_conn_t *c)
         util_sleep_ms(10);
     }
     c->pid = 0;
-    return status;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/*
+ * pqpipe has exited: c->err becomes the last line it wrote (eb holds its
+ * stderr so far), or fmt with its exit code if it said nothing. Returns that code.
+ */
+static int pq_ended(net_conn_t *c, char *eb, const char *fmt)
+{
+    int code = pq_reap(c);
+
+    last_line(c->err, sizeof(c->err), eb);
+    if (c->err[0] == '\0') {
+        snprintf(c->err, sizeof(c->err), fmt, code);
+    }
+    return code;
 }
 
 static int pq_open(net_conn_t *c, const net_opts_t *opts, long cto)
@@ -979,7 +954,6 @@ static int pq_open(net_conn_t *c, const net_opts_t *opts, long cto)
     int ep[2];
     int fd;
     int r;
-    int st;
     double deadline;
 
     c->kind = K_PQ;
@@ -1051,18 +1025,12 @@ static int pq_open(net_conn_t *c, const net_opts_t *opts, long cto)
             break;
         }
         if (c->efd < 0) {               /* it exited */
-            st = pq_reap(c);
-            last_line(c->err, sizeof(c->err), eb);
-            if (c->err[0] == '\0') {
-                snprintf(c->err, sizeof(c->err), "pqpipe failed (exit status %d)",
-                         WIFEXITED(st) ? WEXITSTATUS(st) : -1);
-            }
             /* Usage/config errors, certificates and alerts fail again. */
-            r = (WIFEXITED(st) && WEXITSTATUS(st) >= 2) || strstr(c->err, "certificate")
+            return pq_ended(c, eb, "pqpipe failed (exit status %d)") >= 2
+                || strstr(c->err, "certificate")
                 || strstr(c->err, "alert") ? NET_CONFIG : NET_ERR;
-            return r;
         }
-        r = wait_fd(c->efd, 0, (long)(deadline - util_now_ms()));
+        r = util_wait_fd(c->efd, 0, (long)(deadline - util_now_ms()));
         if (r != 0) {
             snprintf(c->err, sizeof(c->err), "%.200s: pqpipe: %s", hostport,
                      r == NET_TIMEOUT ? "timed out" : code_text(r));
@@ -1102,20 +1070,14 @@ static void pq_free(net_conn_t *c)
 static int pq_eof(net_conn_t *c)
 {
     char eb[512];
-    int st;
 
     eb[0] = '\0';
     pq_drain(c, eb, sizeof(eb));
-    st = pq_reap(c);
-    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
-        return 0;
+    if (pq_ended(c, eb, "pqpipe exited (exit status %d)") != 0) {
+        return c->io_code = NET_ERR;
     }
-    last_line(c->err, sizeof(c->err), eb);
-    if (c->err[0] == '\0') {
-        snprintf(c->err, sizeof(c->err), "pqpipe exited (exit status %d)",
-                 WIFEXITED(st) ? WEXITSTATUS(st) : -1);
-    }
-    return c->io_code = NET_ERR;
+    c->err[0] = '\0';
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */

@@ -6,6 +6,7 @@
 
 #include "registry.h"
 #include "../util.h"
+#include "../term.h"
 #include "files.h"
 #include "shell.h"
 #include "ask_user.h"
@@ -107,20 +108,18 @@ void tool_ok(tool_result_t *out, char *text_owned, const char *summary)
 
 void tool_error(tool_result_t *out, const char *message)
 {
-    free(out->text);
-    out->text = util_strdup(message);
+    tool_ok(out, util_strdup(message), message);
     out->is_error = 1;
-    util_strncpy_safe(out->summary, message, sizeof(out->summary));
 }
 
 void tool_result_free(tool_result_t *out)
 {
     free(out->text);
-    free(out->old_lines);
-    free(out->new_lines);
+    free(out->old_text);
+    free(out->new_text);
     out->text = NULL;
-    out->old_lines = NULL;
-    out->new_lines = NULL;
+    out->old_text = NULL;
+    out->new_text = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -129,52 +128,15 @@ void tool_result_free(tool_result_t *out)
 
 void tool_utf8_sanitize(char *s, size_t len)
 {
-    unsigned char *p;
     size_t i;
-    size_t need;
-    size_t k;
-    unsigned long cp;
-    unsigned char c;
+    int n;
 
-    if (s == NULL) {
-        return;
-    }
-    p = (unsigned char *)s;
-    i = 0;
-    while (i < len) {
-        c = p[i];
-        if (c < 0x80) {
-            if (c == 0) {
-                p[i] = '?';
-            }
-            i++;
-            continue;
+    for (i = 0; s != NULL && i < len; i += (size_t)n) {
+        /* 0xFFFD: a byte that is not UTF-8, unless it is there as such (EF BF BD) */
+        if (s[i] == '\0' || (term_utf8_next(s + i, len - i, &n) == 0xFFFD
+                             && !(n == 3 && s[i] == '\xef'))) {
+            s[i] = '?';
+            n = 1;
         }
-        if (c >= 0xC2 && c <= 0xDF) {
-            need = 1;
-            cp = c & 0x1F;
-        } else if (c >= 0xE0 && c <= 0xEF) {
-            need = 2;
-            cp = c & 0x0F;
-        } else if (c >= 0xF0 && c <= 0xF4) {
-            need = 3;
-            cp = c & 0x07;
-        } else {
-            p[i++] = '?';
-            continue;
-        }
-        for (k = 1; k <= need; k++) {
-            if (i + k >= len || (p[i + k] & 0xC0) != 0x80) {
-                break;
-            }
-            cp = (cp << 6) | (p[i + k] & 0x3F);
-        }
-        if (k <= need
-            || (need == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)))
-            || (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
-            p[i++] = '?';
-            continue;
-        }
-        i += need + 1;
     }
 }

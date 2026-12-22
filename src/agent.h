@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "cJSON.h"
+#include "util.h"
 #include "tools/registry.h"
 
 #define AGENT_OK            0
@@ -44,12 +45,11 @@ typedef struct {
 typedef struct {
     config_t *config;
     transcript_t transcript;
-    char *req_prefix;       /* {"model":..,"system":..,"tools":[..],"messages":[ */
-    size_t req_prefix_len;
-    char *req_suffix;       /* ],"cache_control":..} */
-    size_t req_suffix_len;
+    strbuf_t frame;         /* {"model":..,"system":..,"tools":[..],"messages":[ */
+    size_t frame_cut;       /* the messages go here; then ],"cache_control":..} */
     char beta[96];          /* anthropic-beta header value, "" for none */
     char *system_prompt;
+    int forgot;             /* the last turn failed and left nothing in the transcript */
     long usage_in;          /* totals for /usage */
     long usage_out;
     long usage_cache_read;

@@ -12,7 +12,7 @@ what the model writes. They are test code: none of it is linked into `build/code
 | `fuzz_markdown` | `md_print`, `md_stream_*`, `syntax.c`, `term_safe` (colour terminal) | model text | no control byte but LF/TAB, no DEL, ESC only in our own SGR sequences; streamed render equals whole render |
 | `fuzz_markdown_plain` | the same without colour | model text | no ESC or control bytes at all |
 | `fuzz_utf8` | `tool_utf8_sanitize` (`tools/registry.c`) | tool output | equals a byte-by-byte reference at every alignment; result is valid UTF-8 without NUL |
-| `fuzz_files` | `read_file` line logic, `edit_file` matching (`tools/files.c`), in a temp directory | flags, content, old/new string | output and edited file equal a reference implementation |
+| `fuzz_files` | `read` line logic, `edit` matching (`tools/files.c`), in a temp directory | flags, content, up to 4 old/new strings | output and edited file equal a reference implementation |
 
 The streaming parsers get each input three times: whole, one byte at a time, and cut at
 random points chosen from the input, and every run must give the same result.

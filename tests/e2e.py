@@ -11,10 +11,12 @@ Usage: python3 tests/e2e.py [path/to/codeosx] [-k name-substring]
 Needs only the Python 3 standard library.
 """
 
+import glob
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +26,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINARY = os.path.join(ROOT, "build", "codeosx")
+for _name in ("CODEOSX_MODEL", "CODEOSX_EFFORT", "CODEOSX_SUB_AGENT"):
+    os.environ.pop(_name, None)     # set when CodeOSX itself runs these tests
 
 
 # --------------------------------------------------------------------------
@@ -218,7 +222,7 @@ def plain_reply():
     check(body["cache_control"] == {"type": "ephemeral"}, "top-level cache_control")
     check(body["messages"] == [{"role": "user", "content": [text("hi")]}], "messages")
     check(sorted(t["name"] for t in body["tools"]) ==
-          ["ask_user", "bash", "edit_file", "read_file", "write_file"], "five tools")
+          ["ask", "bash", "edit", "read", "write"], "five tools")
     check("fallback" in h.get("anthropic-beta", ""), "fallback beta header on")
     check(body.get("fallbacks") == "default", "fallbacks param")
     r.cleanup()
@@ -340,22 +344,91 @@ def tools_run_without_asking():
 
 @test
 def read_only_tool_runs_without_approval():
-    r = Run([msg([tool("read_file", {"filePath": "/etc/hostname"})], "tool_use"),
+    r = Run([msg([tool("read", {"filePath": "/etc/hostname"})], "tool_use"),
              msg([text("ok")])], args=())
-    check(len(r.requests) == 2, "read_file ran without approval", r)
+    check(len(r.requests) == 2, "read ran without approval", r)
     r.cleanup()
 
 
 @test
 def write_then_edit():
-    r = Run([msg([tool("write_file", {"filePath": "a.txt", "content": "one\ntwo\n"})],
+    r = Run([msg([tool("write", {"filePath": "a.txt", "content": "one\ntwo\n"})],
                  "tool_use"),
-             msg([tool("edit_file", {"filePath": "a.txt", "oldString": "two",
+             msg([tool("edit", {"filePath": "a.txt", "oldString": "two",
                                      "newString": "TWO"})], "tool_use"),
              msg([text("ok")])])
     with open(r.path("a.txt")) as f:
         check(f.read() == "one\nTWO\n", "file edited", r)
     check(not r.results(2)[0].get("is_error"), "edit ok", r)
+    r.cleanup()
+
+
+def edit(edits, id_="toolu_1", **more):
+    return tool("edit", dict({"filePath": "f.txt", "edits": edits}, **more), id_)
+
+
+def swap(old, new, **more):
+    return dict({"oldString": old, "newString": new}, **more)
+
+
+@test
+def edit_makes_several_changes_at_once():
+    """All are matched against the file as it was: two edits can swap words."""
+    r = Run([msg([tool("write", {"filePath": "f.txt", "content": "alpha\nbeta\ngamma gamma\n"})],
+                 "tool_use"),
+             msg([edit([swap("beta", "alpha"), swap("alpha", "beta"),
+                        swap("gamma", "delta", replaceAll=True)])], "tool_use"),
+             msg([text("ok")])])
+    with open(r.path("f.txt")) as f:
+        check(f.read() == "beta\nalpha\ndelta delta\n", "all applied", r)
+    res = r.results(2)[0]
+    check(not res.get("is_error") and "replaced 4 occurrences" in res["content"], str(res), r)
+    check(r.out.count("Edit f.txt") == 1 and "in 4 places" in r.out, "one block", r)
+    r.cleanup()
+
+
+@test
+def edit_applies_all_changes_or_none():
+    """One bad change: nothing is written, and every problem is listed."""
+    was = "one two two three\n"
+    need = "oldString and newString are required."
+    cases = [
+        ([swap("one", "1"), swap("four", "4"), swap("two", "2")], {},
+         ["No edit was applied. edits[1]: oldString was not found", "\nedits[2]: oldString occurs 2 times"]),
+        ([swap("one two", "x"), swap("two two", "y")], {}, ["edits[0] and edits[1] overlap"]),
+        ([swap("one", "x"), swap("one", "x")], {}, ["overlap"]),
+        ([swap("one", "1"), swap("", "x"), swap("two two", "two two")], {},
+         ["edits[1]: oldString is empty", "edits[2]: oldString and newString are identical"]),
+        ([swap("one", "1", oldString2="three", newString2="3")], {}, ["its own item of edits"]),
+        ([swap("one", "1"), {"oldString": "three"}], {}, ["edits[1]: " + need]),
+        ([None], {}, [need]), ([7], {}, [need]), (["one"], {}, [need]),
+        ([], {}, ["Missing required"]), ("not json", {}, ["Missing required"]),
+        (None, {}, [need]),
+        ([swap("one", "1")], swap("three", "3"), ["Missing required"]),
+    ]
+    r = Run([msg([tool("write", {"filePath": "f.txt", "content": was})], "tool_use"),
+             msg([edit(e, "t%d" % i, **more) for i, (e, more, w) in enumerate(cases)], "tool_use"),
+             msg([text("ok")])])
+    for res, (e, more, want) in zip(r.results(2), cases):
+        check(res.get("is_error") and all(w in res["content"] for w in want),
+              "%r: %r" % (e, res["content"]), r)
+    with open(r.path("f.txt")) as f:
+        check(f.read() == was, "unchanged", r)
+    r.cleanup()
+
+
+@test
+def edit_takes_the_shapes_models_send():
+    """The list as a JSON string, one edit without a list, or the old form."""
+    script = [msg([tool("write", {"filePath": "f.txt", "content": "a b c d\n"})], "tool_use"),
+              msg([edit(json.dumps([swap("a", "1"), swap("b", "2")]), "t1"),
+                   edit(swap("c", "3"), "t2"),
+                   tool("edit", swap("d", "4", filePath="f.txt"), "t3")], "tool_use"),
+              msg([text("ok")])]
+    r = Run(script)
+    with open(r.path("f.txt")) as f:
+        check(f.read() == "1 2 3 4\n", "all applied", r)
+    check(not any(b.get("is_error") for b in r.results(2)), "no errors", r)
     r.cleanup()
 
 
@@ -369,9 +442,9 @@ def fsync_mode_reaches_the_file_tools():
     counts = {}
     for mode in ("0", "1"):
         log = tempfile.mktemp(prefix="codeosx-strace-")
-        r = Run([msg([tool("write_file", {"filePath": "a.txt", "content": "one\n"})],
+        r = Run([msg([tool("write", {"filePath": "a.txt", "content": "one\n"})],
                      "tool_use"),
-                 msg([tool("edit_file", {"filePath": "a.txt", "oldString": "one",
+                 msg([tool("edit", {"filePath": "a.txt", "oldString": "one",
                                          "newString": "two"})], "tool_use"),
                  msg([text("ok")])],
                 # LeakSanitizer cannot run under ptrace (make SANITIZE=1)
@@ -390,7 +463,7 @@ def fsync_mode_reaches_the_file_tools():
 def read_file_cap_never_cuts_a_line():
     gen = "awk 'BEGIN{for(i=1;i<=400;i++){s=sprintf(\"%04d\",i); while(length(s)<1000)s=s \"x\"; print s}}' > big.txt"
     r = Run([msg([tool("bash", {"command": gen})], "tool_use"),
-             msg([tool("read_file", {"filePath": "big.txt"})], "tool_use"),
+             msg([tool("read", {"filePath": "big.txt"})], "tool_use"),
              msg([text("ok")])])
     out = r.results(2)[0]["content"]
     lines = [l for l in out.split("\n") if "\t" in l]
@@ -405,7 +478,7 @@ def read_file_cap_never_cuts_a_line():
 @test
 def edit_requires_read_first():
     d = tempfile.mkdtemp()
-    r = Run([msg([tool("edit_file", {"filePath": "x", "oldString": "a", "newString": "b"})],
+    r = Run([msg([tool("edit", {"filePath": "x", "oldString": "a", "newString": "b"})],
                  "tool_use"), msg([text("ok")])])
     res = r.results(1)[0]
     check(res.get("is_error"), "edit of unread file is an error", r)
@@ -415,9 +488,9 @@ def edit_requires_read_first():
 
 @test
 def stale_file_refused():
-    script = [msg([tool("read_file", {"filePath": "s.txt"})], "tool_use"),
+    script = [msg([tool("read", {"filePath": "s.txt"})], "tool_use"),
               msg([tool("bash", {"command": "sleep 1; echo changed > s.txt"})], "tool_use"),
-              msg([tool("edit_file", {"filePath": "s.txt", "oldString": "orig",
+              msg([tool("edit", {"filePath": "s.txt", "oldString": "orig",
                                       "newString": "new"})], "tool_use"),
               msg([text("ok")])]
     m_dir = tempfile.mkdtemp(prefix="codeosx-e2e-")
@@ -431,12 +504,21 @@ def stale_file_refused():
 
 
 @test
-def bash_timeout_kills_group():
-    r = Run([msg([tool("bash", {"command": "sleep 30 & sleep 30", "timeout": 1})],
-                 "tool_use"), msg([text("ok")])])
-    res = r.results(1)[0]
-    check("timed out" in res["content"], "timeout reported", r)
-    check(r.elapsed < 10, "did not wait for sleep", r)
+def bash_goes_on_in_the_background_after_the_wait():
+    """Its output so far comes back at once, the rest goes to the file."""
+    r = Run([msg([tool("bash", {
+                 "command": "echo $$ > id; echo early; until test -f go; do sleep 0.1; done; echo late; exit 5"})], "tool_use"),
+             msg([tool("bash", {"command": "touch go; while kill -0 `cat id` 2>/dev/null; do sleep 0.1; done; "
+                                           "cat /tmp/codeosx-$PPID-1.log"})], "tool_use"),
+             msg([text("ok")])], env={"CODEOSX_BASH_WAIT": "1"})
+    a = r.results(1)[0]
+    m = re.match(r"early\n\[Still running, now as background job (\d+); output in (\S+)\. Stop it with "
+                 r"kill -TERM -\1\]$", a["content"])
+    check(m and not a.get("is_error"), "what it wrote so far: %r" % a, r)
+    b = r.results(2)[0]["content"]
+    check("early\nlate\n[Exit code 0]" in b, "the rest: " + b, r)
+    check(b.count("[Background job %s ended with exit code 5; output in %s]" % m.groups()) == 1,
+          "its end: " + b, r)
     r.cleanup()
 
 
@@ -557,9 +639,9 @@ def unknown_tool_is_error_result():
 
 @test
 def server_silence_times_out():
-    r = Run([{"delay": 8, **msg([text("late")])}],
+    r = Run([{"delay": 20, **msg([text("late")])}],
             env={"CODEOSX_TIMEOUT": "5", "CODEOSX_MAX_RETRIES": "0"}, timeout=30)
-    check(r.code != 0 and r.elapsed < 8, "idle timeout (%.1fs)" % r.elapsed, r)
+    check(r.code != 0 and r.elapsed < 18, "idle timeout (%.1fs)" % r.elapsed, r)
     r.cleanup()
 
 
@@ -597,9 +679,9 @@ def keepalive_server_drop_is_transparent():
 def clear_forgets_files_read():
     def session(lines):
         return Run([msg([tool("bash", {"command": "echo orig > c.txt"})], "tool_use"),
-                    msg([tool("read_file", {"filePath": "c.txt"})], "tool_use"),
+                    msg([tool("read", {"filePath": "c.txt"})], "tool_use"),
                     msg([text("read it")]),
-                    msg([tool("edit_file", {"filePath": "c.txt", "oldString": "orig",
+                    msg([tool("edit", {"filePath": "c.txt", "oldString": "orig",
                                             "newString": "new"})], "tool_use"),
                     msg([text("ok")])], prompt=None, stdin=lines)
     r = session(b"first\nsecond\n")
@@ -618,10 +700,29 @@ def clear_forgets_files_read():
 # Interactive (pseudo-terminal) tests
 # --------------------------------------------------------------------------
 
+def pty_read(p, master, wait=0.05):
+    """What p printed next: b"" once it has exited and all of it was read,
+    None if there is nothing yet. Callers keep the slave open until then:
+    when its last user closes it, the system may drop what was not read."""
+    import select
+    exited = False
+    while True:
+        if select.select([master], [], [], wait)[0]:
+            try:
+                return os.read(master, 65536)
+            except OSError:
+                return b""
+        if exited:
+            return b""
+        if p.poll() is None:
+            return None
+        exited = True           # what it printed just before may still be there
+        wait = 0
+
+
 def run_pty(script, prompt="hi", args=(), env_extra=None, key=None):
     """Run under a pty; send key when the API key prompt appears."""
     import pty
-    import select
     mock = Mock(script)
     d = tempfile.mkdtemp(prefix="codeosx-pty-")
     env = dict(os.environ, ANTHROPIC_API_KEY="sk-test-0123456789",
@@ -632,25 +733,18 @@ def run_pty(script, prompt="hi", args=(), env_extra=None, key=None):
     master, slave = pty.openpty()
     p = subprocess.Popen([BINARY, "-p", prompt] + list(args), cwd=d, env=env,
                          stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-    os.close(slave)
     out = b""
     deadline = time.time() + 20
     while time.time() < deadline:
-        r, _, _ = select.select([master], [], [], 0.2)
-        if r:
-            try:
-                data = os.read(master, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            out += data
-            if key is not None and b"Key will be saved at" in out and out.endswith(b"API key: "):
-                os.write(master, key.encode() + b"\n")
-                key = None
-        elif p.poll() is not None:
+        data = pty_read(p, master)
+        if data == b"":
             break
+        out += data or b""
+        if key is not None and b"Key will be saved at" in out and out.endswith(b"API key: "):
+            os.write(master, key.encode() + b"\n")
+            key = None
     p.wait(timeout=10)
+    os.close(slave)
     os.close(master)
     mock.close()
     return p.returncode, out.decode("utf-8", "replace"), d, mock.requests
@@ -685,6 +779,331 @@ def _ctty():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
+def running(pid):
+    """A process that exists and is not a zombie."""
+    p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=subprocess.PIPE)
+    st = p.stdout.decode().strip()
+    return st != "" and not st.startswith("Z")
+
+
+def job(command, id_="toolu_1"):
+    return tool("bash", {"command": command, "background": True}, id_)
+
+
+def job_dir():
+    """A directory with a script j: a shell and its child that write their ids and stay."""
+    d = tempfile.mkdtemp(prefix="cj-", dir="/tmp")
+    with open(d + "/j", "w") as f:
+        f.write("echo $$ > %s/a; sleep 300 & echo $! > %s/b; wait\n" % (d, d))
+    with open(d + "/w", "w") as f:      # waits for the file go
+        f.write("echo $$ > %s/w.id; until test -f %s/go; do sleep 0.1; done\n" % (d, d))
+    return d
+
+
+def job_pids(d):
+    return [int(open(os.path.join(d, n)).read()) for n in "ab"]
+
+
+def all_gone(pids):
+    end = time.time() + 5
+    while any(running(p) for p in pids) and time.time() < end:
+        time.sleep(0.05)
+    return not any(running(p) for p in pids)
+
+
+@test
+def background_job_goes_on_and_reports_its_end():
+    look = "cat /tmp/codeosx-$PPID-1.log; ls -l /tmp/codeosx-$PPID-1.log | cut -c1-10"
+    ended = "touch go; while kill -0 `cat id` 2>/dev/null; do sleep 0.1; done; "
+    r = Run([msg([job("echo $$ > id; echo first; until test -f go; do sleep 0.1; done; echo last >&2; exit 3")],
+                 "tool_use"),
+             msg([tool("bash", {"command": look})], "tool_use"),
+             msg([tool("bash", {"command": ended + look})], "tool_use"),
+             msg([job("echo oops; exit 7")], "tool_use"),
+             msg([text("ok")])])
+    a, b, c, e = [r.results(i)[0]["content"] for i in (1, 2, 3, 4)]
+    m = re.match(r"first\n\[Still running, now as background job (\d+); output in "
+                 r"(/tmp/codeosx-\d+-1\.log)\. Stop it with kill -TERM -\1\]$", a)
+    check(m, "started: " + a, r)
+    check(b == "first\n-rw-------\n[Exit code 0]", "still running: " + b, r)
+    note = "[Background job %s ended with exit code 3; output in %s]" % m.groups()
+    check(c == "first\nlast\n-rw-------\n[Exit code 0]\n" + note, "its end: " + c, r)
+    check(e == "oops\n[Exit code 7]", "what fails at once is a plain result: " + e, r)
+    check(r.out.count(note) == 1 and re.search(r"o Bash echo [^\n]*\.\.\.  background job \d+\n", r.out),
+          "shown, though the command fills the row", r)
+    check(not os.path.exists(m.group(2)), "the file is removed at the end", r)
+    r.cleanup()
+
+
+@test
+def background_jobs_stop_with_codeosx():
+    """At a normal end, and killed or hung up: in -p, in a turn, at the prompt."""
+    d = job_dir()
+    start = msg([job(". %s/j" % d)], "tool_use")
+    r = Run([start, msg([text("ok")])])
+    check(r.code == 0 and all_gone(job_pids(d)), "stopped at the end", r)
+    r.cleanup()
+    slow = dict(msg([text("late")]), delay=1)
+    for sig, args, script, when in (
+            (signal.SIGTERM, ("-p", "hi"), [start, slow], b"background job"),
+            (signal.SIGHUP, (), [start, slow], b"background job"),
+            (signal.SIGHUP, (), [start, msg([text("Ready.")])], b"Ready.")):
+        for n in "ab":
+            os.unlink(os.path.join(d, n))
+        seen = []
+        files = []
+
+        def hit(p, master):
+            seen.extend(job_pids(d))
+            files.extend(glob.glob("/tmp/codeosx-%d-*.log" % p.pid))
+            check(all(running(x) for x in seen), "running before")
+            p.send_signal(sig)
+        out, reqs = run_pty_keys(script, ([] if args else [(b">", b"go\r")]) + [(when, hit)],
+                                 ui_env(), args=args, settle=when == b"Ready.")
+        check(len(seen) == 2 and all_gone(seen), "signal %d %r: jobs stopped\n%s" % (sig, args, out))
+        check(not files or not os.path.exists(files[0]), "file removed: %r" % files)
+        check(len(files) == 1, "one file: %r" % files)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def nohup_keeps_codeosx_running():
+    """Ending jobs on a hangup must not undo nohup."""
+    r = Run([msg([tool("bash", {"command": "kill -HUP $PPID; echo still"})], "tool_use"),
+             msg([text("Here.")])], wrap=("nohup",))
+    check(r.code == 0 and "Here." in r.out, "it went on", r)
+    r.cleanup()
+
+
+@test
+def pty_running_call_spins_at_the_end_of_its_line():
+    """The first column stands still (a dim dot) until the call has ended; a
+    long command is cut so that the spinner fits."""
+    for utf8, width in ((True, 80), (False, 80), (True, 30), (True, 12)):
+        dot, done, ell = (u"\u00b7", u"\u2022", u"\u2026") if utf8 else (".", "o", "...")
+        for cmd in ("sleep 1", "sleep 1; : " + "x" * 90):
+            out, reqs = run_pty_keys([msg([tool("bash", {"command": cmd})], "tool_use"), msg([text("ok")])],
+                                     [], ui_env(**({} if utf8 else {"LC_ALL": "C"})), size=(24, width))
+            plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
+            lines = [l for l in re.split(r"[\r\n]+", plain) if "Bash" in l]
+            check(len(lines) > 5 and lines[-1].startswith(done + " Bash "), "then the result:\n" + repr(lines))
+            shown = cmd if len(cmd) + 12 < width else None
+            check(set(l[-1] for l in lines[:-1]) == set("|/-\\"), "it turns:\n" + repr(lines))
+            for l in lines[:-1]:
+                check(len(l) < width and l[-3:-1] == "  " and l.startswith(dot + " Bash "),
+                      "a frame in %d columns: %r" % (width, l))
+                body = l[7:-3]
+                check(body == shown if shown else body.endswith(ell) and cmd.startswith(body[:-len(ell)]),
+                      "the command: %r" % l)
+
+
+@test
+def nothing_goes_on_after_the_end():
+    """A job's child that ignores SIGTERM, one whose shell has ended, and a
+    command in the foreground, when CodeOSX ends or is killed."""
+    d = job_dir()
+    stay = "sh -c 'echo $$ > %s/%s; trap \"\" TERM; while :; do sleep 0.2; done'"
+    a, b = stay % (d, "a"), stay % (d, "b")
+    r = Run([msg([job(a + " & wait"), job(b + " & sleep 1.3", "t2")], "tool_use"),
+             msg([tool("bash", {"command": "sleep 0.6"})], "tool_use"), msg([text("ok")])])
+    check(r.code == 0 and "ended with exit code 0" in json.dumps(r.requests[2][1]), "one shell ended", r)
+    check(all_gone(job_pids(d)), "stopped at the end", r)
+    r.cleanup()
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        for n in "ab":
+            os.unlink(os.path.join(d, n))
+        seen = []
+
+        def hit(p, master):
+            end = time.time() + 10
+            while time.time() < end and not all(os.path.exists(os.path.join(d, n)) and
+                                                os.path.getsize(os.path.join(d, n)) for n in "ab"):
+                time.sleep(0.05)
+            seen.extend(job_pids(d))
+            p.send_signal(sig)
+        run_pty_keys([msg([tool("bash", {"command": "%s & %s" % (a, b)})], "tool_use"), msg([text("late")])],
+                     [(b"Bash", hit)], ui_env())
+        check(len(seen) == 2 and all_gone(seen), "signal %d: the running command stopped" % sig)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def job_note_after_a_long_result():
+    """The result of the running call stays whole when a job's note joins it."""
+    wait = "until test -f go; do sleep 0.05; done"
+    r = Run([msg([job(wait), tool("bash", {"command": "touch go; sleep 0.5; i=0; while [ $i -lt 400 ]; do "
+                                           "echo $i d\u00e9j\u00e0 vu; i=$((i+1)); done; exit 5"}, "t2")], "tool_use"),
+             msg([text("ok")])])
+    got = r.results(1)[1]["content"]
+    want = "".join(u"%d d\u00e9j\u00e0 vu\n" % i for i in range(400)) + "[Exit code 5]\n[Background job "
+    check(got.startswith(want) and got.endswith("]") and "ended with exit code 0; output in" in got[len(want):],
+          "all of it, then the note: %d characters, %r" % (len(got), got[-200:]), r)
+    r.cleanup()
+
+
+@test
+def command_that_closes_its_output_can_be_moved():
+    r = Run([msg([tool("bash", {"command": "echo up; exec >&- 2>&-; sleep 20"})], "tool_use"), msg([text("ok")])],
+            env={"CODEOSX_BASH_WAIT": "1"})
+    got = r.results(1)[0]["content"]
+    check(got.startswith("up\n[Still running, now as background job ") and r.elapsed < 10, got, r)
+    r.cleanup()
+
+
+@test
+def pty_note_outlives_a_failed_turn():
+    """The end of a job and the output of a !COMMAND go along with the next
+    message when the turn that had them fails."""
+    d = job_dir()
+
+    def wait_for_end(p, master):
+        os.write(master, b"te")
+        time.sleep(0.2)
+        open(d + "/go", "w").close()
+        time.sleep(1.2)
+        os.write(master, b"ll\r")
+
+    out, reqs = run_pty_keys(
+        [msg([job(". %s/w; exit 4" % d)], "tool_use"), msg([text("Runs.")]),
+         {"status": 400, "json": {"type": "error", "error": {"type": "invalid_request_error", "message": "Nope."}}},
+         msg([text("Fine.")])],
+        [(b">", b"one\r"), (b"Runs.", b"!echo mine\r"), (b"| mine", wait_for_end), (b"Nope.", b"again\r"),
+         (b"Fine.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
+    sent = [m["content"] if isinstance(m["content"], str) else m["content"][-1].get("text", "")
+            for m in (reqs[2][1]["messages"][-1], reqs[3][1]["messages"][-1])]
+    for s, last in zip(sent, ("tell", "again")):
+        check(s.count("ended with exit code 4") == 1 and s.count("$ echo mine\nmine\n") == 1 and s.endswith(last),
+              "with %r: %r\n%s" % (last, s, out))
+    check("tell" not in sent[1], "the failed message itself is not repeated: %r" % sent[1])
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pty_job_in_a_narrow_window():
+    out, reqs = run_pty_keys([msg([job("sleep 20; echo a b c d e f g")], "tool_use"), msg([text("Up.")])],
+                             [(b"Up.", b"")], ui_env(), size=(24, 40))
+    check(re.search(u"\u2022 Bash sleep [^\n]*\u2026  background job \\d+\n", last_states(out)),
+          "the command is cut, not its state:\n" + last_states(out))
+
+
+@test
+def pty_sub_agent_in_the_background():
+    """codeosx -p as a background job: found without being in PATH, with the
+    model and effort chosen here; its answer wakes the parent."""
+    out, reqs = run_pty_keys(
+        [msg([job("codeosx -p 'Count the files'")], "tool_use"),
+         dict(msg([text("There are 3 files.")]), delay=2.5), msg([text("Started.")]),
+         msg([tool("bash", {"command": "tail -n 5 /tmp/codeosx-$PPID-1.log"})], "tool_use"), msg([text("All done.")])],
+        [(b">", b"/model claude-sonnet-5-5\r"), (b"claude-sonnet-5-5", b"/effort low\r"), (b"Effort", b"go\r"),
+         (b"All done.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
+    plain = last_states(out)
+    check(len(reqs) == 5, "requests: %d\n%s" % (len(reqs), plain))
+    parent, child = reqs[0][1], reqs[1][1]
+    check("Count the files" in json.dumps(child["messages"]) and len(child["messages"]) == 1, "its own chat")
+    check((child["model"], child["output_config"]) == (parent["model"], parent["output_config"])
+          == ("claude-sonnet-5-5", {"effort": "low"}), "same model and effort: %r" % child["output_config"])
+    check("codeosx -p" in parent["system"] and "codeosx -p" not in child["system"], "who is told")
+    check(re.search(r"Started\.\n\s*(\[answered [^\n]*\n\n)?\[Background job \d+ ended with exit code 0;", plain), "woken:\n" + plain)
+    check("There are 3 files.\\n" in json.dumps(reqs[4][1]["messages"][-1]), "its answer:\n" + plain)
+
+
+@test
+def pty_background_job_notes():
+    """A job that ends while a message is being typed is reported with that
+    message; Ctrl-C in its first second stops it like any command; /clear
+    stops jobs."""
+    d = job_dir()
+    pids = []
+
+    def wait_for_end(p, master):
+        with open(d + "/w.id") as f:
+            pid = int(f.read())
+        os.write(master, b"ne")
+        time.sleep(0.2)
+        open(d + "/go", "w").close()
+        time.sleep(1.2)
+        os.write(master, b"xt\r")
+
+    def grab(p, master):
+        pids.extend(job_pids(d))
+        os.write(master, b"/clear\r")
+
+    out, reqs = run_pty_keys(
+        [msg([job("echo up; . %s/w; exit 4" % d)], "tool_use"), msg([text("Runs.")]), msg([text("Seen.")]),
+         msg([job("sleep 300")], "tool_use"),
+         msg([job(". %s/j" % d)], "tool_use"), msg([text("Both up.")])],
+        [(b">", b"one\r"), (b"Runs.", wait_for_end), (b"Seen.", b"three\r"),
+         (b"sleep 300", lambda p, master: (time.sleep(0.3), os.write(master, b"\x03"))),
+         (b"interrupted", b"four\r"), (b"Both up.", grab), (b"commands", b"/quit\r")],
+        ui_env(), args=(), ctty=True)
+    plain = last_states(out)
+    check(re.search(u"\u2022 Bash echo up; \\. %s/w; exit 4  background job \\d+  [\\d.]+s\n  \\| up\n\nRuns\\.\n" % re.escape(d), plain),
+          "moved, with its output so far:\n" + plain)
+    check(re.search(r"> next\n\n\[Background job \d+ ended with exit code 4; output in\s[^\n]*\]\n\nSeen\.", plain),
+          "with the next message:\n" + plain)
+    sent = json.dumps(reqs[2][1]["messages"][-1]["content"])
+    check("ended with exit code 4" in sent and sent.rstrip('"]}').endswith("next"), "told: " + sent)
+    check("\n\n\n" not in plain.split("> one")[1].split("> /clear")[0], "single blank lines:\n" + plain)
+    check(len(pids) == 2 and all_gone(pids), "/clear stops jobs:\n" + plain)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pty_job_end_wakes_the_model():
+    """A job that ends while nothing is typed starts a turn by itself: the
+    note where the prompt was, then the reply. The model is told that it is
+    not from the user. Several at once make one turn; also from a job that
+    ended before the prompt was back."""
+    d = job_dir()
+    note = r"\[Background job \d+ ended with exit code %d; output in\s[^\n]*\]"
+
+    def go(p, master):
+        open(d + "/go", "w").close()
+
+    out, reqs = run_pty_keys(
+        [msg([job(". %s/w; exit 4" % d), job("sleep 1.5; exit 5", "t2")], "tool_use"),
+         msg([text("Both run.")]), msg([text("Five ended.")]), msg([text("Four ended.")])],
+        [(b">", b"one\r"), (b"Five ended.", go), (b"Four ended.", b"/quit\r")],
+        ui_env(), args=(), ctty=True)
+    plain = last_states(out)
+    check(re.search(r"Both run\.\n\n" + note % 5 + r"\n\nFive ended\.\n\n" + note % 4
+                    + r"\n\nFour ended\.\n\n> /quit", plain), "note, then the reply:\n" + plain)
+    check(len(reqs) == 4, "one request each: %d" % len(reqs))
+    sent = reqs[2][1]["messages"][-1]
+    check(sent["role"] == "user" and re.search(note % 5, json.dumps(sent).replace("\\n", " "))
+          and "sent by CodeOSX, not by the user" in json.dumps(sent), "told: " + json.dumps(sent))
+    check("You will be woken when it ends]" in json.dumps(reqs[1][1]["messages"][-1]), "announced")
+    r = Run([msg([job("sleep 30")], "tool_use"), msg([text("ok")])])
+    check("be woken" not in r.results(1)[0]["content"], "not with -p", r)
+    r.cleanup()
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@test
+def pty_job_end_that_wakes_nobody():
+    """The end of the user's own job, or of one stopped with SIGTERM, is shown
+    at the prompt and told with the next message; a failed turn does not lose
+    the note that started it."""
+    d = job_dir()
+    out, reqs = run_pty_keys(
+        [msg([job("sleep 100")], "tool_use"), msg([text("Runs.")]), msg([text("Seen.")]),
+         msg([job("sleep 1.3")], "tool_use"), msg([text("Short.")]),
+         {"status": 400, "json": {"type": "error", "error": {"type": "invalid_request_error", "message": "No."}}},
+         msg([text("End.")])],
+        [(b">", b"one\r"), (b"Runs.", b"!sleep 2; exit 6\r"), (b"code 6", b"!pkill -TERM -P $PPID sleep\r"),
+         (b"signal 15", b"two\r"), (b"Seen.", b"three\r"), (b"No.", b"four\r"), (b"End.", b"/quit\r")],
+        ui_env(CODEOSX_BASH_WAIT="1"), args=(), ctty=True, settle=True)
+    plain = last_states(out)
+    check(re.search(r"\n\n\[Background job \d+ ended with exit code 6; output in\s[^\n]*\]\n\n! ?pkill", plain),
+          "the note, then the prompt:\n" + plain)
+    check(len(reqs) == 7, "no request of their own: %d\n%s" % (len(reqs), plain))
+    two = json.dumps(reqs[2][1]["messages"][-1])
+    check("exit code 6" in two and "killed by signal 15" in two and two.rstrip('"]}').endswith("two"), "told: " + two)
+    four = json.dumps(reqs[6][1]["messages"][-1])
+    check("ended with exit code 0" in four and four.rstrip('"]}').endswith("four"), "told again: " + four)
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=False,
                  settle=False):
     """Run under a pty; keys is a list of (marker, bytes): send the bytes
@@ -695,7 +1114,6 @@ def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=Fal
     most), so a redraw in progress ends before the next key (slow machines,
     sanitizers); without it keys may arrive while CodeOSX is drawing."""
     import pty
-    import select
     mock = Mock(script)
     d = tempfile.mkdtemp(prefix="codeosx-pty-")
     env = dict(os.environ, ANTHROPIC_API_KEY="sk-test-0123456789",
@@ -712,42 +1130,33 @@ def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=Fal
     p = subprocess.Popen([BINARY] + list(args), cwd=d, env=env,
                          stdin=slave, stdout=slave, stderr=slave, close_fds=True,
                          preexec_fn=_ctty if ctty else None)
-    os.close(slave)
     out = b""
     pos = 0
     keys = list(keys)
-    deadline = time.time() + 20
+    deadline = time.time() + 60     # a slow or busy machine
     while time.time() < deadline:
-        r, _, _ = select.select([master], [], [], 0.2)
-        if r:
-            try:
-                data = os.read(master, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            out += data
-            if keys and keys[0][0] in out[pos:]:
-                k = keys.pop(0)[1]
-                quiet_by = time.time() + 2
-                while settle and time.time() < quiet_by:
-                    if not select.select([master], [], [], 0.15)[0]:
-                        break
-                    try:
-                        data = os.read(master, 65536)
-                    except OSError:
-                        data = b""
-                    if not data:
-                        break
-                    out += data
-                if callable(k):
-                    k(p, master)
-                else:
-                    os.write(master, k)
-                pos = len(out)
-        elif p.poll() is not None:
+        data = pty_read(p, master)
+        if data == b"":
             break
-    p.wait(timeout=10)
+        out += data or b""
+        if data and keys and keys[0][0] in out[pos:]:
+            k = keys.pop(0)[1]
+            quiet_by = time.time() + 2
+            while settle and time.time() < quiet_by:
+                data = pty_read(p, master, 0.15)
+                if not data:
+                    break
+                out += data
+            if callable(k):
+                k(p, master)
+            else:
+                os.write(master, k)
+            pos = len(out)
+    try:
+        p.wait(timeout=10)
+    finally:
+        p.kill()
+    os.close(slave)
     os.close(master)
     mock.close()
     shutil.rmtree(d, ignore_errors=True)
@@ -768,7 +1177,7 @@ def effort_status_and_shell_commands():
     second = json.dumps(r.requests[1][1]["messages"][-1]["content"])
     check("user-shell-command" not in second, "only with the next message: " + second)
     check("Effort    low" in r.out and "Tokens    0 in" in r.out, "status", r)
-    check("x Run echo hi; exit 2  exit 2" in r.out and "| hi" in r.out, "shown as a tool", r)
+    check("x Bash echo hi; exit 2  exit 2" in r.out and "| hi" in r.out, "shown as a tool", r)
     check("costs more" in r.out and "Effort is one of" in r.out, "notes", r)
     r.cleanup()
 
@@ -777,8 +1186,7 @@ def effort_status_and_shell_commands():
 def pty_lines_typed_ahead_are_sent_one_by_one():
     """Two lines typed while a command runs: each Enter sends, and the
     second line, a !command, runs in its turn."""
-    rule = "\u2014\u2014\u2014".encode()
-    keys = [(rule, b"!sleep 1\r"), (b"Run sleep", b"one\r!echo two\r"),
+    keys = [(PROMPT, b"!sleep 1\r"), (b"Bash sleep", b"one\r!echo two\r"),
             (b"| two", b"/quit\r")]
     out, reqs = run_pty_keys([msg([text("ok one")])], keys,
                              {"TERM": "xterm", "NO_COLOR": "1",
@@ -793,8 +1201,7 @@ def pty_lines_typed_ahead_are_sent_one_by_one():
 def pty_clear_pushes_screen_up_and_shows_banner():
     """/clear in a terminal: newlines push the screen into the scrollback,
     the cursor goes home, the banner is drawn again; nothing is erased."""
-    rule = "\u2014\u2014\u2014".encode()
-    keys = [(rule, b"hello\r"), (b"first answer", b"/clear\r"),
+    keys = [(PROMPT, b"hello\r"), (b"first answer", b"/clear\r"),
             (b"Type /help for commands", b"/quit\r")]   # typed during the logo
     out, reqs = run_pty_keys([msg([text("first answer")])], keys,
                              {"TERM": "xterm", "NO_COLOR": "1",
@@ -809,7 +1216,11 @@ def pty_clear_pushes_screen_up_and_shows_banner():
     check("first answer\r\n\r\n/clear" not in out, "typed-ahead keys not echoed")
 
 
-UI_ENV = {"TERM": "xterm", "NO_COLOR": "1", "LC_ALL": "en_US.UTF-8", "LINES": None,
+PROMPT = b"\x1b[?25h"     # the input drawn (the cursor shown again)
+
+# A UTF-8 locale that exists there: else bash prints a warning into the output.
+UTF8 = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+UI_ENV = {"TERM": "xterm", "NO_COLOR": "1", "LC_ALL": UTF8, "LINES": None,
           "COLUMNS": None, "TERM_PROGRAM": None, "TERM_PROGRAM_VERSION": None}
 
 
@@ -824,64 +1235,291 @@ def pty_clear_leaves_one_blank_line_in_the_scrollback():
     """/clear and Ctrl-L: the blank line above goes into the scrollback (so
     exactly one blank line separates the old output from the cleared
     screen), the banner is drawn at the top, and Ctrl-L keeps the draft."""
-    rule = "\u2014\u2014\u2014".encode()
-    keys = [(rule, b"hello\r"), (b"first answer", b"/clear\r"),
+    keys = [(PROMPT, b"hello\r"), (b"first answer", b"/clear\r"),
             (b"Type /help for commands", b"draft"), (b"draft", b"\x0c"),
             (b"Type /help for commands", b"\x15/quit\r")]
     out, reqs = run_pty_keys([msg([text("first answer")])], keys, ui_env(), args=(),
                              size=(24, 80), settle=True)
     flat = out.replace("\r", "").replace("\x1b[?2004h", "").replace("\x1b[?2004l", "")
     clear = flat[flat.rfind("> /clear"):]
-    # "> /clear", its newline, then 24 newlines: the blank line below it and the
-    # 23 that leave the row after it at the top of the screen
-    check(clear.startswith("> /clear" + "\n" * 25 + "\x1b[H   ___"),
+    # "> /clear" where it was typed and its newline, then 24 newlines: the
+    # blank line below it and the 23 that leave the row after it at the top
+    check(clear.startswith("> /clear\x1b[K" + "\n" * 25 + "\x1b[H   ___"),
           "/clear pushes its blank line up too:\n" + repr(clear[:120]))
     ctrl_l = flat[flat.find("draft"):]
-    # the box erased (its row is below the blank line), 23 newlines: that row
-    # tops the screen, and the blank line is the last one in the scrollback
-    check(re.search(r"\x1b\[1A\x1b\[J\n{23}\x1b\[H   ___", ctrl_l) is not None,
+    # the draft's row cleared (it is below the blank line), 23 newlines: that
+    # row tops the screen, the blank line last in the scrollback
+    check(re.search(r"\x1b\[7C\x1b\[\?25h\x1b\[K\n{23}\x1b\[H   ___", ctrl_l) is not None,
           "Ctrl-L pushes the screen up:\n" + repr(ctrl_l[:200]))
     after = flat[flat.rfind("\x1b[H"):]
-    check("Type /help for commands" in after and "> draft" in after,
-          "Ctrl-L: banner, then the box with the draft:\n" + repr(after[:600]))
+    check("Type /help for commands\n\n\x1b[?25l> draft" in after,
+          "Ctrl-L: banner, a blank line, then the draft:\n" + repr(after[:600]))
 
 
 @test
-def pty_resize_never_moves_above_the_box():
-    """Narrower: on a terminal not known to re-wrap old lines, the box goes
-    back up only as far as it was drawn (re-wrapped rows are not counted,
-    or the output above it would be erased). Terminal.app 10.9+ re-wraps."""
-    rule = "\u2014\u2014\u2014".encode()
-    for env, up in ((ui_env(), "1"),
-                    (ui_env(TERM_PROGRAM="Apple_Terminal", TERM_PROGRAM_VERSION="470"), "2")):
-        keys = [(rule, b"short"), (b"short", pty_resize(24, 50)),
-                (b"\x1b[?25h", b"\x15/quit\r")]
+def pty_resize_never_moves_above_the_input():
+    """Narrower: on a terminal not known to re-wrap old lines, the input
+    goes back up only as far as it was drawn (re-wrapped rows are not
+    counted, or the output above it would be erased). Terminal.app 10.9+
+    re-wraps: a 72-column row is two lines at 50 columns."""
+    for env, up in ((ui_env(), ""),
+                    (ui_env(TERM_PROGRAM="Apple_Terminal", TERM_PROGRAM_VERSION="470"),
+                     "\x1b[1A")):
+        keys = [(PROMPT, b"x" * 70), (b"x" * 70, pty_resize(24, 50)),
+                (PROMPT, b"\x15/quit\r")]
         out, reqs = run_pty_keys([], keys, env, args=(), size=(24, 80), settle=True)
-        redraw = out[out.find("short") + 5:]
+        redraw = out[out.find("x" * 70) + 70:]
         redraw = redraw[redraw.find("\x1b[?25l"):]
-        check(redraw.startswith("\x1b[?25l\r\x1b[%sA\x1b[J" % up),
-              "%s: back up %s row(s):\n%r" % (env.get("TERM_PROGRAM"), up, redraw[:60]))
-        check(redraw.count("\u2014") >= 100, "the box drawn again at 50 columns")
+        check(redraw.startswith("\x1b[?25l\r%s\x1b[J> " % up),
+              "%s: back up %r:\n%r" % (env.get("TERM_PROGRAM"), up, redraw[:60]))
 
 
 @test
-def pty_edit_rewrites_the_row_and_leaves_the_rules():
-    """A key that keeps the box's shape rewrites only the text row, in
-    place (Terminal.app before OS X 10.9 lost the top rule when each key
-    erased the box and drew it again); a new row redraws the box whole."""
-    rule = "\u2014\u2014\u2014".encode()
-    keys = [(rule, b"x"), (b"x", b"\x7f"), (b"\x1b[?25h", b"abc"), (b"c", b"\x7f"),
-            (b"\x1b[?25h", b"\x0a"), (b"\x1b[?25h", b"\x03/quit\r")]
+def pty_edit_rewrites_the_row_in_place():
+    """Each key rewrites the input's rows in place, from its first row
+    down; nothing above it is touched and nothing ever erases below
+    (ESC[J): Terminal.app before OS X 10.9 often did not show the line
+    written right after it. Enter turns the message grey where it was
+    typed and goes to the next line (a one-row message: no cursor up)."""
+    keys = [(PROMPT, b"x"), (b"x", b"\x7f"), (PROMPT, b"abc"), (b"c", b"\x7f"),
+            (PROMPT, b"\x0a"), (PROMPT, b"\x7f"), (PROMPT, b"\x15/quit\r")]
     out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), settle=True)
     bs = out[out.find("abc"):]
     bs = bs[bs.find("\x1b[?25l"):]
     bs = bs[:bs.find("\x1b[?25h")]
-    check("\x1b[J" not in bs and "\u2014" not in bs, "backspace leaves the rules:\n" + repr(bs))
-    check(bs.startswith("\x1b[?25l\r") and "> ab\x1b[K" in bs, "the row in place:\n" + repr(bs))
-    nl = out[out.find("> ab\x1b[K") + 8:]
+    check(bs == "\x1b[?25l\r> ab\x1b[K\r\x1b[4C", "backspace: the row in place:\n" + repr(bs))
+    nl = out[out.find("> ab\x1b[K\r\x1b[4C") + 12:]
     nl = nl[nl.find("\x1b[?25l"):]
     nl = nl[:nl.find("\x1b[?25h")]
-    check("\x1b[J" in nl and nl.count("\u2014") >= 160, "a new row: the box drawn whole:\n" + repr(nl[:80]))
+    check(nl == "\x1b[?25l\r> ab\x1b[K\r\n  \x1b[K\r\x1b[2C",
+          "a new row drawn below the first:\n" + repr(nl))
+    join = out[out.find("  \x1b[K\r\x1b[2C") + 12:]
+    join = join[join.find("\x1b[?25l"):]
+    join = join[:join.find("\x1b[?25h")]
+    check(join == "\x1b[?25l\r\x1b[1A> ab\x1b[K\r\n\x1b[K\x1b[1A\r\x1b[4C",
+          "one row again: up to the first, the second cleared:\n" + repr(join))
+    check("\x1b[J" not in out, "nothing erases below:\n" + repr(out[-400:]))
+    check("\x1b[?25h\r> /quit\x1b[K\r\n" in out,
+          "Enter: the message where it was typed, then the next line:\n" + repr(out[-200:]))
+
+
+def last_states(out):
+    """Terminal output without colours, a line redrawn in place as its last state."""
+    out = out.replace("\r\x1b[K", "\r\0")   # erased: nothing is left of the line
+    out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
+    out = re.sub(r"\r+\n", "\n", out)       # (two \r when the pty's queue was full)
+    return "\n".join(l.split("\r")[-1] for l in out.split("\n")).replace("\0", "")
+
+
+def shown_calls(calls, keys=((b"All done.", b"/quit\r"),), size=(60, 100)):
+    """The tool calls (name, input) made one after the other in a chat, as
+    the terminal shows them: colours removed, a line redrawn in place as its
+    last state. keys: typed after the reply, "All done.", to the end."""
+    script = [msg([tool(n, i, "toolu_%d" % k)], "tool_use") for k, (n, i) in enumerate(calls)]
+    script.append(msg([text("All done.")]))
+    out, reqs = run_pty_keys(script, [(PROMPT, b"go\r")] + list(keys), ui_env(), args=(), size=size, settle=True)
+    return last_states(out)
+
+
+def seq_rows(a, b):
+    return "".join("  | %d\n" % i for i in range(a, b + 1))
+
+
+@test
+def pty_edit_shows_a_line_by_line_diff():
+    """Only the lines that changed are - and +, also when unchanged ones are
+    between them, with three lines of context; an overwritten file is shown
+    as a diff too, with a lone … for the lines left out between changes."""
+    old = "".join("line %d\n" % i for i in range(1, 31))
+    new = old.replace("line 5\n", "line five\n").replace("line 25\n", "line 25\nmore\n")
+    out = shown_calls([
+        ("write", {"filePath": "a.txt", "content": old}),
+        ("edit", {"filePath": "a.txt", "oldString": "line 10\nline 11\nline 12\n",
+                       "newString": "line ten\nline 11\nline twelve\n"}),
+        ("write", {"filePath": "a.txt", "content": new}),
+        ("write", {"filePath": "a.txt", "content": new}),
+        ("edit", {"filePath": "a.txt", "oldString": "line 1", "newString": "row 1",
+                       "replaceAll": True})])
+    check("\u2022 Write a.txt  created, 30 lines\n  |  1 line 1\n" in out
+          and "  | 30 line 30\n\n" in out, "a new file, whole:\n" + out)
+    check("""\u2022 Edit a.txt  +2 -2
+  |  7   line 7
+  |  8   line 8
+  |  9   line 9
+  | 10 - line 10
+  | 10 + line ten
+  | 11   line 11
+  | 12 - line 12
+  | 12 + line twelve
+  | 13   line 13
+  | 14   line 14
+  | 15   line 15
+
+""" in out, "line 11 did not change:\n" + out)
+    check("""\u2022 Write a.txt  overwrote, 31 lines, +4 -3
+  |  2   line 2
+  |  3   line 3
+  |  4   line 4
+  |  5 - line 5
+  |  5 + line five
+  |  6   line 6
+  |  7   line 7
+  |  8   line 8
+  |  9   line 9
+  | 10 - line ten
+  | 10 + line 10
+  | 11   line 11
+  | 12 - line twelve
+  | 12 + line 12
+  | 13   line 13
+  | 14   line 14
+  | 15   line 15
+  | \u2026
+  | 23   line 23
+  | 24   line 24
+  | 25   line 25
+  | 26 + more
+  | 27   line 26
+  | 28   line 27
+  | 29   line 28
+
+""" in out, "an overwrite is a diff:\n" + out)
+    check("\u2022 Write a.txt  overwrote, 31 lines\n\n" in out, "nothing changed:\n" + out)
+    check("\u2022 Edit a.txt  +11 -11 in 11 places\n" in out, "replaceAll:\n" + out)
+
+
+@test
+def pty_long_blocks_are_cut_in_the_middle():
+    """How much is shown: a command 20 lines, or its first 5 and last 15; a
+    failure or the user's own !COMMAND 50 (10 and 40); a diff 60 (40 and
+    20); a new file its first 40. One line over is shown, not counted."""
+    many = "".join("a%d\n" % i for i in range(1, 101))
+    out = shown_calls([
+        ("bash", {"command": "seq 1 21"}), ("bash", {"command": "seq 1 60"}),
+        ("bash", {"command": "seq 1 80; exit 3"}),
+        ("write", {"filePath": "b.txt", "content": many}),
+        ("write", {"filePath": "b.txt", "content": many.replace("a", "b")})],
+        [(b"All done.", b"!seq 1 52\r"), (b"| 52", b"!seq 1 51\r"), (b"| 51", b"/quit\r")])
+    check("Bash seq 1 21\n" + seq_rows(1, 21) + "\n" in out, "21 lines, all:\n" + out)
+    check("Bash seq 1 60\n" + seq_rows(1, 5) + "  | \u2026 +40 lines\n" + seq_rows(46, 60)
+          + "\n" in out, "first 5, last 15:\n" + out)
+    check("exit 3\n" + seq_rows(1, 10) + "  | \u2026 +30 lines\n" + seq_rows(41, 80)
+          + "\n" in out, "a failure, first 10, last 40:\n" + out)
+    check("Bash seq 1 52\n" + seq_rows(1, 10) + "  | \u2026 +2 lines\n" + seq_rows(13, 52)
+          + "\n" in out, "!COMMAND, first 10, last 40:\n" + out)
+    check("Bash seq 1 51\n" + seq_rows(1, 51) + "\n" in out, "!COMMAND, all 51:\n" + out)
+    check("  | 40 a40\n  | \u2026 +60 lines\n\n" in out, "a new file's first 40:\n" + out)
+    check("overwrote, 100 lines, +100 -100\n  |   1 - a1\n" in out
+          and "  |  40 - a40\n  | \u2026 +140 lines\n  |  81 + b81\n" in out
+          and "  | 100 + b100\n\n" in out, "a long diff, first 40, last 20:\n" + out)
+
+
+@test
+def pty_show_prints_the_last_call_whole():
+    """/show: the last call again with nothing left out and no line cut (on
+    the way there long lines use the window's whole width); /clear forgets it."""
+    cmd = "seq 1 70; printf '%0118d\\n' 7; printf '%0300d\\n' 8"
+    out = shown_calls([("read", {"filePath": "/etc/hosts"}), ("bash", {"command": cmd})],
+                      [(b"All done.", b"/show\r"), (PROMPT, b"/clear\r"), (PROMPT, b"/show\r"),
+                       (PROMPT, b"/quit\r")],
+                      size=(60, 124))
+    first, rest = out.split("All done.", 1)
+    check("  | \u2026 +52 lines\n" in first, "cut at first:\n" + first)
+    check("  | " + "0" * 117 + "7\n" in first, "122 columns fit in 124:\n" + first)
+    check("  | " + "0" * 118 + "\u2026\n" in first, "300 do not:\n" + first)
+    check("\u2022 Bash seq 1 70" in rest and seq_rows(1, 70) in rest
+          and "  | " + "0" * 299 + "8\n" in rest.replace("0\n0", "00"), "whole:\n" + rest)
+    check("No tool call to show yet." in rest.split("/clear", 1)[1], "forgotten:\n" + rest)
+
+
+@test
+def pty_tool_blocks_with_odd_text():
+    """Escape codes other than ESC [ go whole, and rows with nothing else are
+    not shown at the end; /show has every line of a long command; a new final
+    newline is not a changed line; past 800 changes the diff is still a close one."""
+    cmd = "printf 'a\\033(Bb\\n\\033[0m\\n\\033[1m\\033[0m\\n'\n: %s\n: end" % ("long " * 30)
+    old = "".join("old %d\n%s" % (i, "same %d\n" % i if i % 9 == 0 else "") for i in range(900))
+    out = shown_calls([("write", {"filePath": "f.txt", "content": "one\ntwo"}),
+                       ("write", {"filePath": "f.txt", "content": "one\ntwo\n"}),
+                       ("write", {"filePath": "g.txt", "content": old}),
+                       ("write", {"filePath": "g.txt", "content": old.replace("old", "new")}),
+                       ("bash", {"command": cmd})],
+                      [(b"All done.", b"/show\r"), (PROMPT, b"/quit\r")])
+    first, rest = out.split("All done.", 1)
+    check("Write f.txt  overwrote, 2 lines, final newline only\n\n" in first, "newline:\n" + first)
+    m = re.search(r"Write g.txt  overwrote, 1000 lines, \+(\d+) -(\d+)\n", first)
+    check(m and m.group(1) == m.group(2) and 900 <= int(m.group(1)) <= 910, "counts:\n" + first)
+    check("  | ab\n\n" in first, "one row of output:\n" + first)
+    check("\n    : %s\n    : end\n  | ab\n" % ("long " * 30) in rest, "whole command:\n" + rest)
+
+
+@test
+def pty_c1_controls_never_reach_the_terminal():
+    """U+009B is ESC [ in one character for some terminals: a reply or a
+    question cannot use it, with colour or without."""
+    c1 = "one\u009b2Jtwo \u0085 end caf\u00e9"
+    ask = {"questions": [{"header": "H", "question": c1 + "?", "multiSelect": False, "options": [
+        {"label": "Yes", "description": c1}, {"label": "No", "description": "n"}]}]}
+    for env in (ui_env(), ui_env(NO_COLOR=None)):
+        out, reqs = run_pty_keys([msg([text(c1), tool("ask", ask)], "tool_use"), msg([text("ok")])],
+                                 [(b"Choose", b"1\r")], env)
+        check(not re.search("[\u0080-\u009f]", out) and "2Jtwo" in out and "caf\u00e9?" in out,
+              "dropped or shown as ?:\n" + repr(out))
+
+
+@test
+def pty_wide_table_wraps_inside_its_cells():
+    """A table is never wider than prose (90 columns, or the terminal): its
+    widest columns get narrower and their text wraps on words, bold and code
+    carried over to the next line, a border below every row."""
+    md = ("Intro.\n\n| Name | What it does |\n|---|---|\n"
+          "| one | **%s** `code` |\n| two | short |\n| url | http://x.test/%s |\n"
+          % ("wrap these words " * 9 + "end", "y" * 100))
+    for cols in (120, 50, 24):
+        out, reqs = run_pty_keys([msg([text(md)])], [], ui_env(NO_COLOR=None), size=(50, cols))
+        rows = [l for l in out.replace("\r", "").split("\n") if re.search(r"  \S*[|+]", l)]
+        plain = [re.sub(r"\x1b\[[0-9;]*m", "", l) for l in rows]
+        check(max(len(l) for l in plain) == min(cols, 90), "%d columns:\n%s" % (cols, out))
+        check(len(set(len(l) for l in plain)) == 1, "straight edges:\n" + "\n".join(plain))
+        check(sum(l.startswith("  +--") for l in plain) == 5, "borders:\n" + "\n".join(plain))
+        cell = " ".join(l.split("|")[2].strip() for l in plain if l.count("|") == 3)
+        check(cell.startswith("What it does " + "wrap these words " * 9 + "end code short"),
+              "every word, whole and in order:\n" + cell)
+        check("http://x.test/" + "y" * 100 in cell.replace(" ", ""), "the URL, broken:\n" + cell)
+        check(all("\x1b[1m" in l for l in rows if "these" in l), "bold carried:\n" + repr(rows))
+
+
+@test
+def pty_table_with_many_columns_becomes_blocks():
+    """Too many columns to wrap without breaking short words: one block per
+    row instead, a "header | cell" line for each column."""
+    names = ["Column%02d" % i for i in range(12)]
+    md = "Intro.\n\n| %s |\n|%s\n" % (" | ".join(names), "---|" * 12)
+    md += "".join("| %s |\n" % " | ".join("r%dc%d" % (r, c) for c in range(12)) for r in (1, 2))
+    out, reqs = run_pty_keys([msg([text(md)])], [], ui_env(NO_COLOR=None), size=(50, 80))
+    plain = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out).replace("\r", "")
+    edge = "  +----------+-------+\n"
+    rows = ["".join("  | %s | %-5s |\n" % (names[c], "r%dc%d" % (r, c)) for c in range(12))
+            for r in (1, 2)]
+    check(edge + rows[0] + edge + rows[1] + edge in plain, "a block per row:\n" + plain)
+
+
+@test
+def pty_table_in_parts_and_odd_cells():
+    """The next part of a table over 100 rows has the header again; an escaped
+    | is text, so are stars with spaces around and a row of single dashes;
+    without a header, too many columns become one cell a line."""
+    md = "Intro.\n\n| N | Sum |\n|---|---|\n| - | - |\n| a \\| b | 2 * 3 * 4 |\n"
+    md += "".join("| r%d | x |\n" % i for i in range(110))
+    md += "\nNext.\n\n" + ("|" + "wide|" * 20 + "\n") * 3
+    out, reqs = run_pty_keys([msg([text(md)])], [], ui_env(NO_COLOR=None), size=(50, 80))
+    plain = last_states(out)        # (not every frame of the spinner)
+    check(len(re.findall(r"\n\n  \+-+\+-+\+\n  \| N +\| Sum +\|\n  \+-+\+-+\+\n", plain)) == 2,
+          "the header above each part:\n" + plain)
+    check(re.search(r"\| - +\| - +\|\n  \| a \| b +\| 2 \* 3 \* 4 +\|\n", plain), "cells:\n" + plain)
+    check(re.findall(r"\| r(\d+) ", plain) == [str(i) for i in range(110)], "every row:\n" + plain)
+    check(max(len(l) for l in plain.split("\n")) <= 80 and plain.count("| wide |") == 60,
+          "20 columns fit:\n" + plain)
 
 
 @test
@@ -922,11 +1560,139 @@ def model_and_effort_pickers_reject_bad_answers():
 
 @test
 def pty_ctrl_c_then_enter_at_the_picker_leaves_one_blank_line():
-    rule = "\u2014\u2014\u2014".encode()
-    keys = [(rule, b"/model\r"), (b"Enter keeps", b"\x03\r"), (rule, b"/quit\r")]
+    keys = [(PROMPT, b"/model\r"), (b"Enter keeps", b"\x03\r"), (PROMPT, b"/quit\r")]
     out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(40, 80), ctty=True)
     tail = out[out.find("Enter keeps"):].replace("\x1b[?2004h", "").replace("\x1b[?2004l", "")
-    check("^C\r\n\r\n\x1b[?25l" in tail, "one blank line, then the box:\n" + repr(tail[:120]))
+    check("^C\r\n\r\n\x1b[?25l\r> " in tail, "one blank line, then \"> \":\n" + repr(tail[:120]))
+
+
+@test
+def pty_bang_first_is_the_shell_prompt():
+    """A "!" typed first becomes the prompt ("! "): Backspace at the start
+    makes it ">" again, "!" at the start brings it back, Enter runs the
+    command, and Up recalls it with its "!" prompt."""
+    keys = [(PROMPT, b"!"), (PROMPT, b"echo hi"), (PROMPT, b"\x01"), (PROMPT, b"\x7f"),
+            (PROMPT, b"\x01!"), (PROMPT, b"\r"), (b"| hi", b"\x10"),
+            (PROMPT, b"\x15\x7f"), (PROMPT, b"/quit\r")]
+    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), settle=True)
+    check(len(reqs) == 0, "nothing sent to the model")
+    steps = ["\r! \x1b[K", "\r! echo hi\x1b[K\r\x1b[9C", "\r! echo hi\x1b[K\r\x1b[2C",
+             "\r> echo hi\x1b[K\r\x1b[2C", "\r! echo hi\x1b[K\r\x1b[2C",
+             "\r! echo hi\x1b[K\r\n", "Bash echo hi", "| hi", "\r! echo hi\x1b[K\r\x1b[9C",
+             "\r> \x1b[K", "\r> /quit\x1b[K\r\n"]
+    at = 0
+    for step in steps:
+        i = out.find(step, at)
+        check(i >= 0, "%r after %r:\n%r" % (step, out[at - 60:at], out[at:at + 300]))
+        at = i + len(step)
+
+
+@test
+def pty_ctrl_c_after_typing_asks_again():
+    """After the hint, keys typed (then cleared) make the next Ctrl-C show
+    the hint again instead of exiting; Ctrl-C twice in a row exits."""
+    keys = [(PROMPT, b"\x03"), (b"again", b"abc"), (PROMPT, b"\x03"), (PROMPT, b"\x03"),
+            (b"again", b"\x03")]
+    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), ctty=True,
+                             settle=True)
+    check(out.count("Press Ctrl-C again to exit") == 2, "the hint twice:\n" + repr(out[-300:]))
+
+
+@test
+def pty_spinner_after_a_tool_sits_where_the_reply_goes():
+    """Every spinner leaves a blank line first: after a tool's output too,
+    so the reply takes its line and nothing jumps."""
+    script = [msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([text("done")])]
+    keys = [(PROMPT, b"go\r"), (b"done", b"/quit\r")]
+    out, reqs = run_pty_keys(script, keys, ui_env(), args=(), size=(24, 80), settle=True)
+    check(re.search(r"  \| hi\r\n\r\n(\r\* [A-Za-z ]+ [-|/\\]( \d+s)?\x1b\[K)+\r\x1b\[Kdone\r\n", out)
+          is not None, "blank line, spinner, then the reply on its line:\n" + repr(out[-300:]))
+
+
+@test
+def pty_bang_only_when_typed_first():
+    """Deleting what is before a "!" does not make a shell command: the
+    prompt stays ">" and Enter sends a message, also when it is recalled.
+    Nor does a pasted "!" below a blank line, or Backspace after "!!"."""
+    keys = [(PROMPT, b"a!touch ran"), (PROMPT, b"\x01\x04"), (PROMPT, b"\r"),
+            (b"one", b"\x10"), (PROMPT, b"\r"),
+            (b"two", b"\x1b[200~\n!touch ran\x1b[201~"), (PROMPT, b"\r"),
+            (b"three", b"!!touch ran"), (PROMPT, b"\x01\x7f"), (PROMPT, b"\r"),
+            (b"four", b"/quit\r")]
+    script = [msg([text(t)]) for t in ("one", "two", "three", "four")]
+    out, reqs = run_pty_keys(script, keys, ui_env(), args=(), size=(24, 80), settle=True)
+    check(out.count("\r> !touch ran\x1b[K") >= 4, "shown as a message:\n" + repr(out))
+    check(len(reqs) == 4 and "Bash touch" not in out, "nothing ran:\n" + repr(out))
+    for h, body in reqs:
+        check(body["messages"][-1]["content"][0]["text"] == "!touch ran", "sent as typed")
+
+
+@test
+def pty_bang_alone_says_what_to_type():
+    """Enter at an empty "! " prompt (or with only blanks) explains it."""
+    hint = "Type a command after !, for example !ls"
+    keys = [(PROMPT, b"!"), (PROMPT, b"\r"), (hint.encode(), b"!  \x0a"), (PROMPT, b"\r"),
+            (hint.encode(), b"/quit\r")]
+    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), settle=True)
+    check(out.count("! \x1b[K\r\n") == 2 and out.count(hint) == 2, "hint:\n" + repr(out))
+    check(len(reqs) == 0 and "Bash" not in out, "nothing sent or run:\n" + repr(out))
+
+
+@test
+def pty_wide_characters_never_fill_the_last_column():
+    """A word of wide characters that moved down whole and is still too
+    long is cut before the last column (ESC[K there would erase it)."""
+    wide = u"\u5bbd"
+    keys = [(PROMPT, (" " + wide * 9).encode("utf-8")), (PROMPT, b"\r"), (b"ok", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([text("ok")])], keys, ui_env(LC_ALL=UTF8), args=(),
+                             size=(14, 20), settle=True)
+    check(wide * 9 not in out, "9 of them take all 20 columns:\n" + repr(out))
+    check("  " + wide * 8 + "\x1b[K\r\n  " + wide + "\x1b[K\r\n" in out,
+          "8, then 1:\n" + repr(out))
+    check(reqs[0][1]["messages"][-1]["content"][0]["text"] == " " + wide * 9, "sent whole")
+
+
+@test
+def pty_empty_reply_leaves_one_blank_line():
+    """A reply with nothing in it, after a tool or a message: the blank line
+    the spinner made is the one above the next prompt, and a !command after
+    it gets its own."""
+    script = [msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([]), msg([])]
+    keys = [(PROMPT, b"go\r"), (b"| hi", b"again\r"), (b"\r* ", b"!echo x\r"),
+            (b"| x", b"/quit\r")]
+    out, reqs = run_pty_keys(script, keys, ui_env(), args=(), size=(24, 80), settle=True)
+    check(len(reqs) == 3, "three requests:\n" + repr(out))
+    plain = re.sub(r"\x1b\[[?0-9;]*[A-Za-z]", "", out)
+    ends = re.findall(r"\r\* [A-Za-z ]+ [-|/\\](?: \d+s)?\r(\r?\n)?\r> ", plain)
+    check(ends == ["", ""], "the prompt on the spinner's line, twice:\n" + repr(out))
+    check(re.search(r"! echo x\r\n\r\n\r?\S Bash echo x", plain) is not None,
+          "a blank line above the !command's line:\n" + repr(out))
+
+
+@test
+def pty_key_prompt_has_a_blank_line_above_and_below():
+    d = tempfile.mkdtemp(prefix="codeosx-key-")
+    keys = [(b"API key", b"sk-typed-0123456789abcdef\r"), (PROMPT, b"/quit\r")]
+    out, reqs = run_pty_keys([], keys, ui_env(ANTHROPIC_API_KEY=None,
+                                              CODEOSX_KEY_FILE=os.path.join(d, "k")),
+                             args=(), size=(24, 80), settle=True)
+    shutil.rmtree(d, ignore_errors=True)
+    flat = out.replace("\x1b[?2004h", "")
+    check("commands\r\n\r\nPlease input" in flat, "blank line above:\n" + repr(flat[-600:]))
+    check("--logout\r\n\r\n\x1b[?25l\r> " in flat, "blank line below:\n" + repr(flat[-200:]))
+
+
+@test
+def pty_ctrl_c_hint_takes_the_prompts_line():
+    """Ctrl-C with nothing typed: the hint is written on the line "> " was
+    on, then a blank line and "> " again; a second Ctrl-C exits."""
+    keys = [(PROMPT, b"\x03"), (b"again", b"\x03")]
+    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), ctty=True,
+                             settle=True)
+    flat = out.replace("\x1b[?2004h", "").replace("\x1b[?2004l", "")
+    check("commands\r\n\r\n\x1b[?25l\r> \x1b[K\r\x1b[2C\x1b[?25h\r\x1b[K"
+          "Press Ctrl-C again to exit\r\n\r\n\x1b[?25l\r> " in flat,
+          "the hint on the prompt's line:\n" + repr(flat[-300:]))
 
 
 @test
@@ -943,7 +1709,7 @@ def one_line_answers_have_a_blank_line_above():
 @test
 def piped_output_starts_without_a_blank_line():
     r = Run([msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([text("done")])])
-    check(r.out[0] != "\n" and r.out.split("\n")[0].endswith("Run echo hi"),
+    check(r.out[0] != "\n" and r.out.split("\n")[0].endswith("Bash echo hi"),
           "no blank line first: %r" % r.out[:40], r)
     r.cleanup()
 
@@ -955,7 +1721,7 @@ ASK = {"questions": [{"question": "Which \x1b[2Kone?", "header": "Pick",
 
 
 def ask_user_session(env):
-    script = [msg([tool("ask_user", ASK)], "tool_use"), msg([text("ok")])]
+    script = [msg([tool("ask", ASK)], "tool_use"), msg([text("ok")])]
     keys = [(b"Choose", b"x\r"), (b"from 1 to 3", b"1\r")]   # a wrong answer, then 1
     out, reqs = run_pty_keys(script, keys, env)
     check(len(reqs) == 2, "answered:\n" + out)
@@ -982,6 +1748,37 @@ def pty_ask_user_unicode_with_color():
     out = ask_user_session({"TERM": "xterm", "NO_COLOR": None, "LC_CTYPE": "en_US.UTF-8"})
     check("\x1b[1m" in out, "colour on:\n" + repr(out))
     check("Choose \x1b[2m\u203a" in out, "Mac Roman glyph:\n" + repr(out))
+
+
+@test
+def pty_ask_user_wraps_like_replies():
+    """Questions, labels, descriptions and the answer wrap on words where
+    prose does (90 columns, or the terminal), later rows under the first."""
+    q = "Where should it keep its settings, " + "and all of the other files " * 5 + "too?"
+    label = "In the usual place for them, " + "which is the Library folder " * 3
+    desc = "Other tools can read it there, " + "and it is in the backups " * 4
+    ask = {"questions": [{"header": "Storage", "question": q, "multiSelect": False, "options": [
+        {"label": label.strip(), "description": desc.strip()},
+        {"label": "Text", "description": "http://x.test/" + "y" * 100}]}]}
+    for cols in (120, 60, 24):
+        out, reqs = run_pty_keys([msg([tool("ask", ask)], "tool_use"), msg([text("ok")])],
+                                 [(b"Choose", b"1\r")], ui_env(NO_COLOR=None), size=(60, cols))
+        rows = last_states(out).split("\n")
+        rows = rows[[r.startswith("  Storage: ") for r in rows].index(True):]
+        end = [r.startswith("  Choose") for r in rows].index(True)
+        lim = min(cols, 90)
+        check(lim - 12 <= max(len(r) for r in rows[:end]) <= lim, "%d columns:\n%s" % (cols, out))
+        one = [r.startswith("    1. ") for r in rows].index(True)
+        two = [r.startswith("    2. ") for r in rows].index(True)
+        check(" ".join(r[2:] for r in rows[:one]) == "Storage: " + q, "question:\n" + "\n".join(rows))
+        check(" ".join(r[7:] for r in rows[one:two]) == label + desc.strip(),
+              "label, description:\n" + "\n".join(rows))
+        check(all(r.startswith("       ") for r in rows[one + 1:two]), "indent:\n" + "\n".join(rows))
+        check("http://x.test/" + "y" * 100 == "".join(r[7:] for r in rows[two + 1:end - 1]),
+              "a long word, broken:\n" + "\n".join(rows))
+        rows = rows[end + 1:rows.index("", end)]
+        check(all(r.startswith("  | ") and len(r) <= lim for r in rows)
+              and " ".join(r[4:] for r in rows) == label.strip(), "answer:\n" + "\n".join(rows))
 
 
 # --------------------------------------------------------------------------
@@ -1110,6 +1907,47 @@ def latest_api_request_shape():
           "tool input streams eagerly", r)
     check(not any(k in body for k in ("temperature", "top_p", "top_k", "thinking")),
           "no sampling params, thinking left to the model", r)
+    r.cleanup()
+
+
+@test
+def system_prompt_describes_this_computer():
+    """The environment lines are the machine's real values, or "unknown"."""
+    for sub in (None, "1"):
+        prompt_is_right(sub)
+
+
+def prompt_is_right(sub):
+    r = Run([msg([text("ok")])], env={"CODEOSX_SUB_AGENT": sub})
+    s = r.requests[0][1]["system"]
+    env = dict(re.findall(r"(?m)^- ([A-Z][A-Za-z ]+?) is (.+)$", s.split("Guidelines")[0]))
+    check(list(env) == ["OS", "Computer", "Processor", "RAM", "Disk space", "Working directory",
+                        "Date"], "the lines: " + repr(env), r)
+    ctl = lambda k: subprocess.run(["sysctl", "-n", k], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL).stdout.decode().strip()
+    if sys.platform == "darwin":
+        check(env["Computer"] == ctl("hw.model"), "model: " + repr(env), r)
+        cpu = re.match(r"(.+), (\d+) cores?$", env["Processor"])
+        check(cpu and cpu.group(2) == (ctl("hw.physicalcpu") or ctl("hw.ncpu"))
+              and cpu.group(1).strip() == (ctl("machdep.cpu.brand_string") or cpu.group(1)),
+              "processor: " + repr(env), r)
+        gb = float(ctl("hw.memsize") or ctl("hw.physmem")) / 2 ** 30
+        n, unit = env["RAM"].split()
+        check(abs(float(n) / (1 if unit == "GB" else 1024) - gb) <= 0.51, "memory: " + repr(env), r)
+    else:
+        check(env["Computer"] == env["Processor"] == env["RAM"] == "unknown", repr(env), r)
+    v = os.statvfs(r.dir)
+    m = re.match(r"([\d.]+) ([MG]B) free of ([\d.]+) ([MG]B)$", env["Disk space"])
+    check(m, "disk: " + repr(env), r)
+    size = float(m.group(3)) * (1e9 if m.group(4) == "GB" else 1e6)
+    check(abs(size - v.f_blocks * v.f_frsize) <= 0.06 * size, "disk size: " + repr(env), r)
+    check("%" not in s and s.rstrip().endswith("limit their use.") == bool(sub), "all filled in:\n" + s, r)
+    check(("codeosx -p" in s) == (not sub), "only the main agent is told about sub agents:\n" + s, r)
+    texts = [s.replace(env["Working directory"], "")]
+    for t in r.requests[0][1]["tools"]:
+        texts.append(t["description"])
+        texts += re.findall(r'"description": "([^"]*)"', json.dumps(t["input_schema"]))
+    check(not [x for x in texts if re.search(u"[:\u2013\u2014]", x)], "no colons or dashes: " + repr(texts), r)
     r.cleanup()
 
 

@@ -1,5 +1,5 @@
 /*
- * ask_user_ui.c - Questions for the ask_user tool, in plain lines
+ * ask_user_ui.c - Questions for the ask tool, in plain lines
  *
  * Append-only: numbered choices and a typed answer, nothing redrawn.
  *
@@ -67,8 +67,60 @@ int ask_parse(const cJSON *root, ask_state_t *state)
  * numbered choices, a prompt where the answer is typed as an ordinary line
  * (the terminal's own editing and echo), and the answer it took. Nothing
  * is redrawn, so it reads the same in scrollback, and looks the same on
- * any terminal: only ASCII and Mac Roman characters (› …).
+ * any terminal: only ASCII and Mac Roman characters (› …). Text wraps where
+ * replies do, its later rows under the first.
  */
+
+/* Columns of s, as put() shows it. */
+static int cols(const char *s, size_t n)
+{
+    int w = 0;
+    int k;
+
+    for (; n > 0; s += k, n -= (size_t)k) {
+        unsigned long cp = term_utf8_next(s, n, &k);
+        w += cp < 0x20 || cp == 0x7f ? 2 : term_cp_width(cp);
+    }
+    return w;
+}
+
+/*
+ * Print untrusted text from column col, wrapped on spaces; later rows start
+ * with cont. A word longer than a row is broken. Returns the column after it.
+ */
+static int put(const char *s, int col, const char *cont)
+{
+    int max = term_text_width();
+    int hang = (int)strlen(cont);
+    int sp;
+    int k;
+    int w;
+    size_t n;
+
+    while (*s != '\0') {
+        sp = (int)strspn(s, " \t");
+        n = strcspn(s + sp, " \t\n");
+        if (s[sp] == '\n' || (n > 0 && col > hang && col + sp + cols(s + sp, n) > max)) {
+            printf("\n%s", cont);
+            col = hang;
+            if (s[sp] == '\n') sp++;
+        } else {
+            printf("%*s", sp, "");
+            col += sp;
+        }
+        for (s += sp; n > 0; s += k, n -= (size_t)k) {
+            term_utf8_next(s, n, &k);
+            w = cols(s, (size_t)k);
+            if (col + w > max && col > hang) {
+                printf("\n%s", cont);
+                col = hang;
+            }
+            term_safe_n(s, (size_t)k);
+            col += w;
+        }
+    }
+    return col;
+}
 
 /* One line from the terminal; -1 at EOF or Ctrl-C (nothing kept). */
 static int read_answer(strbuf_t *out)
@@ -98,17 +150,10 @@ static int read_answer(strbuf_t *out)
 
 static void prompt(const char *what)
 {
-    printf("  %s %s%s %s", what, term_c(C_DIM), term_utf8() ? "\xe2\x80\xba" : ">",
-           term_c(C_RESET));
+    printf("  ");
+    if (put(what, 2, "  ") + 3 > term_text_width()) printf("\n ");
+    printf(" %s%s %s", term_c(C_DIM), term_utf8() ? "\xe2\x80\xba" : ">", term_c(C_RESET));
     fflush(stdout);
-}
-
-/* "  " lead text tail, the lead and text dim. */
-static void dim(const char *lead, const char *text, const char *tail)
-{
-    printf("  %s%s", term_c(C_DIM), lead);
-    term_safe(text, 0);
-    printf("%s%s", term_c(C_RESET), tail);
 }
 
 /* Append s to sb, after ", " unless sb is still at start. */
@@ -148,8 +193,12 @@ static int parse_picks(const char *s, int n, int multi, int *picks)
     return !multi && count > 1 ? -1 : count;
 }
 
+#define UNDER "       "     /* where the labels start, after "    1. " */
+
 static int ask_one(ask_question_t *q, int index, int total)
 {
+    char num[16];
+    int below = 0;
     int picks[ASK_MAX_OPTIONS];
     int n;
     int k;
@@ -159,20 +208,32 @@ static int ask_one(ask_question_t *q, int index, int total)
 
     /* "Pick (1/2): Which one?" */
     printf("\n  %s", term_c(C_BOLD));
+    k = 2;
     if (q->header && q->header[0]) {
-        term_safe(q->header, 40);
-        if (total > 1) printf(" (%d/%d)", index + 1, total);
+        k = put(q->header, k, "  ");
+        if (total > 1) k += printf(" (%d/%d)", index + 1, total);
         printf(":%s ", term_c(C_RESET));
+        k += 2;
     } else {
         printf("%s", term_c(C_RESET));
     }
-    term_safe(q->question, 0);
+    put(q->question, k, "  ");
     printf("\n");
+    /* Descriptions go beside the labels, or below them if one does not fit */
     for (k = 0; k < q->num_options; k++) {
         o = &q->options[k];
-        printf("    %*d. ", q->num_options >= 10 ? 2 : 1, k + 1);
-        term_safe(o->label, 0);
-        if (o->description && o->description[0]) dim("", o->description, "");
+        if (o->description != NULL && 9 + cols(o->label, strlen(o->label))
+            + cols(o->description, strlen(o->description)) > term_text_width()) below = 1;
+    }
+    for (k = 0; k < q->num_options; k++) {
+        o = &q->options[k];
+        printf("    %-3s", (sprintf(num, "%d.", k + 1), num));
+        i = put(o->label, 7, UNDER);
+        if (o->description != NULL && o->description[0] != '\0') {
+            printf("%s%s", below ? "\n" UNDER : "  ", term_c(C_DIM));
+            put(o->description, below ? 7 : i + 2, UNDER);
+            printf("%s", term_c(C_RESET));
+        }
         printf("\n");
     }
 
@@ -207,7 +268,9 @@ static int ask_one(ask_question_t *q, int index, int total)
         join(&line, 0, q->options[i].label);
     }
     if (q->custom_buf.len > 0) join(&line, 0, q->custom_buf.data);
-    dim("| ", line.data, "\n");
+    printf("  %s| ", term_c(C_DIM));
+    put(line.data, 4, "  | ");
+    printf("%s\n", term_c(C_RESET));
     strbuf_free(&line);
     return 0;
 }
