@@ -12,8 +12,8 @@
 #   - every user-facing error message in the code is in
 #     docs/how-to/troubleshoot.md (tool results: docs/reference/tools.md),
 #     and every message quoted in a troubleshoot.md heading is in the code;
-#   - the tools, models, API version and CodeOSX version are where the
-#     reference shows them;
+#   - the tools, models and their prices, API version and CodeOSX version are
+#     where the reference shows them;
 #   - src/strpack.c and src/strpack.h are generated from src/strings.txt;
 #   - every relative link (and #anchor) in the Markdown files resolves.
 # Needs sh and python3. Prints one line per problem; exits 1 if there is any.
@@ -199,8 +199,8 @@ def fragments(msg):
 
 SOURCES = {
     "docs/how-to/troubleshoot.md": [
-        ("src/config.c", r"fprintf\(stderr,"),
-        ("src/apikey.c", r"fprintf\(stderr,"),
+        ("src/config.c", r"fprintf\(stderr,|\bfputs\("),
+        ("src/apikey.c", r"fprintf\(stderr,|\bfputs\("),
         ("src/net.c", r"snprintf\((?:c->err|err|first)\b|install_help\(err|\bm = "),
         ("src/http.c", r"snprintf\(err,"),
         ("src/api.c", r"snprintf\((?:err|note)\b"),
@@ -223,10 +223,12 @@ SOURCES = {
         ("src/agent.c", r"\bprintf\(|print_note\((?=\")|snprintf\(cut,"),
     ],
 }
+# Messages packed in strings.txt (M_...), put back where the code uses them.
+PACKED = dict(re.findall(r'^(M_\w+) ("[^\n]*"(?:\n +"[^\n]*")*)', read("src/strings.txt"), re.M))
 for doc, srcs in SOURCES.items():
     text = norm(read(doc))
     for path, pattern in srcs:
-        src = read(path)
+        src = re.sub(r"str_get\(S_(M_\w+)\)", lambda m: PACKED[m.group(1)], read(path))
         if pattern is None:     # strings.txt: the install help
             msgs = [m.encode().decode("unicode_escape") for m in
                     re.findall(r'^PQPIPE_HELP "([^"]*)"', src, re.M)]
@@ -267,8 +269,12 @@ for name in re.findall(r'^const tool_t TOOL_[A-Z_]+ = \{\s*"([a-z_]+)"', "".join
 api_doc = read("docs/reference/messages-api.md")
 agent = read("src/agent.c")
 flags = re.search(r"MODEL_FLAGS\[\] =(.*?);", agent, re.S).group(1)
-for entry in re.findall(r'"\d([^"\\]+)\\0"', flags):
-    check("`claude-%s`" % entry in api_doc, "model claude-%s not in docs/reference/messages-api.md" % entry)
+for entry, price, cached in re.findall(r'"\d([^"\\ ]+)(?: (\d+) (\d+))?[^"\\]*\\0"', flags):
+    row = re.search(r"^\| (?:ids starting with )?`claude-%s`.*$" % entry, api_doc, re.M)
+    check(row, "model claude-%s not in docs/reference/messages-api.md" % entry)
+    want = "| $%.2f | $%.2f |" % (int(price) / 100, int(cached) / 100) if price else "| not known | not known |"
+    check(row and row.group(0).endswith(want),
+          "model claude-%s: its prices in docs/reference/messages-api.md are not %s" % (entry, want))
 for beta in re.findall(r'#define (?:FALLBACK|COMPACT)_BETA "([^"]+)"', agent):
     check("`%s`" % beta in api_doc, "beta %s not in docs/reference/messages-api.md" % beta)
 for model in re.findall(r'"(claude-[a-z0-9-]+)"', re.search(r"config_models\[\] = \{(.*?)\};", config, re.S).group(1)):
@@ -277,7 +283,10 @@ for model in re.findall(r'"(claude-[a-z0-9-]+)"', re.search(r"config_models\[\] 
           "model %s (%s) not in docs/reference/interactive.md" % (name, model))
     check("| `%s` | `%s` |" % (name, model) in read("docs/how-to/choose-model-and-effort.md"),
           "model %s (%s) not in docs/how-to/choose-model-and-effort.md" % (name, model))
-    check('"%s\\0"' % model[7:] in re.sub(r'"\d', '"', flags), "model %s has no MODEL_FLAGS entry" % model)
+    price = re.search(r'"\d%s (\d+) ' % model[7:], flags)
+    check(price, "model %s has no MODEL_FLAGS entry with its prices" % model)
+    row = "| `%s` | $%.2f | $%.2f |" % (model, int(price.group(1)) / 100, int(price.group(1)) / 20) if price else "?"
+    check(row in interactive, "docs/reference/interactive.md does not have %s" % row)
     for path, what in (("src/main.c", "the -m message"), ("src/strings.txt", "the -h and /help text")):
         check(name in read(path), "model name %s not in %s (%s)" % (name, path, what))
 v = re.search(r'#define API_VERSION "([^"]+)"', read("src/api.h")).group(1)

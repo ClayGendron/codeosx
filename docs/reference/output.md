@@ -1,8 +1,7 @@
 # Output format
 
-CodeOSX only ever adds lines below what is on the screen. The
-spinner is redrawn in place on its line, and
-the message you are typing is redrawn as you edit it.
+CodeOSX only ever adds lines below what is on the screen. Only the
+last rows are redrawn: the spinner, and the prompt you are typing at.
 `/clear` and Ctrl-L push the screen up and draw the banner at the top. Why is in [The append-only terminal](../explanation/terminal-ui.md).
 
 ## Layout
@@ -13,9 +12,12 @@ the message you are typing is redrawn as you edit it.
   blank line below the output, where the next block goes: a
   `*` (in the column where the reply's `*` goes), a label (`Thinking`,
   `Pondering`, `Consulting Finder`, ...) and a frame from `| / - \`.
-  The first line of the reply (or a tool line, or an error) takes its
-  place. During server-side compaction the label is
-  `Compacting context`.
+  During server-side compaction the label is `Compacting context`.
+- In an interactive session the spinner stays until the turn ends, also
+  while a reply streams, with the [prompt](#the-prompt) below it. Lines
+  are printed above the two. With `-p`, `--debug`, or no line editor
+  there is no such prompt, and the first line of the reply (or a tool
+  line, or an error) takes the spinner's place.
 - Into a pipe or file, there is no spinner, no colour, no line editor,
   and no blank line at the very start.
 
@@ -49,7 +51,8 @@ they arrive:
 
 With colour off (`NO_COLOR`, `TERM=dumb`, or output not a terminal),
 replies are printed as the model wrote them, Markdown markers
-included, a line at a time.
+included, a line at a time. In an interactive session a long line is
+printed in rows as it arrives, broken at spaces.
 
 In both modes, control characters from the model (other than newline
 and tab) are removed, or shown as `^X` or `?` with colour off, so a
@@ -59,8 +62,7 @@ reply cannot move the cursor or change the terminal.
 
 While the model writes its calls, and while they run, there is only the
 spinner. When a call has ended, or has become a background job, it is
-printed once, with its output, where the spinner was. While other calls
-still run, the spinner goes on below it. The calls run in order, but
+printed once, with its output, above the spinner. The calls run in order, but
 commands in a row run
 [at the same time](tools.md#several-commands-at-the-same-time) and are
 printed in the order they end. Only `ask` prints its header first, then its
@@ -160,8 +162,36 @@ other non-ASCII characters in tool lines show as `?`.
 ## The prompt
 
 One blank line, then `> ` and the text, wrapped at spaces, its later
-rows indented under it. For a shell command the prompt is `! `. After you send, the message is drawn again in
-grey, `> ` included, where you typed it.
+rows indented under it. For a shell command the prompt is `! `. After
+you send, the message is drawn again in grey, `> ` included, where you
+typed it.
+
+While the model works, the bottom of the screen is:
+
+```
+* I will run the tests first.
+
+* Consulting Finder |
+
+> also update the changelog
+> and bump the ver
+```
+
+The first `>` line, in grey, has been sent and waits for the model's next
+step. The last one is still being typed. When the model gets the message,
+it is printed above, after the tool calls that ran before it. What
+happens to it is in [Sending while the model
+works](interactive.md#sending-while-the-model-works). If the window is too
+small for all of it, the last sent rows are shown, and with fewer than 5
+rows, or 10 columns, only the prompt.
+
+## Answers to commands
+
+What a `/` command prints (its text is in
+[Interactive commands](interactive.md#commands)) sits between two blank
+lines, in plain columns. The current choice in a list, the totals and the
+headings are bold, and side notes are dim; nothing is told by colour
+alone. Text wraps where prose does, and the columns fit in 40.
 
 ## Notes
 

@@ -48,6 +48,9 @@ endif
 STRIP   := 1
 # Signed overflow wraps, and no vector code: a little smaller.
 OPT     += $(call cc_flag,-fno-strict-overflow) $(call cc_flag,-fno-slp-vectorize)
+# GCC: passes that copy code or values to save time (0.5 to 2 KB smaller).
+OPT     += $(call cc_flag,-fno-move-loop-invariants -fno-tree-loop-im -fno-tree-sra \
+             -fno-tree-vrp -fno-tree-dominator-opts -fno-guess-branch-probability -fno-shrink-wrap)
 ifndef HARDEN
 # Size: no unwind tables (C, no exceptions: ~20 KB of .eh_frame), no stack
 # protector or CET landing pads (~5 KB), no compiler ident string.
@@ -111,6 +114,9 @@ GC_LD   := -Wl,--gc-sections
 ifndef DEBUG
 GC_LD   += $(call ld_flag,-Wl$(comma)-O1) $(call ld_flag,-Wl$(comma)--build-id=none)
 GC_LD   += $(call ld_flag,-Wl$(comma)-z$(comma)noseparate-code)
+# arm64: work round a fault of the Cortex-A53 by changing the instruction, not
+# with a stub, for which ld adds 4 KB at every place where it might happen.
+GC_LD   += $(call ld_flag,-Wl$(comma)--fix-cortex-a53-843419=adr)
 ifndef HARDEN
 # No RELRO: it pads the data segment to a page boundary in the file, 30 KB
 # with arm64's 64 KB pages (over the size limit). Pages stay 64 KB, so the

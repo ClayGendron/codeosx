@@ -16,7 +16,7 @@
 void spinner_start(const char *label);   /* NULL: a random phrase */
 void spinner_stop(void);
 
-/* The last random phrase, right here: no blank line is made above it. */
+/* If it is up: the last random phrase again as its label. */
 void spinner_again(void);
 
 /* The last random phrase a blank line below the output, unless it is up already. */
@@ -34,6 +34,22 @@ int spinner_blank(void);
  * up, else 0 (nothing done).
  */
 int spinner_clear(void);
+
+/*
+ * The prompt that stays below the spinner while a turn runs (NULL: none).
+ * It draws the block at the start of the cursor's line: a blank line if gap,
+ * the spinner's row (w columns, under SPINNER_ROW bytes), and the prompt; and
+ * it takes the keys typed. row NULL: it erases the block, and the cursor is
+ * where the block began.
+ */
+#define SPINNER_ROW 64
+extern void (*spinner_bottom)(const char *row, int w, int gap);
+
+/*
+ * With such a block: erase it, the cursor right below the output, for more of
+ * the same (the next line of a reply). The next tick draws it again.
+ */
+void spinner_lift(void);
 
 int spinner_usable(void);                /* stdout is a terminal that can draw it */
 void spinner_tick(void);                 /* safe to call often */

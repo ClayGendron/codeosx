@@ -123,18 +123,18 @@ Type `/status`:
 ```
 > /status
 
-  Version   0.1.0-dev
-  Model     claude-opus-5-6  (server-side fallback on)
+  Model     opus (claude-opus-5-6)
   Effort    high
+  Cost      $0.02 (see /cost)
   Folder    /Users/you/hello
-  Tokens    3712 in (0 from cache), 96 out
   API key   /Users/you/.codeosx/api_key
   TLS       system, TLS 1.3 (Network.framework)
+  Version   0.1.0-dev
 ```
 
-This shows the model, the folder the tools work in, the tokens used so
-far, where the key came from, and how CodeOSX reached the API: here
-through the Mac's own TLS. On an older Mac it would show pqpipe (see
+This shows the model, what the session has cost so far (`/cost` shows
+the tokens too), the folder the tools work in, where the key came from,
+and how CodeOSX reached the API: here through the Mac's own TLS. On an older Mac it would show pqpipe (see
 [Set up HTTPS](../how-to/set-up-https.md)).
 
 Type `/help` to see the other commands and keys.

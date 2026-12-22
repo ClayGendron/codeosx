@@ -210,7 +210,7 @@ static int wrap_cols(const char *s, size_t n)
 
 void term_wrap(FILE *f, const char *s, int col)
 {
-    int w = isatty(fileno(f)) ? term_width() : 0x7fff;     /* not a terminal: no wrap */
+    int w = isatty(fileno(f)) ? term_text_width() : 0x7fff;     /* not a terminal: no wrap */
     int hang;
     int fresh;
     size_t lead;
@@ -271,6 +271,7 @@ void term_error(const char *msg)
 static struct termios g_echo_saved;     /* as it was before term_echo(0) */
 static struct termios g_echo_quiet;     /* while echo is off */
 static int g_echo_off = 0;
+volatile int term_resumed = 0;
 /* The last one is Ctrl-Z (echo_stop); the others kill (echo_fatal). */
 static const int ECHO_SIGS[] = { SIGTERM, SIGHUP, SIGQUIT, SIGTSTP };
 #define N_ECHO_SIGS 4
@@ -313,6 +314,7 @@ static void echo_stop(int sig)
     sigaddset(&set, sig);
     sigprocmask(SIG_UNBLOCK, &set, NULL);
     raise(sig);                         /* stopped here until fg */
+    term_resumed = 1;
     echo_handlers(1);
     tcsetattr(STDIN_FILENO, TCSANOW, &g_echo_quiet);
     paste_raw(1, 0);

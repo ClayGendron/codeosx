@@ -1,10 +1,12 @@
 # Change the long strings
 
 The long constant strings (the system prompt, tool descriptions and
-schemas, the usage and help text, the logo, the pqpipe install help)
+schemas, the usage and help text, longer answers to commands, the logo,
+the pqpipe install help, and error messages longer than about 50
+characters, named `M_...`)
 live in `src/strings.txt`. `scripts/strpack.py` packs them with
 byte-pair encoding into `src/strpack.c` and `src/strpack.h`: today
-6,625 bytes of text become 3,733 bytes of tables. The code gets a string with
+15,066 bytes of text become 8,748 bytes of tables. The code gets a string with
 `str_get(S_NAME)`, which unpacks it into one of four rotating buffers.
 
 `make` does not run the script, so that a build needs no Python. You
@@ -27,7 +29,7 @@ run it, and commit `src/strings.txt`, `src/strpack.c` and
 
    ```
    $ python3 scripts/strpack.py src/strings.txt src/strpack
-   18 strings, 6625 bytes -> blob 3477 + pairs 256
+   79 strings, 15066 bytes -> blob 8492 + pairs 256
    ```
 
 3. Build and test:
@@ -42,8 +44,10 @@ Rules:
   255 for pairs and stops with an assertion error otherwise. Write
   non-ASCII output in C code instead (as `tool_display.c` does for `•`).
 - Escapes are C escapes (`\n`, `\"`, `\\`), plus `\e` for ESC.
-- A string used as a `printf` format (`USAGE`, `PROMPT`) keeps its `%s`
-  conversions in the order the code passes the arguments.
+- A string used as a `printf` format (`USAGE`, `PROMPT`, `STATUS`, many `M_...`)
+  keeps its conversions (`%s`, `%ld`) in the order the code passes the
+  arguments. The compiler cannot check these, so run the message once.
+  Print a string without conversions with `fputs`.
 - Each unpacked string must fit in `STRPACK_MAX` bytes, which the script
   sets from the longest string; and at most four strings from
   `str_get` may be in use at once.
@@ -63,6 +67,6 @@ the generated files by hand. Run step 2.
 
 Text that the docs quote (the usage text, `/help`) is checked against
 what the binary prints, so after changing `USAGE`, `ENVHELP`,
-`HELP_CMDS`, `HELP_KEYS` or `HELP_KEYS2`, update
+`HELP_CMDS` or `HELP_KEYS`, update
 [docs/reference/cli.md](../reference/cli.md) and
 [docs/reference/interactive.md](../reference/interactive.md) too.

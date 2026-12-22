@@ -70,7 +70,7 @@ void term_safe(const char *s, size_t max_bytes);
 void term_safe_n(const char *s, size_t len);
 
 /*
- * Print s to f, word-wrapped at the terminal's width if f is a terminal,
+ * Print s to f, word-wrapped where text for reading wraps if f is a terminal,
  * col columns into the current line. A line that starts with spaces keeps
  * them as the margin of its continuation rows, or continues under the text
  * after a column gap (two or more spaces after its first word; 2 columns
@@ -90,6 +90,9 @@ void term_error(const char *msg);
  * the terminal back as it was. Returns 1 if echo was off before, 0 if on, -1 if not a tty.
  */
 int term_echo(int on);
+
+/* Set when Ctrl-Z, then fg, came while echo was off: the shell has written below. */
+extern volatile int term_resumed;
 
 /*
  * The line editor starting: fill *orig with the terminal as it was before

@@ -32,6 +32,7 @@
 #include "config.h"
 #include "util.h"
 #include "net.h"
+#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +102,7 @@ static long env_int(const char *name, long def, long min, long max)
     if (v == NULL) return def;
     n = strtol(v, &end, 10);
     if (*end != '\0' || n < min || n > max) {
-        fprintf(stderr, "Warning: ignoring invalid %s=%s (expected %ld..%ld)\n",
+        fprintf(stderr, str_get(S_M_ENV_BAD),
                 full, v, min, max);
         return def;
     }
@@ -148,8 +149,7 @@ int config_load(config_t *c)
     v = getenv("ANTHROPIC_API_KEY");
     if (v != NULL && *v != '\0') {
         if (!config_validate_api_key(v)) {
-            fprintf(stderr, "Error: ANTHROPIC_API_KEY looks malformed "
-                            "(it must be one word with no spaces or control characters).\n");
+            fputs(str_get(S_M_KEY_MALFORMED), stderr);
             return -1;
         }
         strcpy(c->api_key, v);
@@ -169,8 +169,7 @@ int config_load(config_t *c)
                                  : DEFAULT_MAX_TOKENS_JSON, 1, 128000);
     if (env_str("EFFORT", DEFAULT_EFFORT, c->effort, sizeof(c->effort)) != 0
         || !config_effort_ok(c->effort)) {
-        fprintf(stderr, "Error: CODEOSX_EFFORT must be low, medium, high, xhigh, max "
-                        "or default.\n");
+        fputs(str_get(S_M_EFFORT_BAD), stderr);
         return -1;
     }
     c->max_retries = (int)env_int("MAX_RETRIES", DEFAULT_MAX_RETRIES, 0, 20);
@@ -193,7 +192,7 @@ int config_load(config_t *c)
         if (strcmp(v, "system") == 0) c->tls_mode = NET_TLS_SYSTEM;
         else if (strcmp(v, "pqpipe") == 0) c->tls_mode = NET_TLS_PQPIPE;
         else {
-            fprintf(stderr, "Error: CODEOSX_TLS must be auto, system or pqpipe.\n");
+            fputs(str_get(S_M_TLS_SETTING), stderr);
             return -1;
         }
     }

@@ -178,15 +178,16 @@ output and exit code.
   PATH]` or `[Background job N was killed by signal N; output in PATH]` is
   shown and given to the model. While the model works, that is after the
   result of the tool call that is running.
-- At an empty prompt, the end of a job wakes the model: the note takes the
-  prompt's place, and a turn starts with it as the message, followed by
+- Between turns, the end of a job wakes the model: the note is printed
+  above the prompt, which keeps what you were typing, and a turn starts
+  with it as the message, followed by
   `[The note above was sent by CodeOSX, not by the user.]`. The result of
   the call that made the job ends with `. You will be woken when it ends]`. If
   that turn fails or you interrupt it, the note goes along with your next
   message (so does the output of a `!COMMAND`).
-- The note waits for your next message, and starts no turn, while you have
-  typed something, when the job was stopped with `SIGTERM`, and without the
-  line editor (a pipe, `TERM=dumb`).
+- The note waits for your next message, and starts no turn, when the job
+  was stopped with `SIGTERM`, and without the line editor (a pipe,
+  `TERM=dumb`).
 - All this holds for your own `!COMMAND` too.
 - `/clear` and the end of CodeOSX (`/quit`, the end of a `-p` run, a
   closed window, `SIGTERM`) stop all jobs, with everything they started,

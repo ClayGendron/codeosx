@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINARY = os.path.join(ROOT, "build", "codeosx")
@@ -725,7 +726,7 @@ def clear_forgets_files_read():
     check(not r.results(4)[0].get("is_error"), "same conversation: edit allowed", r)
     r.cleanup()
     r = session(b"first\n/clear\nsecond\n")
-    check("Conversation cleared" in r.out, "cleared", r)
+    check("\n\nNew chat with opus. Type /model to change the model.\n\n> " in r.out, "cleared", r)
     check(len(r.requests[3][1]["messages"]) == 1, "new conversation starts empty", r)
     res = r.results(4)[0]
     check(res.get("is_error") and "not been read" in res["content"],
@@ -1158,24 +1159,22 @@ def pty_note_outlives_a_failed_turn():
     message when the turn that had them fails."""
     d = job_dir()
 
-    def wait_for_end(p, master):
+    def end_it(p, master):
         os.write(master, b"te")
         time.sleep(0.2)
         open(d + "/go", "w").close()
-        time.sleep(1.2)
-        os.write(master, b"ll\r")
 
     out, reqs = run_pty_keys(
         [msg([job(". %s/w; exit 4" % d)], "tool_use"), msg([text("Runs.")]), fail("Not now."), fail("Nope."),
-         msg([text("Fine.")])],
-        [(b">", b"one\r"), (b"Runs.", b"!echo mine\r"), (b"Not now.", wait_for_end), (b"Nope.", b"again\r"),
-         (b"Fine.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
-    sent = [m["content"] if isinstance(m["content"], str) else m["content"][-1].get("text", "")
-            for m in (reqs[3][1]["messages"][-1], reqs[4][1]["messages"][-1])]
-    for s, last in zip(sent, ("tell", "again")):
+         fail("Never."), msg([text("Fine.")])],
+        [(b">", b"one\r"), (b"Runs.", b"!echo mine\r"), (b"Not now.", end_it), (b"Nope.", b"ll\r"),
+         (b"Never.", b"again\r"), (b"Fine.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
+    check(len(reqs) == 6, "six requests, not %d:\n%s" % (len(reqs), out))
+    sent = [r[1]["messages"][-1]["content"][-1].get("text", "") for r in reqs[3:]]
+    for s, last in zip(sent, ("not by the user.]", "\ntell", "\nagain")):
         check(s.count("ended with exit code 4") == 1 and s.count("$ echo mine\nmine\n") == 1 and s.endswith(last),
               "with %r: %r\n%s" % (last, s, out))
-    check("tell" not in sent[1], "the failed message itself is not repeated: %r" % sent[1])
+    check("tell" not in sent[2] and "The note above" not in sent[1], "a failed message itself is not repeated: %r" % sent)
     shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1210,9 +1209,9 @@ def pty_sub_agent_in_the_background():
 
 @test
 def pty_background_job_notes():
-    """A job that ends while a message is being typed is reported with that
-    message; Ctrl-C in its first second stops it like any command; /clear
-    stops jobs."""
+    """A job that ends while a message is being typed starts a turn too, with
+    the text still in the prompt; Ctrl-C in its first second stops it like any
+    command; /clear stops jobs."""
     d = job_dir()
     pids = []
 
@@ -1222,8 +1221,6 @@ def pty_background_job_notes():
         os.write(master, b"ne")
         time.sleep(0.2)
         open(d + "/go", "w").close()
-        time.sleep(1.2)
-        os.write(master, b"xt\r")
 
     def grab(p, master):
         pids.extend(job_pids(d))
@@ -1231,19 +1228,19 @@ def pty_background_job_notes():
 
     out, reqs = run_pty_keys(
         [msg([job("echo up; . %s/w; exit 4" % d)], "tool_use"), msg([text("Runs.")]), msg([text("Seen.")]),
-         msg([job("sleep 300")], "tool_use"),
+         msg([text("Next.")]), msg([job("sleep 300")], "tool_use"),
          msg([job(". %s/j" % d)], "tool_use"), msg([text("Both up.")])],
-        [(b">", b"one\r"), (b"Runs.", wait_for_end), (b"Seen.", b"three\r"),
+        [(b">", b"one\r"), (b"Runs.", wait_for_end), (b"Seen.", b"xt\r"), (b"Next.", b"three\r"),
          (b"* ", lambda p, master: (time.sleep(0.5), os.write(master, b"\x03"))),
          (b"interrupted", b"four\r"), (b"Both up.", grab), (b"commands", b"/quit\r")],
         ui_env(), args=(), ctty=True)
     plain = last_states(out)
     check(re.search(u"\u2022 Bash echo up; \\. %s/w; exit 4  background job \\d+  [\\d.]+s\n  \\| up\n\nRuns\\.\n" % re.escape(d), plain),
           "moved, with its output so far:\n" + plain)
-    check(re.search(r"> next\n\n\[Background job \d+ ended with exit code 4; output in\s[^\n]*\]\n\nSeen\.", plain),
-          "with the next message:\n" + plain)
-    sent = json.dumps(reqs[2][1]["messages"][-1]["content"])
-    check("ended with exit code 4" in sent and sent.rstrip('"]}').endswith("next"), "told: " + sent)
+    check(re.search(r"Runs\.\n\n\[Background job \d+ ended with exit code 4; output in\s[^\n]*\]\n\nSeen\.\n\n> next\n\nNext\.", plain),
+          "at once, and the text is still there:\n" + plain)
+    check("ended with exit code 4" in json.dumps(reqs[2][1]["messages"][-1]) and
+          reqs[3][1]["messages"][-1]["content"][-1]["text"] == "next", "told: %r" % reqs[2][1]["messages"][-1])
     check("\n\n\n" not in plain.split("> one")[1].split("> /clear")[0], "single blank lines:\n" + plain)
     check(len(pids) == 2 and all_gone(pids), "/clear stops jobs:\n" + plain)
     shutil.rmtree(d, ignore_errors=True)
@@ -1373,7 +1370,7 @@ def effort_status_and_shell_commands():
     check(said[0].strip() == "<user-shell-command>\n$ echo hi; exit 2\nhi\n[Exit code 2]\n</user-shell-command>",
           "the command and its output are a message: %r" % said[0], r)
     check(said[1] == "first", "sent once: %r" % said[1], r)
-    check("Effort    low" in r.out and "Tokens    0 in" in r.out, "status", r)
+    check("Effort    low" in r.out and "Cost      $0.00 (see /cost)" in r.out, "status", r)
     check("x Bash echo hi; exit 2  exit 2" in r.out and "| hi" in r.out, "shown as a tool", r)
     check("costs more" in r.out and "Effort is one of" in r.out, "notes", r)
     r.cleanup()
@@ -1411,19 +1408,291 @@ def pty_stopped_shell_command_starts_no_turn():
 
 
 @test
-def pty_lines_typed_ahead_are_sent_one_by_one():
-    """Two lines typed while a command runs: the command's output is sent
-    first, then each Enter sends; the second line, a !command, runs in its turn."""
-    keys = [(PROMPT, b"!sleep 1\r"), (b"* ", b"one\r!echo two\r"),
-            (b"ok two", b"/quit\r")]
-    out, reqs = run_pty_keys([msg([text("ok sleep")]), msg([text("ok one")]), msg([text("ok two")])], keys,
-                             {"TERM": "xterm", "NO_COLOR": "1",
-                              "LC_ALL": "en_US.UTF-8"}, args=())
-    check(len(reqs) == 3, "three messages:\n" + out)
-    sent = [body["messages"][-1]["content"][-1]["text"] for h, body in reqs]
-    check("$ sleep 1\n" in sent[0] and sent[1] == "one"
-          and "$ echo two\n" in sent[2] and "\ntwo\n" in sent[2], "in turn: %r" % sent)
-    check("ok one" in out and "| two" in out, "both handled:\n" + out)
+def pty_messages_sent_during_a_turn_go_with_the_tool_results():
+    """Several are one text after the results, with line breaks. They wait in
+    grey above the prompt, and are printed where the model gets them."""
+    script = [msg([text("I look."), tool("bash", {"command": "sleep 1.2; echo hi"})], "tool_use"),
+              msg([text("Both seen.")])]
+    keys = [(PROMPT, b"go\r"), (b"* ", b"first\r"), (b"> first", b"second"), (b"second", b"\r"),
+            (b"Both seen.", b"/quit\r")]
+    out, reqs = run_pty_keys(script, keys, ui_env(NO_COLOR=None), args=(), size=(40, 80), ctty=True)
+    check(len(reqs) == 2, "two requests, not %d:\n%s" % (len(reqs), last_states(out)))
+    sent = reqs[1][1]["messages"][-1]["content"]
+    check([b["type"] for b in sent] == ["tool_result", "text"] and sent[1]["text"] == "first\nsecond",
+          "one text after the results: %r" % sent)
+    before = drawn(out, "Bash", (40, 80), True)[-1]
+    check(re.search(r"\n\n\* [A-Z][A-Za-z ]* [-|/\\]\n\n~> first\n~> second\n> $", before),
+          "spinner, sent, prompt:\n" + before)
+    plain = last_states(out, (40, 80), True)
+    check(u"\n~> go\n\n* I look.\n\n\u2022 Bash sleep 1.2; echo hi  1.2s\n  | hi\n\n~> first\n~> second\n\n"
+          u"* Both seen.\n\n~> /quit" in plain, "layout:\n" + plain)
+
+
+@test
+def pty_messages_sent_during_the_last_reply_start_a_turn():
+    """Text not sent yet stays in the prompt, with the cursor where it was."""
+    slow = msg([text("One.")])
+    slow["delay"] = 1
+    keys = [(PROMPT, b"go\r"), (b"* ", b"a\r"), (b"> a", b"b\r"), (b"> b", b"hal typed\x1b[1;5D\x1b[D"),
+            (b"Two.", later(b"f")), (b"> half typed", b"\x15\x0b/quit\r")]
+    out, reqs = run_pty_keys([slow, msg([text("Two.")])], keys, ui_env(), args=(), size=(40, 80), ctty=True)
+    check(len(reqs) == 2 and reqs[1][1]["messages"][-1]["content"][0]["text"] == "a\nb",
+          "one message: %r\n%s" % ([r[1]["messages"][-1] for r in reqs], out))
+    plain = last_states(out, (40, 80))
+    check("\n> go\n\nOne.\n\n> a\n> b\n\nTwo.\n\n> /quit" in plain, "layout:\n" + plain)
+
+
+@test
+def pty_commands_sent_during_a_turn_wait_for_its_end():
+    """/ and ! lines run one by one after the turn; what was sent after them waits too."""
+    keys = [(PROMPT, b"!sleep 1\r"), (b"* ", b"one\r"), (b"> one", b"!echo two\r"), (b"! echo two", b"/effort low\r"),
+            (b"> /effort", b"three\r"), (b"ok three", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([tool("bash", {"command": "echo t"})], "tool_use"), msg([text("ok one")]),
+                              msg([text("ok two")]), msg([text("ok three")])],
+                             keys, ui_env(), args=(), size=(50, 80), ctty=True)
+    plain = last_states(out, (50, 80))
+    check(len(reqs) == 4, "four requests, not %d:\n%s" % (len(reqs), plain))
+    sent = [body["messages"][-1]["content"][-1] for h, body in reqs]
+    check(sent[0]["text"].startswith("<user-shell-command>\n$ sleep 1\n") and sent[0]["text"].endswith("\n\none"),
+          "with the output of the command it was sent under: %r" % sent[0])
+    check(sent[1]["type"] == "tool_result", "nothing with the results: %r" % sent[1])
+    check(re.search(r"\ntwo\n(.*\n)*</user-shell-command>\s*$", sent[2]["text"]), "then the command: %r" % sent[2])
+    check(sent[3]["text"] == "three" and reqs[3][1]["output_config"]["effort"] == "low", "then the rest: %r" % sent[3])
+    at = [plain.find(x) for x in ("\n! sleep 1\n", "\n\n> one\n\n", "\n\nok one\n\n! echo two\n\n", "\n\nok two\n\n> /effort low\n\n",
+                                  "\n\n> three\n\nok three\n\n> /quit")]
+    check(-1 not in at and at == sorted(at), "in turn: %r\n%s" % (at, plain))
+
+
+@test
+def pty_ctrl_c_does_not_take_back_what_was_sent():
+    """It stops the model; then what was sent goes out, and the text being typed stays."""
+    keys = [(PROMPT, b"go\r"), (b"* ", b"stop that\r"), (b"> stop that", b"dra"),
+            (b"> dra", later(b"\x03", 0.8)), (b"Fine.", later(b"\x15/quit\r"))]
+    out, reqs = run_pty_keys([msg([tool("bash", {"command": "sleep 9"})], "tool_use"), msg([text("Fine.")])],
+                             keys, ui_env(), args=(), size=(40, 80), ctty=True)
+    plain = last_states(out, (40, 80))
+    check(len(reqs) == 2, "two requests, not %d:\n%s" % (len(reqs), plain))
+    sent = reqs[1][1]["messages"][-1]["content"]
+    check("Interrupted" in sent[0]["content"] and sent[1]["text"] == "stop that", "sent: %r" % sent)
+    check("\n\n[interrupted]\n\n> stop that\n\nFine.\n\n> /quit" in plain and "\r> dra\x1b[K\r\x1b[5C\x1b[?25h" in out,
+          "layout:\n" + plain)
+
+
+@test
+def pty_message_dropped_early_goes_with_what_was_sent_after_it():
+    """Nothing had run when the turn was stopped, or failed: the message sent
+    meanwhile may make no sense alone. Once, and not after /clear."""
+    def wait(m):
+        m["delay"] = 1.2
+        return m
+    out, reqs = run_pty_keys(
+        [wait(msg([text("Never seen.")])), msg([text("One.")]), wait(fail("No.")), msg([text("Two.")]),
+         wait(fail("Not that.")), msg([text("Three.")])],
+        [(PROMPT, b"go\r"), (b"* ", b"but slowly\r"), (b"> but slowly", later(b"\x03")), (b"One.", later(b"turn\r")),
+         (b"turn", b""), (b"* ", b"left\r"), (b"Two.", later(b"old\r")), (b"old", b""), (b"* ", b"/clear\r"), (b"/clear", b"new\r"), (b"Three.", b"/quit\r")],
+        ui_env(), args=(), size=(50, 80), ctty=True)
+    plain = last_states(out, (50, 80))
+    check(len(reqs) == 6, "six requests, not %d:\n%s" % (len(reqs), plain))
+    sent = [r[1]["messages"][-1]["content"] for r in reqs]
+    check([len(c) for c in sent] == [1] * 6 and [c[0]["text"] for c in sent]
+          == ["go", "go\nbut slowly", "turn", "turn\nleft", "old", "new"], "sent: %r" % sent)
+    check("> go\n\n[interrupted]\n\n> but slowly\n\nOne." in plain, "layout:\n" + plain)
+
+
+@test
+def pty_cancelled_message_does_not_come_back():
+    """A "!" line sent meanwhile does not bring it back: not with its output,
+    and not later."""
+    def wait(m):
+        m["delay"] = 1.5
+        return m
+    out, reqs = run_pty_keys(
+        [wait(msg([text("Never seen.")])), msg([text("One.")]), wait(msg([text("Never seen.")])), msg([text("Two.")])],
+        [(PROMPT, b"delete it\r"), (b"* ", b"!echo mine\r"), (b"echo mine", later(b"\x03")), (b"One.", later(b"again\r")),
+         (b"again", b""), (b"* ", b"!\r"), (b"!", later(b"\x03")), (b"Type a command", later(b"a new topic\r")), (b"Two.", b"/quit\r")],
+        ui_env(), args=(), size=(50, 80), ctty=True)
+    plain = last_states(out, (50, 80))
+    check(len(reqs) == 4, "four requests, not %d:\n%s" % (len(reqs), plain))
+    sent = [r[1]["messages"] for r in reqs]
+    check(len(sent[1]) == 1 and "$ echo mine\nmine\n" in sent[1][0]["content"][0]["text"]
+          and "delete it" not in json.dumps(sent[1:]), "with the output: %r" % sent[1])
+    check(sent[3][-1]["content"][0]["text"] == "a new topic", "later: %r" % sent[3][-1])
+
+
+@test
+def pty_cut_reply_notes_stay():
+    """The notes about a cut-off reply are above the prompt, not in its place."""
+    cut = tool("bash", {"command": "true"})
+    keys = [(PROMPT, b"go\r"), (b"response cut off:", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([text("Short."), cut], "max_tokens"), msg([text("A long reply")], "max_tokens")], keys,
+                             ui_env(), args=(), size=(40, 100), ctty=True)
+    plain = last_states(out, (40, 100))
+    check(re.search(r"Short\.\n\n\[response cut off at max_tokens; asking[^\]]*\]\n\nA long reply\n\n"
+                    r"\[response cut off: max_tokens \(\d+\) reached;[^\]]*\]\n\n> /quit", plain), "both notes:\n" + plain)
+
+
+@test
+def pty_command_that_asks_waits_for_a_pause():
+    """/effort sent during a turn: its list does not open in the middle of a word."""
+    slow = msg([text("Done.")])
+    slow["delay"] = 0.6
+
+    def word(p, master):
+        for c in b"after all":
+            os.write(master, bytes(bytearray([c])))
+            time.sleep(0.12)
+
+    out, reqs = run_pty_keys([slow, msg([text("Next.")])],
+                             [(PROMPT, b"go\r"), (b"* ", b"/effort\r"), (b"/effort", word), (b"Enter keeps", b"2\r"),
+                              (b"Effort:", later(b"\r")), (b"Next.", b"/quit\r")],
+                             ui_env(), args=(), size=(50, 80), ctty=True)
+    plain = last_states(out, (50, 80))
+    check(re.search(r"\(Enter keeps \w+\): 2\n", plain) and len(reqs) == 2, "only the answer in it:\n" + plain)
+    check(reqs[1][1]["messages"][-1]["content"][0]["text"] == "after all", "the text stays: %r" % reqs[1][1]["messages"][-1])
+
+
+@test
+def pty_plain_paste_while_busy_is_not_sent():
+    """A terminal without bracketed paste, and CodeOSX was held up: what comes
+    faster than anyone types is a paste, so its line breaks do not send."""
+    def paste(p, master):
+        os.kill(p.pid, signal.SIGSTOP)
+        time.sleep(0.3)
+        os.write(master, b"line one\rline two\rline three")
+        os.kill(p.pid, signal.SIGCONT)
+
+    slow = msg([tool("bash", {"command": "sleep 2"})], "tool_use")
+    out, reqs = run_pty_keys([slow, msg([text("Done.")]), msg([text("Got it.")])],
+                             [(PROMPT, b"go\r"), (b"* ", later(b"")), (b"* ", paste), (b"Done.", later(b"\r")), (b"Got it.", b"/quit\r")],
+                             ui_env(), args=(), size=(40, 80), ctty=True)
+    plain = last_states(out, (40, 80))
+    check(len(reqs) == 3 and reqs[2][1]["messages"][-1]["content"][0]["text"] == "line one\nline two\nline three",
+          "one text, sent by Enter:\n" + plain)
+
+
+@test
+def pty_draft_in_a_very_narrow_window():
+    """Eight columns: rows no wider than the window, or each output leaves a copy."""
+    def step(n):
+        return msg([text("Step %d" % n), tool("bash", {"command": "sleep 0.2"}, "t%d" % n)], "tool_use")
+    out, reqs = run_pty_keys([step(n) for n in range(5)] + [msg([text("End.")])],
+                             [(PROMPT, b"go\r"), (b"Step", b"word another"), (b"End.", later(b"\x15/quit\r"))],
+                             ui_env(), args=(), size=(24, 8), ctty=True)
+    plain = last_states(out, (24, 8))
+    check("word" not in plain and "Step 4" in plain and len(reqs) == 6, "no copies:\n" + plain)
+
+
+@test
+def pty_ctrl_c_before_a_question_stops_it():
+    """While the question waits for a pause in the typing."""
+    ask = tool("ask", {"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]})
+    first = msg([text("Let me ask."), ask], "tool_use")
+    first["delay"] = 0.5
+
+    def stop(p, master):
+        os.write(master, b"a")
+        time.sleep(0.2)
+        os.write(master, b"\x03")
+
+    keys = [(PROMPT, b"go\r"), (b"* ", b"h"), (b"Let me ask.", stop),
+            (b"interrupted", later(b"\x15next\r")), (b"Fine.", b"/quit\r")]
+    out, reqs = run_pty_keys([first, msg([text("Fine.")])], keys, ui_env(),
+                             args=(), size=(40, 80), ctty=True)
+    plain = last_states(out, (40, 80))
+    check("Which?" not in plain and len(reqs) == 2, "no question:\n" + plain)
+    sent = reqs[1][1]["messages"][-1]["content"]
+    check("interrupted" in sent[0]["content"] and sent[1]["text"] == "next", "told: %r" % sent)
+
+
+@test
+def pty_paste_and_keys_that_come_in_parts():
+    """Slowly, or with a signal in the middle: a paste stays one text that is not
+    sent, a cursor key stays a key, and a character whole."""
+    def parts(*seq):
+        def go(p, master):
+            for b in seq:
+                if isinstance(b, bytes):
+                    os.write(master, b)
+                else:
+                    b(p, master)
+                time.sleep(0.02)
+        return go
+    slow = msg([tool("bash", {"command": "sleep 3"})], "tool_use")
+    wide, narrow = pty_resize(24, 70), pty_resize(24, 60)
+    out, reqs = run_pty_keys(
+        [slow, msg([text("Done.")]), msg([text("Got it.")])],
+        [(PROMPT, b"go\r"),
+         (b"* ", parts(b"\x1b[200~one\rtwo\r\n", lambda p, m: time.sleep(1.2), narrow, b"thr", wide, b"ee\n\x1b[2", narrow,
+                      lambda p, m: time.sleep(0.15), b"01~", b"xy\x1b", wide, b"[D", b"\xc3", narrow, b"\xa9")),
+         (b"Done.", later(b"\r")), (b"Got it.", b"/quit\r")],
+        ui_env(LC_ALL="en_US.UTF-8"), args=(), size=(24, 60), ctty=True)
+    plain = last_states(out, (24, 60))
+    check(len(reqs) == 3 and [b["type"] for b in reqs[1][1]["messages"][-1]["content"]] == ["tool_result"],
+          "nothing sent by itself:\n" + plain)
+    check(reqs[2][1]["messages"][-1]["content"][0]["text"] == u"one\ntwo\nthree\nx\u00e9y",
+          "whole: %r" % reqs[2][1]["messages"][-1])
+
+
+@test
+def pty_sent_message_is_shown_in_a_small_window():
+    keys = [(PROMPT, b"go\r"), (b"* ", b"hello\r"), (b"Done.", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([tool("bash", {"command": "sleep 0.7"})], "tool_use"), msg([text("Done.")])], keys,
+                             ui_env(), args=(), size=(6, 40), ctty=True)
+    steps = drawn(out, "Bash", (6, 40))
+    check(re.search(r"\n\n\* [^\n]*\n\n> hello\n> $", steps[-1]), "above the prompt:\n" + steps[-1])
+
+
+@test
+def pty_question_waits_for_the_end_of_a_paste():
+    ask = tool("ask", {"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]})
+    first = msg([text("Let me ask."), ask], "tool_use")
+    first["delay"] = 0.5
+    out, reqs = run_pty_keys(
+        [first, msg([text("Fine.")]), msg([text("Good.")])],
+        [(PROMPT, b"go\r"), (b"* ", b"\x1b[200~1\r"), (b"Let me ask.", later(b"2\r3\x1b[201~", 1.6)),
+         (b"Choose", later(b"2\r")), (b"Fine.", later(b"\r")), (b"Good.", b"/quit\r")],
+        ui_env(), args=(), size=(40, 80), ctty=True)
+    plain = last_states(out, (40, 80))
+    check(len(reqs) == 3 and "B" in reqs[1][1]["messages"][-1]["content"][0]["content"], "answered with 2:\n" + plain)
+    check(reqs[2][1]["messages"][-1]["content"][0]["text"] == "1\n2\n3", "the paste: %r" % reqs[2][1]["messages"][-1])
+
+
+@test
+def pty_question_sets_the_typed_text_aside():
+    """It comes when no key was typed for a second; the text is back after it."""
+    ask = tool("ask", {"questions": [{"question": "Which?", "header": "Pick", "options": [{"label": "A"}, {"label": "B"}]}]})
+    slow = msg([ask], "tool_use")
+    slow["delay"] = 0.5
+    end = msg([text("B it is.")])
+    end["delay"] = 0.5
+    when = []
+
+    def answer(p, master):
+        when.append(time.time())
+        os.write(master, b"2\n")
+
+    def typing(p, master):
+        for c in b"later":
+            time.sleep(0.2)
+            os.write(master, bytes([c]))
+        when.append(time.time())
+    out, reqs = run_pty_keys([slow, end, msg([text("Later.")])], [(PROMPT, b"go\r"), (b"* ", typing), (b"Choose", answer), (b"> later", b"\r"),
+                                           (b"Later.", b"/quit\r")], ui_env(), args=(), size=(40, 80), ctty=True)
+    plain = last_states(out, (40, 80))
+    check(when[1] - when[0] > 0.8, "not in the middle of a word: %.2f s" % (when[1] - when[0]))
+    check(len(reqs) >= 2 and "B" in json.dumps(reqs[1][1]["messages"][-1]), "answered:\n" + plain)
+    check(re.search(r"Choose [^\n]*2\n  \| B\n\nB it is\.\n\n> later\n\nLater\.\n", plain), "the text after it:\n" + plain)
+
+
+@test
+def pty_message_the_model_refuses_is_dropped():
+    """Sent with tool results: they stay in the conversation, it does not."""
+    keys = [(PROMPT, b"go\r"), (b"* ", b"bad\r"), (b"declined", b"good\r"), (b"Fine.", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([tool("bash", {"command": "sleep 1; echo hi"})], "tool_use"),
+                              msg([], "refusal"), msg([text("Fine.")])], keys, ui_env(), args=(), size=(40, 80), ctty=True)
+    check(len(reqs) == 3 and "bad" in json.dumps(reqs[1][1]["messages"][-1]), "sent:\n" + last_states(out))
+    last = reqs[2][1]["messages"][-1]["content"]
+    check([b["type"] for b in last] == ["tool_result", "text"] and last[1]["text"] == "good", "then gone: %r" % last)
 
 
 @test
@@ -1441,7 +1710,8 @@ def pty_clear_pushes_screen_up_and_shows_banner():
           "banner again at the top:\n" + repr(after))
     check("\n" * 20 in after.replace("\r", ""), "screen pushed up:\n" + repr(after))
     check("\x1b[2J" not in out and "\x1b[3J" not in out, "nothing erased")
-    check("Conversation cleared" not in out, "no note in a terminal")
+    check("commands\r\n\r\nNew chat with opus. Type /model to change the model.\r\n\r\n" in after,
+          "a line below the banner says so:\n" + repr(after))
     check("first answer\r\n\r\n/clear" not in out, "typed-ahead keys not echoed")
 
 
@@ -1504,6 +1774,27 @@ def pty_resize_never_moves_above_the_input():
 
 
 @test
+def pty_resize_during_a_turn_never_moves_above_the_block():
+    """The same for the spinner, the messages sent and the prompt: where old
+    lines are re-wrapped, a 57-column row takes two lines at 40 columns."""
+    resize = pty_resize(24, 40)
+
+    def quiet(p, master):           # (not while the reply comes in)
+        time.sleep(0.4)
+        resize(p, master)
+    for env, up in ((ui_env(), 4), (ui_env(TERM_PROGRAM="Apple_Terminal", TERM_PROGRAM_VERSION="470"), 5)):
+        long = "a message " + "y" * 45
+        keys = [(PROMPT, b"go\r"), (b"* ", long.encode() + b"\r"), (b"yyy", b"half"), (b"half", b""), (b"* ", quiet),
+                (b"Fine.", later(b"\x15/quit\r"))]
+        slow = msg([tool("bash", {"command": "echo hi; sleep 1.2"})], "tool_use")
+        out, reqs = run_pty_keys([slow, msg([text("Fine.")])], keys, env, args=(), size=(24, 80), ctty=True)
+        # (the block has a blank line of its own, or the output above it has made one)
+        ups = [int(n) for n in re.findall(r"\r\x1b\[(\d)A\x1b\[J", out)]
+        check(ups and ups[0] in (up, up - 1), "%s: back up %r, not %d:\n%r" % (env.get("TERM_PROGRAM"), ups, up, out[-900:]))
+        check(len(reqs) == 2, "sent")
+
+
+@test
 def pty_edit_rewrites_the_row_in_place():
     """Each key rewrites the input's rows in place, from its first row
     down; nothing above it is touched and nothing ever erases below
@@ -1532,12 +1823,65 @@ def pty_edit_rewrites_the_row_in_place():
           "Enter: the message where it was typed, then the next line:\n" + repr(out[-200:]))
 
 
-def last_states(out):
-    """Terminal output without colours, a line redrawn in place as its last state."""
-    out = out.replace("\r\x1b[K", "\r\0")   # erased: nothing is left of the line
-    out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
-    out = re.sub(r"\r+\n", "\n", out)       # (two \r when the pty's queue was full)
-    return "\n".join(l.split("\r")[-1] for l in out.split("\n")).replace("\0", "")
+def last_states(out, size=None, grey=False):
+    """What a terminal shows after this output, scrollback included, without
+    colours. size: (rows, cols), else as wide as needed. The cursor cannot
+    go above the screen, and a character past the last column starts a row.
+    grey: rows printed dim get a "~" in front."""
+    rows, cols = size or (10 ** 6, 10 ** 6)
+    lines = [[]]
+    top = y = x = 0
+    dim = False
+    for esc, seq, ch in re.findall("(\x1b\\[([0-9;?]*[A-Za-z]))|((?s:.))", out):
+        if esc:
+            n = int(seq[:-1]) if seq[:-1].isdigit() else 0
+            if seq[-1] == "A":
+                y = max(top, y - max(n, 1))
+            elif seq[-1] == "B":
+                y = min(len(lines) - 1, y + max(n, 1))
+            elif seq[-1] == "C":
+                x = min(cols - 1, x + max(n, 1))
+            elif seq == "H":
+                y, x = max(top, len(lines) - (24 if size is None else rows)), 0
+            elif seq in ("K", "J"):
+                lines[y] = lines[y][:x]
+                if seq == "J":
+                    del lines[y + 1:]
+            elif seq[-1] == "m":
+                dim = n == 2
+        elif ch == "\r":
+            x = 0
+        elif ch == "\n":
+            y += 1
+            if y == len(lines):
+                lines.append([])
+                top = max(top, len(lines) - rows)
+        elif ch >= " ":
+            w = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+            if x + w > cols:
+                y, x = y + 1, 0
+                if y == len(lines):
+                    lines.append([])
+                    top = max(top, len(lines) - rows)
+            line = lines[y]
+            line.extend([" "] * (x + w - len(line)))
+            line[x:x + w] = [("~" if grey and dim and x == 0 else "") + ch] + [""] * (w - 1)
+            x += w
+    return "\n".join("".join(l) for l in lines)
+
+
+def later(keys, wait=0.4):
+    """For run_pty_keys: these keys a moment after the marker."""
+    def go(p, master):
+        time.sleep(wait)
+        os.write(master, keys)
+    return go
+
+
+def drawn(out, until, size, grey=False):
+    """What was on the screen each time the prompt had been drawn, empty, during
+    a turn, up to the text until."""
+    return [last_states(out[:m.end()], size, grey) for m in re.finditer(r"\r\x1b\[2C(?!\x1b\[\?25h)", out[:out.find(until)])]
 
 
 def shown_calls(calls, keys=((b"All done.", b"/quit\r"),), size=(60, 100), then=()):
@@ -1779,11 +2123,11 @@ def pty_table_printed_once_complete():
 def model_and_effort_pickers_reject_bad_answers():
     r = Run([msg([text("x")])], prompt=None,
             stdin=b"/model\n99\n/model\n/effort\n/model 0\n/effort\n9\n/effort /model\n")
-    check("There is no model 99 in the list." in r.out
-          and "There is no model 0 in the list." in r.out, "numbers out of range", r)
+    check("There is no model 99. Type /model" in r.out
+          and "There is no model 0. Type /model" in r.out, "numbers out of range", r)
     check(r.out.count("Not a model name") == 1, "a command is not a model name", r)
     check(r.out.count("Effort is one of") == 2, "effort: 9 and a command refused", r)
-    check("Model     claude-" in Run([msg([text("x")])], prompt=None,
+    check("Model     opus (claude-" in Run([msg([text("x")])], prompt=None,
                                     stdin=b"/model\n/effort\n/status\n").out,
           "the model is unchanged")
     r.cleanup()
@@ -1830,14 +2174,18 @@ def pty_ctrl_c_after_typing_asks_again():
 
 
 @test
-def pty_spinner_after_a_tool_sits_where_the_reply_goes():
-    """Every spinner leaves a blank line first: after a tool's output too,
-    so the reply takes its line and nothing jumps."""
-    script = [msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([text("done")])]
+def pty_spinner_stays_below_the_output():
+    """All through a turn, a blank line below what is there, with the prompt
+    below it; at the end the prompt alone, a blank line below the reply."""
+    script = [msg([tool("bash", {"command": "echo hi; sleep 0.5"})], "tool_use"), msg([text("done")])]
+    script[1]["delay"] = 0.5
     keys = [(PROMPT, b"go\r"), (b"done", b"/quit\r")]
     out, reqs = run_pty_keys(script, keys, ui_env(), args=(), size=(24, 80), settle=True)
-    check(re.search(r"  \| hi\r\n\r\n(\r\* [A-Za-z ]+ [-|/\\]( \d+s)?\x1b\[K)+\r\x1b\[Kdone\r\n", out)
-          is not None, "blank line, spinner, then the reply on its line:\n" + repr(out[-300:]))
+    for until, above in (("Bash", "> go"), ("done", "  | hi")):
+        steps = drawn(out, until, (24, 80))
+        check(len(steps) > 4 and re.search(re.escape(above) + r"\n\n\* [A-Z][A-Za-z ]* [-|/\\]\n\n> $", steps[-1]),
+              "while it waits:\n" + "\n---\n".join(steps[-2:]))
+    check("  | hi\n\ndone\n\n> /quit" in last_states(out, (24, 80)), "at the end:\n" + last_states(out))
 
 
 @test
@@ -1893,11 +2241,9 @@ def pty_empty_reply_leaves_one_blank_line():
             (b"Seen.", b"/quit\r")]
     out, reqs = run_pty_keys(script, keys, ui_env(), args=(), size=(24, 80), settle=True)
     check(len(reqs) == 4, "four requests:\n" + repr(out))
-    plain = re.sub(r"\x1b\[[?0-9;]*[A-Za-z]", "", out)
-    ends = re.findall(r"\r\* [A-Za-z ]+ [-|/\\](?: \d+s)?\r(\r?\n)?\r> ", plain)
-    check(ends == ["", ""], "the prompt on the spinner's line, twice:\n" + repr(out))
-    check(re.search(r"! echo x\r\n\r\n\r\* [^\n]*\r\S Bash echo x", plain) is not None,
-          "a blank line above the !command's line:\n" + repr(out))
+    plain = last_states(out, (24, 80))
+    check(re.search(r"  \| hi\n\n> again\n\n! echo x\n\n\S Bash echo x\n  \| x\n\nSeen\.\n\n> /quit", plain) is not None,
+          "one blank line each:\n" + plain)
 
 
 @test
@@ -1930,7 +2276,7 @@ def pty_ctrl_c_hint_takes_the_prompts_line():
 def one_line_answers_have_a_blank_line_above():
     r = Run([], prompt=None, stdin=b"/effort high\n/frob\n!\n/status\n")
     for line in ("Effort: high", "Unknown command. Type /help.", "Type a command after !",
-                 "  Version   "):
+                 "  Model     "):
         i = r.out.find(line)
         check(i > 2 and r.out[i - 2:i] == "\n\n" and r.out[i - 3] != "\n",
               "one blank line above %r" % line, r)
@@ -2181,7 +2527,7 @@ def prompt_is_right(sub):
     if about:       # the commands and options it names exist
         h = Run([], prompt=None, args=(), stdin=b"/help\n/quit\n")
         cmds = re.findall(r"(?<=[ ,])/[a-z]+", about)
-        check(len(cmds) == 7 and not [c for c in cmds if "\n  %s " % c not in h.out], repr(cmds), h)
+        check(len(cmds) == 8 and not [c for c in cmds if "\n  %s " % c not in h.out], repr(cmds), h)
         h.cleanup()
     texts = [s.replace(env["Working directory"], "")]
     for t in r.requests[0][1]["tools"]:
@@ -2275,16 +2621,203 @@ def model_option_refuses_other_names():
 def model_command_lists_the_four():
     r = Run([msg([text("ok")], model=MODELS["haiku"])], prompt=None, args=(), env={"CODEOSX_MODEL": None},
             stdin=b"/model\n4\n/model Fable\n/model 5\n/model opus-5\n/model\nsonnet\n/status\n/model haiku\n/status\nhi\n/quit\n")
-    rows = re.findall(r"(?m)^  (\d)\. (\S+) +(\S+)(  \(current\))?$", r.out)
-    check(rows[:4] == [("1", "fable", MODELS["fable"], ""), ("2", "opus", MODELS["opus"], "  (current)"),
-                       ("3", "sonnet", MODELS["sonnet"], ""), ("4", "haiku", MODELS["haiku"], "")], repr(rows), r)
+    rows = re.findall(r"(?m)^  (\d)\. (\S+) +(\S+) +(\S+)(  \(current\))?$", r.out)
+    check(rows[:4] == [("1", "fable", "$8.00", "$40.00", ""), ("2", "opus", "$4.00", "$20.00", "  (current)"),
+                       ("3", "sonnet", "$2.00", "$10.00", ""), ("4", "haiku", "$0.10", "$0.50", "")], repr(rows), r)
     check(len(rows) == 8, "two lists of four", r)
-    check([m for m in re.findall(r"Model: (\S+)", r.out)] == [MODELS["haiku"], MODELS["fable"], "opus-5",
-                                                             MODELS["sonnet"], MODELS["haiku"]], "chosen", r)
-    check("There is no model 5 in the list." in r.out and "opus-5  (not in the list" in r.out, "others", r)
-    check(re.findall(r"(?m)^  Model     (.+)$", r.out) == [MODELS["sonnet"] + "  (server-side fallback on)", MODELS["haiku"]],
-          "/status: haiku has no fallback", r)
+    full = {name: "%s (%s)" % (name, id_) for name, id_ in MODELS.items()}
+    check(re.findall(r"Model: (.+)", r.out) == [full["haiku"], full["fable"], "opus-5", full["sonnet"], full["haiku"]], "chosen", r)
+    check(re.findall(r"Enter keeps (\S+)\): ", r.out) == ["opus", "opus-5"], "what Enter keeps", r)
+    check("There is no model 5." in r.out and "opus-5\nIt is not in the list." in r.out, "others", r)
+    check(re.findall(r"(?m)^  Model     (.+)$", r.out) == [full["sonnet"], full["haiku"]], "/status", r)
     check(r.requests[0][1]["model"] == MODELS["haiku"], "sent", r)
+    r.cleanup()
+
+
+def used(m, in_=0, write=0, read=0, out=0, passes=None):
+    """The reply m, with this usage. passes: usage.iterations."""
+    m["json"]["usage"] = dict({"input_tokens": in_, "cache_creation_input_tokens": write,
+                               "cache_read_input_tokens": read, "output_tokens": out},
+                              **({"iterations": passes} if passes else {}))
+    return m
+
+
+def one_pass(kind, model=None, **n):
+    e = dict(used(msg([]), **n)["json"]["usage"], type=kind)
+    return dict(e, model=model) if model else e
+
+
+def cost_rows(replies, lines=None, env=None):
+    """/cost at the end of a chat with these replies: {row: (tokens, cost)}, and the run."""
+    r = Run(replies, prompt=None, args=(), env=dict({"CODEOSX_MODEL": None}, **(env or {})),
+            stdin=lines or b"go\n" * len(replies) + b"/cost\n/status\n")
+    rows = re.findall(r"(?m)^  (Input|Cache writes|Cache reads|Output|Total) +([\d,]+) +(\S+)$", r.out)
+    check(len(rows) == 5, "five rows: %r" % rows, r)
+    return {name: (int(n.replace(",", "")), cost) for name, n, cost in rows}, r
+
+
+def costs(rows):
+    return [rows[k][1] for k in ("Input", "Cache writes", "Cache reads", "Output", "Total")]
+
+
+@test
+def cost_uses_each_models_prices():
+    """List prices per million tokens; haiku's depend on the size of each
+    prompt, cache reads and writes included: 100,000 tokens, then one more."""
+    mil = 1000000
+    for name, want in (("fable", ["$8.00", "$10.00", "$0.20", "$40.00", "$58.20"]),
+                       ("opus", ["$4.00", "$5.00", "$0.20", "$20.00", "$29.20"]),
+                       ("sonnet", ["$2.00", "$2.50", "$0.10", "$10.00", "$14.60"])):
+        rows, r = cost_rows([used(msg([text("ok")], model=MODELS[name]), mil, mil, mil, mil)],
+                            env={"CODEOSX_MODEL": name})
+        check(costs(rows) == want, "%s: %r" % (name, rows), r)
+        check(rows["Total"][0] == 4 * mil and "  Total            4,000,000" in r.out, "tokens", r)
+        check("  Cost      %s (see /cost)\n" % want[4] in r.out, "/status", r)
+        r.cleanup()
+    for more, want in ((0, ["$0.10", "$0.25", "$0.02", "$0.25", "$0.62"]),
+                       (1, ["$0.50", "$1.25", "$0.10", "$1.25", "$3.10"])):
+        rows, r = cost_rows([used(msg([text("ok")], model=MODELS["haiku"]), 20000 + more, 40000, 40000, 10000)
+                             for i in range(50)], env={"CODEOSX_MODEL": "haiku"})
+        check(costs(rows) == want, "haiku, %d more: %r" % (more, rows), r)
+        r.cleanup()
+
+
+@test
+def cost_goes_on_after_clear():
+    """Each request at the price of its model, added up for the session."""
+    rows, r = cost_rows([used(msg([text("ok")]), 1000000, out=1000),
+                         used(msg([text("ok")], model=MODELS["sonnet"]), 1000000, out=1000)],
+                        b"/cost\none\n/clear\n/model sonnet\ntwo\n/usage\n")
+    check(r.out.count("Nothing used yet. Send a message first.") == 1, "at the start", r)
+    check(rows["Input"] == (2000000, "$6.00") and rows["Output"] == (2000, "$0.03")
+          and rows["Total"] == (2002000, "$6.03"), repr(rows), r)
+    check("/clear does not reset it" in r.out and "Sub agents" in r.out, "says what it counts", r)
+    r.cleanup()
+    rows, r = cost_rows([used(msg([text("ok")]), 2000, out=1)])
+    check(costs(rows) == ["<$0.01", "$0.00", "$0.00", "<$0.01", "<$0.01"], "under a cent: %r" % rows, r)
+    r.cleanup()
+
+
+@test
+def cost_of_a_fallback_answer():
+    """The model that answered sets the price, and an attempt that was
+    declined counts if it had begun to answer."""
+    old = "claude-opus-4-8"
+    rows, r = cost_rows([used(msg([text("ok")], model=old), 1000000, out=100000)])
+    check(costs(rows) == ["$5.00", "$0.00", "$0.00", "$2.50", "$7.50"], "no list of passes: %r" % rows, r)
+    r.cleanup()
+    for out, want in ((0, (1000000, "$5.00")), (10, (2000000, "$13.00"))):
+        rows, r = cost_rows([used(msg([text("ok")], model=old), 1000000, out=100000, passes=[
+            one_pass("message", MODELS["fable"], in_=1000000, out=out),
+            one_pass("fallback_message", old, in_=1000000, out=100000)])], env={"CODEOSX_MODEL": "fable"})
+        check(rows["Input"] == want, "declined after %d tokens: %r" % (out, rows), r)
+        check("answered by " + old in r.out, "notice", r)
+        r.cleanup()
+
+
+@test
+def cost_includes_the_compaction():
+    """Its pass is priced by itself, at the asked model's price and with its own
+    cache reads; the top-level counts, which leave it out, are not added."""
+    m = used(msg([COMPACT, text("ok")], model=MODELS["haiku"]), 20000, out=1000000, passes=[
+        one_pass("compaction", in_=200000, read=1000000, out=400000),
+        one_pass("message", MODELS["haiku"], in_=20000, out=1000000)])
+    rows, r = cost_rows([m], env={"CODEOSX_MODEL": "haiku"})
+    check(rows == {"Input": (220000, "$0.10"), "Cache writes": (0, "$0.00"), "Cache reads": (1000000, "$0.05"),
+                   "Output": (1400000, "$1.50"), "Total": (2620000, "$1.65")}, repr(rows), r)
+    check("[context compacted: 200000 input tokens summarised]" in r.out, "the note", r)
+    r.cleanup()
+
+
+@test
+def cost_of_an_unknown_model():
+    """No price: the tokens, no amount, and why; what has a price still counts."""
+    note = "The price of claude-next-9 is not known, so what it used is not in the cost.\n"
+    new = used(msg([text("ok")], model="claude-next-9"), 1000000, out=10)
+    rows, r = cost_rows([new], env={"CODEOSX_MODEL": "claude-next-9"})
+    check(rows["Input"] == (1000000, "?") and costs(rows) == ["?"] * 5 and "$" not in r.out, repr(rows), r)
+    check(note in r.out and "  Cost      not known (see /cost)\n" in r.out, "says so", r)
+    r.cleanup()
+    rows, r = cost_rows([used(msg([text("ok")]), 1000000, out=10), new])
+    check(rows["Input"] == (2000000, "$4.00") and note in r.out, repr(rows), r)
+    r.cleanup()
+    dated = used(msg([text("ok")], model="claude-haiku-4-5-20251001"), 1000000, out=10)
+    rows, r = cost_rows([dated], env={"CODEOSX_MODEL": "claude-haiku-4-5"})
+    check(rows["Input"] == (1000000, "$1.00"), "an id with its date: %r" % rows, r)
+    r.cleanup()
+
+
+def screens(cols, keys, script=(), **env):
+    """What each command in keys shows in a terminal of that width, as a list."""
+    keys = [k if isinstance(k, tuple) else (PROMPT, k) for k in keys] + [(PROMPT, b"/quit\r")]
+    out, reqs = run_pty_keys(list(script), keys, ui_env(**env), args=(), size=(60, cols), settle=True)
+    out = last_states(out)
+    for l in out[out.index("for commands"):].split("\n"):
+        check(len(l) <= cols or "codeosx-pty-" in l, "wider than %d: %r" % (cols, l))
+    return [s.split("\n", 1)[1] for s in out.split("\n\n> ")[1:-1]]
+
+
+@test
+def pty_screens_of_commands():
+    """/model, /cost and /status at 80 and 40 columns: the columns line up in
+    both, and one blank line is above and below each screen."""
+    reply = used(msg([text("Fixed.")]), 7000, 12200, 118400, 2740)
+    models = ("\n             Input   Output\n  1. fable   $8.00   $40.00\n"
+              "  2. opus    $4.00   $20.00  (current)\n  3. sonnet  $2.00   $10.00\n"
+              "  4. haiku   $0.10    $0.50\n\n")
+    table = ("\n                      Tokens      Cost\n"
+             "  Input                7,000     $0.03\n  Cache writes        12,200     $0.06\n"
+             "  Cache reads        118,400     $0.02\n  Output               2,740     $0.05\n"
+             "  Total              140,340     $0.17\n\n")
+    status = "\n  Model     opus (claude-opus-5-6)\n  Effort    high\n  Cost      $0.17 (see /cost)\n  Folder    /"
+    keys = [b"/model\r", (b"Enter keeps opus): ", b"\r"), b"hi\r", b"/cost\r", b"/status\r", b"/model\r", b"/frob\r"]
+    for cols, notes in ((80, [
+            "Dollars per million tokens. fable is the most capable, haiku the fastest.\n"
+            "haiku costs 5 times as much once a chat is over 100,000 tokens.\n\n"
+            "Number or name (Enter keeps opus): ",
+            "An estimate from list prices, since CodeOSX started (/clear does not reset it).\n"
+            "Sub agents and replies you stopped are not in it.",
+            "The model is chosen at the start of a chat. Type /clear to start a new chat,\nthen /model.",
+            "Unknown command. Type /help. To send it as a message, put a space before it."]), (40, [
+            "Dollars per million tokens. fable is the\nmost capable, haiku the fastest.\n"
+            "haiku costs 5 times as much once a chat\nis over 100,000 tokens.\n\n"
+            "Number or name (Enter keeps opus): ",
+            "An estimate from list prices, since\nCodeOSX started (/clear does not reset\n"
+            "it). Sub agents and replies you stopped\nare not in it.",
+            "The model is chosen at the start of a\nchat. Type /clear to start a new chat,\nthen /model.",
+            "Unknown command. Type /help. To send it\nas a message, put a space before it."])):
+        s = screens(cols, keys, [reply])
+        check(s[0] == models + notes[0], "/model at %d:\n%s" % (cols, s[0]))
+        check(s[2] == table + notes[1], "/cost at %d:\n%s" % (cols, s[2]))
+        check(s[3].startswith(status) and s[3].endswith("\n  Version   0.1.0-dev"), "/status at %d:\n%s" % (cols, s[3]))
+        check(s[4] == "\nModel: opus (claude-opus-5-6)\n" + notes[2], "/model in a chat at %d:\n%s" % (cols, s[4]))
+        check(s[5] == "\n" + notes[3], "unknown at %d:\n%s" % (cols, s[5]))
+
+
+@test
+def pty_help_and_effort_screens():
+    """One column for commands and keys, at any width; notes wrap where
+    replies do on a wide terminal."""
+    for cols in (200, 80, 40):
+        help_, effort = screens(cols, [b"/help\r", b"/effort\r", (b"Enter keeps high): ", b"2\r")])
+        rows = help_.strip("\n").split("\n")
+        check(rows[0] == "Commands:" and "Keys:" in rows, "two parts:\n" + help_)
+        for l in rows:
+            check(l == "" or not l.startswith(" ") or (l[18:20] == "  " and l[20] != " "), "column 20: %r" % l)
+        for c in ("/model", "/effort", "/cost", "/status", "/show", "/clear", "/help", "/quit", "!COMMAND"):
+            check(sum(l.startswith("  " + c) for l in rows) == 1, c + " listed:\n" + help_)
+        check(effort.startswith("\n  1. low\n  2. medium\n  3. high  (current)\n  4. xhigh\n  5. max\n\nHigher levels")
+              and effort.endswith(": 2\nEffort: medium"), "/effort:\n" + effort)
+    s = screens(200, [b"hi\r", b"/cost\r"], [msg([text("ok")])])
+    check(s[1].endswith("\n\nAn estimate from list prices, since CodeOSX started (/clear does not reset it). Sub agents\n"
+                        "and replies you stopped are not in it."), "90 columns at most:\n" + s[1])
+
+
+@test
+def slash_message_after_a_space():
+    r = Run([msg([text("ok")])], prompt=None, stdin=b"/etc/hosts is odd\n /etc/hosts is odd\n")
+    check(len(r.requests) == 1 and r.out.count("put a space before it") == 1, "the second is sent", r)
+    check(r.requests[0][1]["messages"][0]["content"][0]["text"] == " /etc/hosts is odd", "as typed", r)
     r.cleanup()
 
 

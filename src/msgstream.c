@@ -5,6 +5,7 @@
  */
 
 #include "msgstream.h"
+#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -361,7 +362,7 @@ int ms_finish(msgstream_t *ms, char *err, size_t err_size)
         if (!cJSON_IsArray(GET(ms->msg, "content"))) {
             cJSON_Delete(ms->msg);
             ms->msg = NULL;
-            bad(ms, "the API returned a response that could not be parsed");
+            bad(ms, str_get(S_M_BAD_REPLY));
         } else {
             ms->state = MS_DONE;
         }
@@ -373,7 +374,7 @@ int ms_finish(msgstream_t *ms, char *err, size_t err_size)
     } else if (ms->state == MS_BAD) {
         util_strncpy_safe(err, ms->err_msg, err_size);
     } else if (ms->state != MS_DONE) {
-        snprintf(err, err_size, "stream ended early (%lu events, no message_stop)",
+        snprintf(err, err_size, str_get(S_M_EARLY_END),
                  ms->events);
     }
     return ms->state;

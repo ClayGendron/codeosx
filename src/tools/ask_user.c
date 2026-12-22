@@ -8,6 +8,7 @@
 #include "ask_user_ui.h"
 #include "../compat.h"
 #include "../strpack.h"
+#include "strpack.h"
 
 #include <stdio.h>
 #include <unistd.h>
@@ -20,19 +21,16 @@ static void tool_ask(const cJSON *input, const config_t *config, tool_result_t *
 
     COMPAT_UNUSED(config);
     if (!isatty(0) || !isatty(1)) {
-        tool_error(out, "The ask tool is unavailable: not running in an interactive terminal. "
-                        "Proceed with your best judgment and state your assumptions.");
+        tool_error(out, str_get(S_M_ASK_NO_TTY));
         return;
     }
     if (ask_parse(input, &state) != 0) {
-        tool_error(out, "Invalid input: expected {\"questions\": [{\"question\", "
-                        "\"header\", \"options\": [{\"label\", \"description\"}], "
-                        "\"multiSelect\"}]}");
+        tool_error(out, str_get(S_M_ASK_INPUT));
         return;
     }
     if (ask_run(&state) != 0) {
         ask_free(&state);
-        tool_error(out, "The user declined to answer. Ask what they would like to do instead.");
+        tool_error(out, str_get(S_M_ASK_DECLINED));
         return;
     }
     text = ask_answers_text(&state);

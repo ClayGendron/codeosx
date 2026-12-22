@@ -13,75 +13,115 @@ unset), CodeOSX reads a plain line after `> ` instead.
 <!-- help -->
 ```
 Commands:
+  /model [NAME]     Choose fable, opus, sonnet or haiku, at the start of a chat
+  /effort [LEVEL]   How hard it thinks: low, medium, high, xhigh, max
+  /cost             Tokens used so far, and what they cost
+  /status           Model, effort, cost, folder and connection
+  /show             All the output of the last tool call
+  /clear            Start a new chat
   /help             Show this help
-  /clear            Clear the screen and start a new conversation
-  /model [NAME]     Choose fable, opus, sonnet or haiku (at the start of a chat)
-  /effort [LEVEL]   How hard the model thinks: low, medium, high, xhigh, max
-  /show             Show all the output of the last tool call
-  /status           Model, effort, folder, and tokens used so far
   /quit             Exit
-
   !COMMAND          Run a shell command and send its output to the model
 
 Keys:
-  Send the message:                        Enter
-  Start a new line in a message:           Ctrl-J, Alt-Enter, or \ then Enter
-  Cycle through earlier messages:          Up / Down
-  Interrupt the model or clear the input:  Ctrl-C
-  Exit:                                    Ctrl-C twice, or Ctrl-D
-  Go to the start or end of the line:      Ctrl-A / Ctrl-E
-  Move one word left or right:             Alt-B / Alt-F
-  Delete to the end or start of the line:  Ctrl-K / Ctrl-U
-  Delete the word before the cursor:       Ctrl-W
-  Clear the screen:                        Ctrl-L
+  Send              Enter (also while the model works)
+  New line          Ctrl-J, Alt-Enter, or \ then Enter
+  Earlier messages  Up, Down
+  Stop the model    Ctrl-C
+  Clear the prompt  Ctrl-C, when the model does not work
+  Exit              Ctrl-C twice, or Ctrl-D
+  Line start, end   Ctrl-A, Ctrl-E
+  Word left, right  Alt-B, Alt-F
+  Delete a word     Ctrl-W
+  Delete the line   Ctrl-U to its start, Ctrl-K to its end
+  Clear the screen  Ctrl-L
 ```
 <!-- /help -->
 
 ## Commands
 
 A line that starts with `/` is a command. The whole line must match: `/help` works, `/help me`
-does not. Any other line starting with `/` prints `Unknown command. Type /help.`
+does not. Any other line starting with `/` prints `Unknown command. Type /help. To send it as a
+message, put a space before it.`
 
 | Command | What it does |
 |---|---|
 | `/help` | Prints the text above. |
-| `/clear` | Starts a new conversation: forgets the messages, the files read (so they must be read again before an edit) and any `!COMMAND` output not sent yet, and stops background jobs. On a terminal it pushes the screen up into the scrollback and shows the banner at the top; nothing is erased. Without a terminal it prints `Conversation cleared.` |
-| `/model` | Lists the models, numbered, with the current one marked `(current)`, and asks for a number or a name. Enter alone keeps the current model. |
-| `/model NAME` | Uses model `NAME`, or the model with that number in the list (1 to 4). `NAME` is `fable`, `opus`, `sonnet` or `haiku`, in upper or lower case. A full model id is accepted too, if it is one word without spaces that does not start with `/`; for one that is not in the list, the first request tells whether it exists. Only at the start of a chat: after the first message it prints `The model is chosen at the start of a chat. Type /clear to start a new chat, then /model.` |
-| `/effort` | Lists the effort levels and asks for a number or a name. |
+| `/clear` | Starts a new conversation: forgets the messages, the files read (so they must be read again before an edit) and any `!COMMAND` output not sent yet, and stops background jobs. On a terminal it pushes the screen up into the scrollback and shows the banner at the top; nothing is erased. Then it prints `New chat with opus. Type /model to change the model.`, with the name of the model in use. The cost goes on counting. |
+| `/model` | Lists the models, numbered, with their prices and the current one marked `(current)`, and asks for a number or a name. Enter alone keeps the current model. |
+| `/model NAME` | Uses model `NAME`, or the model with that number in the list (1 to 4). `NAME` is `fable`, `opus`, `sonnet` or `haiku`, in upper or lower case. A full model id is accepted too, if it is one word without spaces that does not start with `/`; for one that is not in the list, the first message tells whether it exists. Only at the start of a chat: after the first message it prints `The model is chosen at the start of a chat. Type /clear to start a new chat, then /model.` |
+| `/effort` | Lists the effort levels, with the current one marked, and asks for a number or a name. |
 | `/effort LEVEL` | Sets the effort to `low`, `medium`, `high`, `xhigh` or `max`, by name or number, at any time. `default` sends no effort, which leaves it to the API. In the middle of a chat, the next request cannot use the prompt cache, so it costs more; CodeOSX says so. For a model that takes no effort setting, it says that the level is not sent. |
 | `/show` | Prints the last tool call (the model's, or your own `!COMMAND`) again with its whole output, diff or file: no lines left out, no line cut, up to 512 KB. `ask` does not count. After `/clear`, or before the first call: `No tool call to show yet.` |
-| `/status` | Prints the version, model, effort, folder, tokens used in this session, where the API key comes from, and the HTTPS provider. See below. |
-| `/usage` | The same as `/status`. |
+| `/cost`, `/usage` | Prints the tokens this session has used, by kind, and what they cost. See below. |
+| `/status` | Prints the model, effort, cost, folder, where the API key comes from, the HTTPS provider, and the version. See below. |
 | `/quit`, `/exit` | Ends the session (exit status 0) and stops background jobs. |
 
-The model list:
+The models, with their list prices in US dollars per million tokens
+(`opus` is the default):
 
-| # | Name | Model |
-|---|---|---|
-| 1 | `fable` | `claude-fable-5-2` |
-| 2 | `opus` | `claude-opus-5-6` (the default) |
-| 3 | `sonnet` | `claude-sonnet-5-6` |
-| 4 | `haiku` | `claude-haiku-5-5` |
+| # | Name | Model | Input | Output |
+|---|---|---|---|---|
+| 1 | `fable` | `claude-fable-5-2` | $8.00 | $40.00 |
+| 2 | `opus` | `claude-opus-5-6` | $4.00 | $20.00 |
+| 3 | `sonnet` | `claude-sonnet-5-6` | $2.00 | $10.00 |
+| 4 | `haiku` | `claude-haiku-5-5` | $0.10 | $0.50 |
+
+For a request with a prompt of more than 100,000 tokens, `haiku` costs 5
+times as much.
+
+### `/cost`
+
+```
+                      Tokens      Cost
+  Input                7,000     $0.03
+  Cache writes        12,200     $0.06
+  Cache reads        118,400     $0.02
+  Output               2,740     $0.05
+  Total              140,340     $0.17
+
+An estimate from list prices, since CodeOSX started (/clear does not reset it).
+Sub agents and replies you stopped are not in it.
+```
+
+- `Input` is what was sent without the prompt cache's help. `Cache
+  writes` were stored for the next request, and `Cache reads` came from
+  there, at a small part of the price.
+- Each request counts at the price of the model that answered, so a
+  [fallback](messages-api.md#request-body) answer or another model after
+  `/clear` is priced right. The pass that summarises a long
+  conversation counts too.
+- An amount under a cent shows as `<$0.01`, and each row is rounded by
+  itself.
+- For a model whose price CodeOSX does not know, the cost is `?`, or
+  leaves out what that model used if others have been paid for. It then
+  says `The price of MODEL is not known, so what it used is not in the
+  cost.`
+- Not in it: [sub agents](tools.md#sub-agents), which are separate
+  runs of CodeOSX, replies that were interrupted or broke off (the API
+  sends the counts at the end), a request the model declined before it
+  wrote anything (most of them are free), taxes and discounts. The bill
+  is in the [Claude Console](https://platform.claude.com/).
+
+The prices are built in; those of every model CodeOSX knows are in
+[What CodeOSX sends to the API](messages-api.md#models).
 
 ### `/status`
 
 ```
-  Version   0.1.0-dev
-  Model     claude-opus-5-6  (server-side fallback on)
+  Model     opus (claude-opus-5-6)
   Effort    high
+  Cost      $0.17 (see /cost)
   Folder    /Users/you/project
-  Tokens    0 in (0 from cache), 0 out
   API key   ANTHROPIC_API_KEY
   TLS       system, TLS 1.3 (Network.framework)
+  Version   0.1.0-dev
 ```
 
-- `Model` says `(server-side fallback on)` if the model has it (`haiku` does
-  not), unless `CODEOSX_FALLBACKS=0`.
 - `Effort` is `default` when none is sent, with `(not sent: this model
   has none)` for models that take no effort setting.
-- `Tokens` counts input (including cache reads and writes) and output
-  for this session, as the API reported them.
+- `Cost` is the total of `/cost`, or `not known` if a model was used
+  whose price CodeOSX does not know.
 - `API key` is `ANTHROPIC_API_KEY` or the path of the key file.
 - `TLS` is described in [HTTPS providers](https.md#what-status-shows).
 
@@ -137,10 +177,38 @@ A `!` alone prints `Type a command after !, for example !ls`.
 | Ctrl-C | Clear what you typed (and the `!` prompt). With nothing typed, write `Press Ctrl-C again to exit` and a new `> `; a second Ctrl-C exits. |
 | Ctrl-Z | Suspend CodeOSX (resume with `fg`). |
 
-While the model works, Ctrl-C interrupts it: a running command is
-killed, tools not started yet are not run, and `[interrupted]` is
-printed. Keys typed while a reply runs are not shown in it; they wait
-and appear at the next prompt.
+## Sending while the model works
+
+The prompt stays at the bottom while the model works, below the spinner,
+with the same keys (except Ctrl-L). A message you send turns grey and
+waits there:
+
+- If the model uses more tools, it gets the message with their results,
+  and takes it into account in the same turn. The message is printed
+  where that happens.
+- If the turn ends first, the message starts the next one at once.
+- Several messages sent in the same turn go together, as one message with
+  line breaks between them.
+- A `/` command or a `!COMMAND` runs when the turn has ended, and so does
+  what you send after it. A `/` command also waits until you have not
+  typed for a second, because it may ask you something.
+- A message that was sent cannot be taken back.
+- Text you have not sent stays in the prompt when the turn ends. If `ask`
+  asks you something (it waits until you have not typed for a second), your
+  text is put aside, and is back after your answer.
+
+Ctrl-C interrupts the model: a running command is killed, tools not
+started yet are not run, and `[interrupted]` is printed. Messages you had
+sent then go to the model as the next turn. If it had not run any tool, the
+interrupted message is dropped from the conversation, unless you sent
+another message after it (a `/` or `!` line does not count): then both go
+together. The same holds when a request fails.
+
+While a `!COMMAND` runs you can type and send too. What you send goes to
+the model with the command's output.
+
+With `--debug` there is no prompt during a turn: keys wait and appear at
+the next one.
 
 With the plain `> ` prompt there is no line editing; end a line with
 `\` to continue the message on the next line.

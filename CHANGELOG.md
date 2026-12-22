@@ -28,7 +28,8 @@ Nothing has been released yet. This is the state of the tree.
 - Background jobs: a command still running after 60 seconds (`CODEOSX_BASH_WAIT`) is no longer
   killed but goes on in the background, and `background` moves it there at once. Its output goes
   to a private file in /tmp, and `/clear` and leaving CodeOSX stop it. Its end is shown and wakes
-  the model, unless you are typing. The `timeout` input and `CODEOSX_BASH_TIMEOUT` are gone.
+  the model, and what you were typing stays in the prompt. The `timeout` input and
+  `CODEOSX_BASH_TIMEOUT` are gone.
 - Sub agents: the model can start `codeosx -p 'TASK'` as a background job, with this session's
   model and effort, and is woken with its answer.
 - Leaving CodeOSX, or closing its window, also stops the command in the foreground, and
@@ -65,7 +66,11 @@ Nothing has been released yet. This is the state of the tree.
   The default is now Opus 5.6 (was 5.5), which needs an organization with 30-day data retention.
 - API version 2026-10-21: `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
   streaming, `eager_input_streaming` on every tool, no sampling parameters.
-- `-p` one-shot mode, `/clear`, `/usage`; Ctrl-C interrupts a turn.
+- `-p` one-shot mode, `/clear`; Ctrl-C interrupts a turn.
+- `/cost` (or `/usage`) shows the tokens a session has used, by kind, and what they cost at list
+  prices, which are built in. Each request counts at the price of the model that answered, the
+  compaction pass and declined attempts that had begun to answer included. `/status` shows the total.
+  A model without a known price is named, and gets no number.
 - `/show` prints the last tool call again with its whole output, diff or file.
 - API key: `ANTHROPIC_API_KEY` first (never saved), then a saved key, else asked once at
   startup (hidden input) and saved in a 0600 key file, `~/.codeosx/api_key` or
@@ -89,9 +94,12 @@ Nothing has been released yet. This is the state of the tree.
   TypeScript, shell, JSON and diff), from one table-driven lexer.
 - A long paragraph sent as one line is shown an output line at a time as it fills.
 - A blank line before each reply. The spinner (`* Thinking |`, the `*` where the reply's
-  goes), in the normal text colour, sits a blank line below your message, or below the tool
-  calls, and stays until what comes next (the reply, a tool line, an error) takes its place.
-  The cursor never moves up for it. It is only the phrase: no seconds.
+  goes), in the normal text colour, sits a blank line below the output, with the prompt below
+  it, until the turn ends. It is only the phrase: no seconds.
+- The prompt is always at the bottom: you can type and send while the model works. A message
+  sent turns grey and goes to the model with the next tool results, or starts the next turn;
+  several go as one, with line breaks. `/` and `!` lines wait for the end of the turn. Output is
+  printed above the spinner and the prompt, which are the only rows ever redrawn.
 - A tool call is printed once, when it is done, with its output below it. While the model writes
   its calls, and while they run, there is only the spinner, below what is already there.
 - Tool calls are one line each: a status glyph (`•` done, `x` failed, `?` asks you), the tool, its
@@ -102,7 +110,7 @@ Nothing has been released yet. This is the state of the tree.
   between calls. Every glyph is ASCII or Mac Roman, so it looks the same on Mac OS X 10.0.
 - You type after a plain `> `, one blank line below the output; there is no box or rule
   around it. A small line editor: cursor keys, word moves, history, multi-line input,
-  bracketed paste. Apart from it, only the spinner (and `/clear`, Ctrl-L) redraws anything.
+  bracketed paste.
 - The message you send stays where you typed it, redrawn in grey, `>` included; a one-line
   message never moves the cursor up.
 - Ctrl-C with nothing typed writes `Press Ctrl-C again to exit` on the prompt's line, then
@@ -113,22 +121,23 @@ Nothing has been released yet. This is the state of the tree.
 - The input is redrawn without erasing below (`ESC[J`): each row is overwritten and the
   rest of it cleared. Terminal.app before OS X 10.9 (checked on 10.7.5) often did not show a
   line written after `ESC[J` until something else redrew it.
-- Keys typed while a reply runs are not echoed into it; they wait and show up at the next
-  prompt, and Enter typed then sends the message. Terminal.app no longer shows its
-  password (key) icon while a reply runs. Lines typed ahead are sent one by one; a paste
-  typed ahead stays one message where the terminal marks pastes. Ctrl-Z, `fg` and Ctrl-\ during
-  a reply leave the terminal as it should be.
+- Terminal.app no longer shows its password (key) icon while a reply runs. Ctrl-Z, `fg` and
+  Ctrl-\ during a reply leave the terminal as it should be.
 - `/effort` sets the effort level (low ... max) at any time, from a list or by name.
-  `/status` shows version, model, effort, folder, tokens and where the API key comes from
-  (`/usage` is now an alias). `!COMMAND` runs a shell command yourself, shown like the
-  model's, and sends the command and its output to the model. `/help` lists the
-  keys, a label then the key. Every answer to a command sits one blank line below it.
+  `/status` shows model, effort, cost, folder, where the API key comes from, the TLS in use and the
+  version. `!COMMAND` runs a shell command yourself, shown like the
+  model's, and sends the command and its output to the model. `/help` lists
+  commands and keys in the same two columns, a label then the key. Every answer to a command sits one blank line below it.
 - `/clear` pushes the screen up into the scrollback (nothing is erased, and one blank line
   stays below the old output) and shows the logo at the top again, with an empty prompt.
-  Ctrl-L does the same and keeps what you were typing.
-- `/model` chooses the model at the start of a chat (from a list, by number or by name; a
-  number not in the list or a command is refused).
-- Messages (`/help`, `/status`, notes, errors) wrap on whole words at the terminal's width.
+  Ctrl-L does the same and keeps what you were typing. Below the banner, `/clear` says that this is
+  a new chat and with which model.
+- `/model` chooses the model at the start of a chat (from a list with prices, by number or by name;
+  a number not in the list or a command is refused). Models show by name, as in
+  `opus (claude-opus-5-6)`.
+- An unknown command says how to send the line as a message (with a space before the `/`).
+- Messages (`/help`, `/status`, notes, errors) wrap on whole words where replies do, at 90 columns
+  or the terminal's width.
   Below 43 columns the banner leaves out the logo.
 - Resizing the terminal never erases output above the input, which counts re-wrapped rows
   only on terminals known to re-wrap (Terminal.app from OS X 10.9, iTerm2).

@@ -48,33 +48,40 @@ both are sent.
 CodeOSX knows these model ids (`MODEL_FLAGS` in `src/agent.c`). Any
 other id is sent as given, with effort and without the betas.
 
-| Model id | Effort | Server-side fallback | Compaction |
-|---|---|---|---|
-| `claude-opus-5-6` | yes | yes | yes |
-| `claude-sonnet-5-6` | yes | yes | yes |
-| `claude-opus-5-5` | yes | yes | yes |
-| `claude-fable-5-2` | yes | yes | yes |
-| `claude-mythos-5-2` | yes | yes | yes |
-| `claude-fable-5-1` | yes | yes | yes |
-| `claude-mythos-5-1` | yes | yes | yes |
-| `claude-opus-5` | yes | yes | yes |
-| `claude-sonnet-5-5` | yes | yes | yes |
-| `claude-fable-5` | yes | no | yes |
-| `claude-mythos-5` | yes | no | yes |
-| `claude-sonnet-5` | yes | no | yes |
-| `claude-haiku-5-5` | yes | no | yes |
-| `claude-opus-4-8` | yes | no | yes |
-| `claude-opus-4-7` | yes | no | yes |
-| `claude-opus-4-6` | yes | no | yes |
-| `claude-sonnet-4-6` | yes | no | yes |
-| `claude-haiku-4-5` and ids starting with it | no | no | no |
-| `claude-sonnet-4-5` and ids starting with it | no | no | no |
-| `claude-opus-4-1` and ids starting with it | no | no | no |
-| `claude-opus-4-0` and ids starting with it | no | no | no |
-| `claude-sonnet-4-0` and ids starting with it | no | no | no |
-| `claude-opus-4-2` and ids starting with it | no | no | no |
-| `claude-sonnet-4-2` and ids starting with it | no | no | no |
-| ids starting with `claude-3` | no | no | no |
+| Model id | Effort | Server-side fallback | Compaction | Input | Cache reads |
+|---|---|---|---|---|---|
+| `claude-opus-5-6` | yes | yes | yes | $4.00 | $0.20 |
+| `claude-sonnet-5-6` | yes | yes | yes | $2.00 | $0.10 |
+| `claude-opus-5-5` | yes | yes | yes | $4.00 | $0.20 |
+| `claude-fable-5-2` | yes | yes | yes | $8.00 | $0.20 |
+| `claude-mythos-5-2` | yes | yes | yes | $8.00 | $0.20 |
+| `claude-fable-5-1` | yes | yes | yes | $10.00 | $0.25 |
+| `claude-mythos-5-1` | yes | yes | yes | $10.00 | $0.25 |
+| `claude-opus-5` | yes | yes | yes | $5.00 | $0.50 |
+| `claude-sonnet-5-5` | yes | yes | yes | $2.00 | $0.10 |
+| `claude-fable-5` | yes | no | yes | $10.00 | $1.00 |
+| `claude-mythos-5` | yes | no | yes | $10.00 | $1.00 |
+| `claude-sonnet-5` | yes | no | yes | $2.00 | $0.20 |
+| `claude-haiku-5-5` | yes | no | yes | $0.10 | $0.01 |
+| `claude-opus-4-8` | yes | no | yes | $5.00 | $0.50 |
+| `claude-opus-4-7` | yes | no | yes | $5.00 | $0.50 |
+| `claude-opus-4-6` | yes | no | yes | $5.00 | $0.50 |
+| `claude-sonnet-4-6` | yes | no | yes | $3.00 | $0.30 |
+| `claude-haiku-4-5` and ids starting with it | no | no | no | $1.00 | $0.10 |
+| `claude-sonnet-4-5` and ids starting with it | no | no | no | not known | not known |
+| `claude-opus-4-1` and ids starting with it | no | no | no | not known | not known |
+| `claude-opus-4-0` and ids starting with it | no | no | no | not known | not known |
+| `claude-sonnet-4-0` and ids starting with it | no | no | no | not known | not known |
+| `claude-opus-4-2` and ids starting with it | no | no | no | not known | not known |
+| `claude-sonnet-4-2` and ids starting with it | no | no | no | not known | not known |
+| ids starting with `claude-3` | no | no | no | not known | not known |
+
+The last two columns are the list prices CodeOSX knows, in US dollars per
+million tokens, for [`/cost`](interactive.md#cost). For all of these
+models, output costs 5 times as much as input, and a write to the
+5-minute prompt cache (the one `cache_control` asks for) 1.25 times as much. For
+`claude-haiku-5-5`, every price is 5 times as high when a request's prompt,
+cache reads and writes included, is over 100,000 tokens.
 
 The newest of each family has a name, for `/model`, `-m` and
 `CODEOSX_MODEL` (`config_models` in `src/config.c`): `fable` is
@@ -91,7 +98,9 @@ always holds the full id.
   the idle timer alive.
 - Stop reasons: `end_turn` and `stop_sequence` end the turn.
   `tool_use` runs the tools and sends the results, all in one user
-  message. `pause_turn` sends the conversation back as it is.
+  message, with what you [sent
+  meanwhile](interactive.md#sending-while-the-model-works) as a text block
+  after them. `pause_turn` sends the conversation back as it is.
   `max_tokens` with tool calls runs none of them and asks the model to
   retry in smaller steps, and the third such reply in a row stops the
   turn with an error; without tool calls it prints a note.
@@ -103,7 +112,11 @@ always holds the full id.
 - A reply holding a `compaction` block becomes the start of every later
   request; older messages are freed.
 - A turn has no limit on tool calls: requests go on until a reply has none.
-- Usage is added up for `/status`, including the compaction pass.
+- Usage is added up for `/cost` as each reply ends, at the prices of the
+  model that ran. `usage.iterations`, when the reply has it, lists every
+  pass with its own counts: the compaction, and a declined attempt before
+  the fallback that answered. A pass without any output is left out,
+  because an attempt declined before any output is as a rule not billed.
 
 ## Retries
 

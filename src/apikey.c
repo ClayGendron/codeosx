@@ -6,6 +6,7 @@
 
 #include "apikey.h"
 #include "util.h"
+#include "strpack.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -104,7 +105,7 @@ static void save_key(const char *key)
 failed:
     why = strerror(errno);
 fail:
-    printf("Could not save the key (%s%s%s); using it for this session only.\n",
+    printf(str_get(S_M_KEY_NOT_SAVED),
            what, sep, why);
 }
 
@@ -163,8 +164,7 @@ int apikey_resolve(config_t *config, int may_ask)
         n = 0;
         /* Like ssh: a key others can read is not trusted. */
         if (fstat(fd, &st) != 0 || st.st_uid != getuid() || (st.st_mode & 077) != 0) {
-            fprintf(stderr, "Warning: ignoring %s: it must belong to you and be readable "
-                            "only by you (chmod 600 %s)\n", path, path);
+            fprintf(stderr, str_get(S_M_KEY_MODE), path, path);
         } else {
             n = read(fd, buf, sizeof(buf) - 1);
         }
@@ -177,20 +177,17 @@ int apikey_resolve(config_t *config, int may_ask)
                 goto take;
             }
             if (buf[0] != '\0') {
-                fprintf(stderr, "Warning: the key saved in %s looks malformed; "
-                                "ignoring it.\n", path);
+                fprintf(stderr, str_get(S_M_KEY_SAVED_BAD), path);
             }
         }
     } else if (path != NULL && errno != ENOENT) {
         fprintf(stderr, "Warning: cannot read %s: %s\n", path, strerror(errno));
     }
     if (!may_ask || !isatty(0) || !isatty(1)) {
-        fprintf(stderr, "Error: no API key. Set ANTHROPIC_API_KEY, or run codeosx once "
-                        "in a\nterminal to save one.\n");
+        fputs(str_get(S_M_KEY_NONE), stderr);
         goto out;
     }
-    printf("Please input Anthropic API Key or set ANTHROPIC_API_KEY environment variable.\n"
-           "Key will be saved at %s.\n\n", apikey_store_name());
+    printf(str_get(S_M_KEY_ASK), apikey_store_name());
     for (tries = 0; tries < 3; tries++) {
         if (read_hidden(buf, sizeof(buf)) != 0 || buf[0] == '\0') {
             fprintf(stderr, "No API key entered.\n");
@@ -201,7 +198,7 @@ int apikey_resolve(config_t *config, int may_ask)
             save_key(buf);
             goto take;
         }
-        printf("That does not look like an API key (one word, no spaces). Try again.\n");
+        fputs(str_get(S_M_KEY_BAD), stdout);
     }
     goto out;
 take:

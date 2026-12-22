@@ -7,8 +7,8 @@ first suite that fails.
 | Suite | Command | What it checks |
 |---|---|---|
 | Docs check | `tests/docs.sh BINARY` (`make test-docs`) | The docs against the code and the binary (below). |
-| End-to-end | `python3 tests/e2e.py BINARY` | 115 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
-| Streaming | `python3 tests/test_stream.py BINARY` | 128 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 16 streaming tests (byte-exact reconstruction, calls shown once, when they have run, mid-stream errors, truncation, pings). |
+| End-to-end | `python3 tests/e2e.py BINARY` | 139 tests. The real binary against a mock API on 127.0.0.1: requests, tool calls and results, file and shell tools, retries, timeouts, errors, the key file, terminal output. Replies are plain JSON. |
+| Streaming | `python3 tests/test_stream.py BINARY` | 153 tests. The end-to-end suite again (without its 3 keep-alive tests) with every reply sent as an event stream, split at random points, plus 17 streaming tests (byte-exact reconstruction, calls shown once, when they have run, mid-stream errors, truncation, pings). |
 
 `tests/run.sh BINARY` runs the last two. Both Python suites take
 `-k NAME` to run only the tests whose name contains `NAME`:
@@ -49,7 +49,7 @@ system TLS frameworks and the real pqpipe are checked by hand (see
 | Every environment variable, its default and its range in [environment.md](environment.md) | `src/config.c`, `src/config.h` and every `getenv` |
 | Every `make` target and variable in [build.md](build.md) and in the Makefile's header comment | the Makefile |
 | Every user-visible error and warning in [troubleshoot.md](../how-to/troubleshoot.md), [set-up-api-key.md](../how-to/set-up-api-key.md), [tools.md](tools.md) and [output.md](output.md); every message quoted in a troubleshooting heading | the C source and `src/strings.txt` |
-| Tool names, model ids, betas, the API version, the `/model` list, the version number | the source |
+| Tool names, model ids and prices, betas, the API version, the `/model` list, the version number | the source |
 | `src/strpack.c` and `src/strpack.h` | regenerated from `src/strings.txt` |
 | Every relative link and `#anchor` in the Markdown files | the files and their headings |
 

@@ -13,6 +13,7 @@
 #include "util.h"
 #include "cJSON.h"
 #include "msgstream.h"
+#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,7 +96,7 @@ static int retry_wait(int attempt, long retry_after, const char *err)
     spinner_stop();             /* the message goes where the spinner was */
     if (!spinner_blank()) putchar('\n');
     fflush(stdout);
-    snprintf(note, sizeof(note), "  %.800s\n  Retrying in %lds (attempt %d of %d)...\n",
+    snprintf(note, sizeof(note), str_get(S_M_RETRY),
              err, (wait_ms + 999) / 1000, attempt + 2, g_cfg->max_retries + 1);
     term_wrap(stderr, note, 0);
     if (util_sleep_ms(wait_ms) != 0) {
@@ -176,8 +177,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
 
         ok2xx = resp.status >= 200 && resp.status < 300;
         if (g_cfg->debug && ok2xx) {
-            fprintf(stderr, "[debug] stream: %lu events, %lu pings, %lu ignored, "
-                    "longest gap %.0f ms%s\n", ms.events, ms.pings, ms.unknown,
+            fprintf(stderr, str_get(S_M_DEBUG_STREAM), ms.events, ms.pings, ms.unknown,
                     ms.max_gap_ms, ms.json_mode ? " (plain JSON body)" : "");
         }
         /* A complete message wins over a broken tail (e.g. last chunk lost). */
@@ -208,8 +208,7 @@ int api_messages(const http_piece_t *body, int nbody, const char *beta_header,
          */
         if (ms.shown && retry) {
             size_t n = strlen(err);
-            snprintf(err + n, err_size - n, " (response cut off after partial output; "
-                     "nothing was run)");
+            snprintf(err + n, err_size - n, "%s", str_get(S_M_CUT_PARTIAL));
             retry = 0;
         }
         ms_free(&ms);

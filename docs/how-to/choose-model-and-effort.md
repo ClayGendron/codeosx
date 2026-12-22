@@ -28,13 +28,18 @@ Or pick one at the start of a chat:
 
 ```
 > /model
-  1. fable   claude-fable-5-2
-  2. opus    claude-opus-5-6  (current)
-  3. sonnet  claude-sonnet-5-6
-  4. haiku   claude-haiku-5-5
 
-Model number or name (Enter keeps claude-opus-5-6): 3
-Model: claude-sonnet-5-6
+             Input   Output
+  1. fable   $8.00   $40.00
+  2. opus    $4.00   $20.00  (current)
+  3. sonnet  $2.00   $10.00
+  4. haiku   $0.10    $0.50
+
+Dollars per million tokens. fable is the most capable, haiku the fastest.
+haiku costs 5 times as much once a chat is over 100,000 tokens.
+
+Number or name (Enter keeps opus): 3
+Model: sonnet (claude-sonnet-5-6)
 ```
 
 `/model 3` and `/model sonnet` do the same in one step.
@@ -46,6 +51,9 @@ knows it. `-m` takes the four names only.
 The model can only change before the first message of a chat, because
 the conversation so far belongs to the model that wrote it. To change
 it later, `/clear` (which starts a new chat), then `/model`.
+
+`/cost` shows what the session has cost so far, for all the models used
+in it ([how it is counted](../reference/interactive.md#cost)).
 
 The models CodeOSX knows, and which features each gets, are listed in
 [What CodeOSX sends to the API](../reference/messages-api.md#models).
@@ -64,6 +72,7 @@ Or at any time in a session:
 
 ```
 > /effort xhigh
+
 Effort: xhigh
 The next message re-reads the chat without the cache, so it costs more.
 ```

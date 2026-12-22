@@ -1,8 +1,9 @@
 # Why the output is append-only
 
 CodeOSX writes its output from top to bottom and never goes back.
-Once a line is printed it stays as it is: no redrawn regions, no cursor
-moving up over earlier output, no full-screen interface. The exact
+Once a line is printed it stays as it is: no cursor moving up over
+earlier output, no full-screen interface. Only the last rows, the
+spinner and the prompt you type at, are redrawn. The exact
 format is in [Output format](../reference/output.md); this page explains
 why it is built this way.
 
@@ -28,8 +29,12 @@ is a faithful record of the session.
   held until its last row has arrived, because only then are the widths
   of its columns known. It is then printed once, wrapped inside its
   cells if it would be wider than prose.
-- **The spinner** is one line, redrawn in place with a carriage return,
-  and replaced by the reply, or a finished tool call. Nothing above it moves.
+- **The spinner and the prompt** are a small block below the output for as
+  long as the model works. When a line is ready to be printed, the block
+  is erased, the line goes where the block began, and the block is drawn
+  again below it, all in one write. The cursor goes up only inside the
+  block, whose rows CodeOSX has drawn itself and can count. What is above
+  it scrolls into the scrollback whole and once.
 - **Tool calls** are printed once each, when they have ended, with the
   output, diff or error below. Until then only the spinner turns, below what
   is already there. (Listing the calls as they are written was tried, and so
@@ -38,23 +43,24 @@ is a faithful record of the session.
   commands at the same time, only one could have such a line.) The price is
   that you do not see which command is running, only what has run.
 - **Commands that run at the same time** are printed in the order they end,
-  each where the spinner was, and the spinner moves below it.
+  above the spinner.
 - **Long output** cannot be expanded later, so the limits
   are generous (a diff is whole up to 60 lines), and `/show` prints the
   last call again in full, below.
 - **No call runs before the reply is complete:** it can still be cut off or
   refused, and then its calls must not run.
-- **A job that ends** wakes the model only at an empty prompt: the `> `
-  goes, and the note and the reply come in its place. With something
-  typed, that line would have to vanish while you write in it, so the
-  note waits until you send or clear it.
+- **A job that ends** wakes the model: the note and the reply are printed
+  above the prompt, and what you were typing stays in it.
 - **`ask`** asks in plain numbered lines, wrapped like a reply,
   and you type the answer as a normal line. There is no menu that redraws.
-- **The prompt** is a plain `> `, with no box or rules around it. The
-  line you are typing is redrawn as you edit it (the cursor goes up only
-  within a message of several rows), and on Enter it turns grey where
-  you typed it. It is the bottom of the screen, so nothing earlier is
-  touched.
+- **The prompt** is a plain `> `, with no box or rules around it, always
+  the last thing on the screen. What you send turns grey where you typed
+  it.
+- **A message sent while the model works** waits in grey right above the
+  prompt, and is printed for good where the model gets it, so that the
+  scrollback has the conversation in the order the model saw it. Grey is
+  the only mark: there is no label, and it cannot be taken back, because
+  it may be on its way already.
 - **`/clear` and Ctrl-L** push the screen up into the scrollback with
   newlines and draw the banner at the top; nothing is erased.
 - **No erasing below.** The editor never uses `ESC[J`: it overwrites

@@ -8,25 +8,25 @@ code. Every file builds with GCC 2.95 through current clang.
 | File | Lines | What it does |
 |---|---|---|
 | `main.c` | 114 | Options, setup, exit status. |
-| `repl.c` | 548 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
-| `lineedit.c` | 1004 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
-| `spinner.c` | 145 | The spinner while waiting. |
-| `markdown.c` | 986 | Markdown output, for a whole reply or streamed a line at a time. |
+| `repl.c` | 631 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
+| `lineedit.c` | 1240 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
+| `spinner.c` | 177 | The spinner while waiting. |
+| `markdown.c` | 1035 | Markdown output, for a whole reply or streamed a line at a time. |
 | `syntax.c` | 861 | Syntax highlighting for fenced code blocks, a line at a time, from one table-driven lexer. |
-| `term.c` | 385 | The terminal: colour on or off, width, raw keys, safe printing of untrusted text. |
+| `term.c` | 387 | The terminal: colour on or off, width, raw keys, safe printing of untrusted text. |
 | `tool_display.c` | 893 | Tool call lines, command output, diffs. |
-| `agent.c` | 949 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
-| `api.c` | 230 | The Messages API request: headers, retries with backoff, error messages. |
-| `msgstream.c` | 380 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
+| `agent.c` | 1034 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags and prices, cost, rollback. |
+| `api.c` | 229 | The Messages API request: headers, retries with backoff, error messages. |
+| `msgstream.c` | 381 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
 | `sse.c` | 94 | Server-sent events parser. |
 | `http.c` | 431 | HTTP/1.1 POST with strict parsing: chunked, Content-Length and until-close bodies; keep-alive. |
-| `net.c` | 1403 | Connections with timeouts and Ctrl-C: plain TCP, SecureTransport, Network.framework, pqpipe. |
-| `apikey.c` | 228 | The API key: environment, key file, asking once, `--logout`. |
-| `config.c` | 203 | Environment variables. Defaults are in `config.h`, with the version. |
-| `util.c` | 335 | Ctrl-C flag, time, the growable `strbuf_t`, JSON helpers. |
+| `net.c` | 1404 | Connections with timeouts and Ctrl-C: plain TCP, SecureTransport, Network.framework, pqpipe. |
+| `apikey.c` | 225 | The API key: environment, key file, asking once, `--logout`. |
+| `config.c` | 202 | Environment variables. Defaults are in `config.h`, with the version. |
+| `util.c` | 342 | Ctrl-C flag, time, the growable `strbuf_t`, JSON helpers. |
 | `cJSON.c` | 503 | A small JSON reader and writer with the cJSON API. Numbers keep their source text. |
 | `compat.h` | | Portability rules and shims for Mac OS X 10.0. |
-| `strings.txt` | 223 | The long strings: system prompt, tool descriptions and schemas, usage, help, logo. |
+| `strings.txt` | 321 | The long strings: system prompt, tool descriptions and schemas, usage, help, longer answers to commands, logo. |
 | `strpack.c`, `strpack.h` | | Generated from `strings.txt` by `scripts/strpack.py`. Do not edit. |
 
 ## Tools (`src/tools/`)

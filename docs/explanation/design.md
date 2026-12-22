@@ -45,9 +45,9 @@ What the limit has shaped:
 - **No session storage.** The conversation lives in memory. Long
   sessions are kept in bounds by the API's compaction, not by a
   database. There is no resume after exit.
-- **Packed strings.** The system prompt, tool schemas and help text are
-  packed by `scripts/strpack.py`, about 3 KB smaller than plain C
-  strings.
+- **Packed strings.** The system prompt, tool schemas, help text and
+  long messages are packed by `scripts/strpack.py`, about half the size
+  of plain C strings.
 - **Build flags.** `-Oz`, link-time optimisation, dead stripping, no
   unwind tables, no stack protector and, on Linux, no RELRO by default
   (`make HARDEN=1` keeps them).

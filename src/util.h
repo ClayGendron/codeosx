@@ -43,6 +43,9 @@ double util_now_ms(void);
 void util_set_tick(void (*tick)(void));
 void util_tick(void);
 
+/* Where the tick reads keys (-1: nowhere): the loops that wait look at it too. */
+extern int util_key_fd;
+
 /*
  * Wait up to ms milliseconds until fd can be read (or written, if want_write).
  * Returns 0 when it can, -1 if select failed, or one of these (the values

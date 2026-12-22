@@ -219,9 +219,9 @@ static void tls_describe(net_conn_t *c, long e)
         m = "the server did not speak TLS";
     } else if (e == -9814 || e == -9815) {
         if ((long)time(NULL) < BUILD_EPOCH - 86400L) {
-            m = "the system clock is wrong: set the correct date and time";
+            m = str_get(S_M_TLS_CLOCK);
         } else {
-            m = "certificate expired or not yet valid (check the system clock)";
+            m = str_get(S_M_TLS_DATE);
         }
     } else if (e == -9843) {
         m = "certificate does not match the host name";
@@ -641,8 +641,10 @@ static int nw_wait(net_conn_t *c, nw_op_t *o, long timeout_ms)
         if (util_now_ms() >= deadline) {
             return NET_TIMEOUT;
         }
-        dispatch_semaphore_wait(c->nw->sem, dispatch_time(DISPATCH_TIME_NOW, 100000000));
         util_tick();
+        /* Not a select(): keys typed meanwhile (util_key_fd) are looked for more often */
+        dispatch_semaphore_wait(c->nw->sem, dispatch_time(DISPATCH_TIME_NOW,
+                                util_key_fd < 0 ? 100000000 : 25000000));
     }
 }
 
@@ -824,8 +826,7 @@ static int pq_find(char *err, size_t err_size)
             strcpy(g_pq, g_pq_env);
             return 0;
         }
-        snprintf(err, err_size, "CODEOSX_PQPIPE=%.200s is not an executable file "
-                 "(give its full path).", g_pq_env);
+        snprintf(err, err_size, str_get(S_M_PQPIPE_BAD), g_pq_env);
         return NET_CONFIG;
     }
     p = getenv("PATH");
@@ -1209,7 +1210,7 @@ net_conn_t *net_connect(const net_opts_t *opts, int *code,
             } else {
                 snprintf(first, sizeof(first), "%s",
                          g_mode == NET_TLS_PQPIPE ? "CODEOSX_TLS=pqpipe, but pqpipe was not found."
-                         : "This build of CodeOSX uses pqpipe for HTTPS, and it was not found.");
+                         : str_get(S_M_PQPIPE_NONE));
             }
             install_help(err, err_size, first);
         }

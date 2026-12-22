@@ -42,6 +42,13 @@ typedef struct {
     char *undo_json;        /* last message before this turn merged into it */
 } transcript_t;
 
+/* Kinds of tokens, each with a price of its own, and their sum. */
+#define USED_IN      0
+#define USED_WRITE   1      /* written to the prompt cache */
+#define USED_READ    2      /* read from it */
+#define USED_OUT     3
+#define USED_ALL     4
+
 typedef struct {
     config_t *config;
     transcript_t transcript;
@@ -50,9 +57,9 @@ typedef struct {
     char beta[96];          /* anthropic-beta header value, "" for none */
     char *system_prompt;
     int forgot;             /* the last turn failed and left nothing in the transcript */
-    long usage_in;          /* totals for /usage */
-    long usage_out;
-    long usage_cache_read;
+    double tokens[USED_ALL + 1];    /* used since the start, for /cost */
+    double cost[USED_ALL + 1];      /* theirs: 1e8 is a dollar (tokens times cents per million) */
+    char unpriced[MAX_MODEL_LEN];   /* a model used whose price is not known, or "" */
     char error[512];
 } agent_t;
 
@@ -82,6 +89,13 @@ int agent_set_effort(agent_t *ag, const char *effort);
 
 /* 1 if the current model takes an effort level (it is sent), else 0. */
 int agent_takes_effort(const agent_t *ag);
+
+/*
+ * The list prices of a model for a prompt of so many tokens, by kind
+ * (USED_IN to USED_OUT), in cents per million tokens. Returns 0 if they
+ * are not known: they are then all 0.
+ */
+int agent_prices(const char *model, double prompt, double *cents);
 
 /* Forget the transcript, for a new conversation (keeps settings). */
 void agent_reset(agent_t *ag);

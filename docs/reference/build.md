@@ -56,11 +56,14 @@ Set them on the command line: `make OLD=1`.
   `OLD=1`). On macOS: one data segment, which also gets the constant
   tables, only `_main` exported, no function-starts table, system
   functions looked up at start. On Linux: `--gc-sections`, `-O1`, no
-  build id, no RELRO (unless `HARDEN=1`).
+  build id, no RELRO (unless `HARDEN=1`), and on arm64 the workaround
+  for a fault of the Cortex-A53 that takes no extra space
+  (`--fix-cortex-a53-843419=adr`).
 - On macOS, link-time optimisation with the machine outliner, tail
   merging, and LLVM options that choose smaller code over faster.
 - Signed overflow wraps (`-fno-strict-overflow`), no vector code, no tail
-  calls: smaller.
+  calls: smaller. With GCC also none of the passes that copy code or
+  values to save time (`-fno-tree-sra`, `-fno-shrink-wrap` and others).
 - On macOS, HTTPS through the system:
   `-framework Security -framework CoreFoundation`, plus
   `-weak_framework Network` and `-fblocks` when the compiler has

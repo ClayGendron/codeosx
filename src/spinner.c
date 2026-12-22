@@ -10,6 +10,12 @@
  * blank line above it calls spinner_clear instead, which makes one if the
  * spinner had none (its own line becomes the blank one).
  *
+ * While a turn runs in a chat, the prompt is below the spinner
+ * (spinner_bottom, set by lineedit.c) and the two are one block of rows,
+ * its first a blank one. Output lifts the block off (spinner_stop, or
+ * spinner_lift for the next line of a reply), and the next tick puts it
+ * back below: the spinner is up all the time.
+ *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
 
@@ -39,19 +45,29 @@ static const char *g_spin_label = "";
 static const char *g_spin_phrase = ACTIONS;     /* the last one picked */
 static double g_spin_last = 0;
 static int g_spin_frame = 0;
-static int g_spin_gap = 0;      /* a blank line above the spinner */
+static int g_spin_gap = 0;      /* a blank line above the spinner (that is not part of the block) */
 static int g_spin_blank = 0;    /* stopped below a blank line (spinner_blank) */
+
+void (*spinner_bottom)(const char *row, int w, int gap);
 
 /* In the terminal's normal text colour (not dimmed), so it stands out. */
 static void spinner_draw(void)
 {
+    char row[SPINNER_ROW];
+    int w = (int)strlen(g_spin_label);
     int room;
 
     /* One row only (a wrapped spinner could not be erased): cut the label */
     room = term_width() - 1 - 2 - 2;
     if (room < 0) room = 0;
-    printf("\r* %s%.*s %c\033[K", term_c(C_RESET), room, g_spin_label,
-           SPIN_FRAMES[g_spin_frame & 3]);
+    if (w > room) w = room;
+    snprintf(row, sizeof(row), "* %s%.*s %c", term_c(C_RESET), w, g_spin_label,
+             SPIN_FRAMES[g_spin_frame & 3]);
+    if (spinner_bottom != NULL) {
+        spinner_bottom(row, w + 4, !g_spin_gap);
+        return;
+    }
+    printf("\r%s\033[K", row);
     fflush(stdout);
 }
 
@@ -60,13 +76,17 @@ int spinner_usable(void)
     return isatty(1) && !term_is_dumb();
 }
 
-static void spinner_go(const char *label)
+/* have: a blank line is above already; else make one (with the block, it has its own). */
+static void spinner_go(const char *label, int have)
 {
+    if (!have && spinner_bottom == NULL) {
+        putchar('\n');
+        have = 1;
+    }
+    g_spin_gap = have;
     g_spin_blank = 0;
     g_spin_label = label;
     g_spin_on = 1;
-    g_spin_last = util_now_ms();
-    g_spin_frame = 0;
     spinner_draw();
 }
 
@@ -85,30 +105,39 @@ void spinner_start(const char *label)
         for (label = ACTIONS; k > 0; k--) label += strlen(label) + 1;
         g_spin_phrase = label;
     }
-    putchar('\n');
-    g_spin_gap = 1;
-    spinner_go(label);
+    spinner_go(label, spinner_bottom != NULL && g_spin_blank);
 }
 
 void spinner_again(void)
 {
-    spinner_stop();
-    if (!spinner_usable()) return;
-    g_spin_gap = g_spin_blank;
-    spinner_go(g_spin_phrase);
+    if (!g_spin_on) return;
+    g_spin_label = g_spin_phrase;
+    spinner_draw();
 }
 
 void spinner_wait(void)
 {
     if (g_spin_on || !spinner_usable()) return;
-    if (!g_spin_blank) putchar('\n');
-    g_spin_gap = 1;
-    spinner_go(g_spin_phrase);
+    spinner_go(g_spin_phrase, g_spin_blank);
+}
+
+void spinner_lift(void)
+{
+    if (spinner_bottom == NULL || !g_spin_on) return;
+    g_spin_on = 0;
+    g_spin_blank = g_spin_gap;
+    spinner_bottom(NULL, 0, 0);
 }
 
 void spinner_stop(void)
 {
     if (!g_spin_on) return;
+    if (spinner_bottom != NULL) {
+        spinner_lift();
+        if (!g_spin_blank) putchar('\n');
+        g_spin_blank = 1;
+        return;
+    }
     g_spin_on = 0;
     g_spin_blank = g_spin_gap;
     printf("\r\033[K");         /* erase it, and stay on its line */
@@ -135,11 +164,14 @@ int spinner_blank(void)
 
 void spinner_tick(void)
 {
-    double now;
-    if (!g_spin_on) return;
-    now = util_now_ms();
-    if (now - g_spin_last < 100.0) return;
-    g_spin_last = now;
-    g_spin_frame++;
-    spinner_draw();
+    double now = util_now_ms();
+    int due = now - g_spin_last >= 100.0;
+
+    if (spinner_bottom == NULL && (!g_spin_on || !due)) return;
+    if (due) {
+        g_spin_last = now;
+        g_spin_frame++;
+    }
+    if (g_spin_on) spinner_draw();
+    else spinner_go(g_spin_label, g_spin_blank);    /* output went out: below it again */
 }

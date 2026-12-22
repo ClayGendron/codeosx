@@ -20,6 +20,87 @@
 
 ---
 
+## 2026-12-22: The prompt is always at the bottom, and takes messages during a turn
+
+**Decision**: In an interactive session the spinner, the messages sent and the prompt are a block below
+the output for the whole turn. A message sent during a turn waits there in grey. It goes to the model
+as a text block after the next tool results, or starts the next turn if there are none; several are
+one message, joined with line breaks. `/` and `!` lines, and what follows them, wait for the end of the
+turn. Nothing sent can be taken back. Output is printed by erasing the block, writing the lines, and
+drawing the block below them.
+**Rationale**: Correcting the model used to mean Ctrl-C, or waiting for it to finish the wrong thing.
+Tool results already go in a user message, so a text block after them needs no extra request, keeps the
+roles in order and leaves the prompt cache valid. The transcript shows the message where the model got
+it. A `/` command can change the conversation that the turn is using, so it has to wait. When a turn is
+stopped or fails before a tool ran, its message is dropped as before, unless another was sent after it:
+"no, the other file" makes no sense alone, so both go together. A `!` line does not bring it back: what
+was cancelled would run again.
+**Alternatives Considered**: Sending at once by stopping the reply (loses work that is paid for); one turn
+per message (the model would answer the first without knowing the second); a scroll region for the
+output (`ESC[r`: lines that leave it do not reach the scrollback in several terminals); a thread for the
+keys (every write would need a lock).
+**Trade-offs**: The cursor goes up inside the block, which "append-only" did not allow before; what is
+above it is still never touched. Keys are read between other work, up to 25 ms late. A terminal that
+re-wraps lines unannounced can keep a stale piece of the block above it after a resize. With `--debug`
+the block is off, because its notes would land in it. 2.3 KB of code.
+**Testing**: `pty_messages_sent_during_a_turn_go_with_the_tool_results`,
+`pty_messages_sent_during_the_last_reply_start_a_turn`, `pty_commands_sent_during_a_turn_wait_for_its_end`,
+`pty_ctrl_c_does_not_take_back_what_was_sent`, `pty_question_sets_the_typed_text_aside`,
+`pty_message_the_model_refuses_is_dropped`, `pty_resize_during_a_turn_never_moves_above_the_block`,
+`pty_message_dropped_early_goes_with_what_was_sent_after_it`, `pty_ctrl_c_before_a_question_stops_it`,
+`pty_paste_and_keys_that_come_in_parts`, `pty_sent_message_is_shown_in_a_small_window`,
+`pty_cancelled_message_does_not_come_back`, `pty_command_that_asks_waits_for_a_pause`,
+`the_prompt_stays_below_a_long_reply`
+**Status**: Active
+
+---
+
+## 2026-12-22: `/cost` counts at list prices built into the program
+
+**Decision**: `/cost` shows the session's tokens by kind (input, cache writes, cache reads, output) and
+what they cost, and `/status` has the total. The prices are in `MODEL_FLAGS`, in cents per million
+tokens, for every model on it that the API still serves. Cost is added up when a reply's usage arrives,
+once for each pass in `usage.iterations`, at the price of the model that ran it. It counts from the
+start of the program, and `/clear` does not reset it. `/usage`, once the same as `/status`, is the same
+as `/cost`, which has the tokens now.
+**Rationale**: The user asked to see the cost, with fixed prices. Per pass, because one request can hold a
+declined attempt, a fallback on another model and a compaction, and because haiku's price depends on the
+size of each prompt. Older models are listed because a fallback answers with those and never with one of
+the four. Two numbers a model are enough today: output is 5 times the input price and a 5-minute cache
+write 1.25 times, for all of them. Money spent stays spent, so `/clear` does not reset it.
+**Alternatives Considered**: Prices for the four names only (every fallback answer would have none);
+computing the cost from the totals when asked (wrong after a change of model, and for haiku); asking the
+Usage and Cost API (it needs an admin key and is minutes late); adding up sub agents (they are separate
+processes that report nothing back).
+**Trade-offs**: An estimate. It is wrong when prices change until CodeOSX is updated. It misses sub
+agents and replies that were cut off, whose usage never arrives. A refusal before any output counts as
+free, which is so for most categories but not all.
+**Testing**: `cost_uses_each_models_prices`, `cost_goes_on_after_clear`, `cost_of_a_fallback_answer`,
+`cost_includes_the_compaction`, `cost_of_an_unknown_model`, `pty_screens_of_commands`; `tests/docs.sh`
+compares the prices in the docs with the code
+**Status**: Active
+
+---
+
+## 2026-12-22: Each command's screen answers one question
+
+**Decision**: `/model` shows prices instead of ids, `/cost` what was spent, `/status` how the session is
+set up, `/help` one column for commands and keys. They are plain columns that fit in 40, the current
+choice in bold with `(current)`, and at most two lines of hints. Models go by name, with the id behind it
+where one is confirmed. Text wraps where replies do (`term_wrap` uses `term_text_width`).
+**Rationale**: `/status` mixed settings and use, and `/model` gave no help with choosing. A line that
+starts with `/` but is no command is often a path, so the answer says how to send it. `/clear` and Ctrl-L
+looked the same, although only one forgets the chat.
+**Alternatives Considered**: A line about each model and level (it wraps at 40 columns and says less than
+the price); a warning that server-side fallback is on (it is the default, and a fallback answer says so
+when it happens).
+**Trade-offs**: Whether fallback is on is no longer on `/status`.
+**Testing**: `pty_screens_of_commands`, `pty_help_and_effort_screens`, `slash_message_after_a_space`,
+`model_command_lists_the_four`
+**Status**: Active
+
+---
+
 ## 2026-12-22: `bash` calls in a row run at the same time
 
 **Decision**: When a reply has several `bash` calls in a row, their commands start together, up to 8 at
@@ -144,10 +225,10 @@ path for all commands: what fails within a second is a plain result with its exi
 copier the file stays under 64 MB without a limit on what the command itself writes (`RLIMIT_FSIZE`
 would also stop a large download). Jobs stop with CodeOSX, so nothing is left running by accident.
 **Alternatives Considered**: Output to a file from the start (a flood would fill the disk within the
-60 seconds); separate tools to list, read and stop jobs (`tail` and `kill` do that); starting a turn
-when a job ends while the user is typing (the typed line would vanish until the turn is over).
-**The end of a job**: At an empty prompt it starts a turn, with a note that says it is not from the
-user, so the model need not wait or poll. The line editor asks every 0.3 seconds, and only while
+60 seconds); separate tools to list, read and stop jobs (`tail` and `kill` do that).
+**The end of a job**: Between turns it starts one, with a note that says it is not from the
+user, so the model need not wait or poll. (At first only at an empty prompt, because the typed line
+vanished during a turn. Since 2026-12-22 the prompt stays.) The line editor asks every 0.3 seconds, and only while
 jobs run. Those stopped with `SIGTERM` start none: they were ended on purpose.
 **Trade-offs**: One more process for each job. With `-p` or without the line editor the model has
 to wait for a job with `sleep`, and jobs still running at the end are stopped.

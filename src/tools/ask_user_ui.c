@@ -7,6 +7,7 @@
  */
 
 #include "ask_user_ui.h"
+#include "../lineedit.h"
 #include "../term.h"
 #include "../cJSON.h"
 #include "../util.h"
@@ -282,6 +283,7 @@ static int ask_one(ask_question_t *q, int index, int total)
 int ask_run(ask_state_t *state)
 {
     int i;
+    int turn = lineedit_turn(0);            /* what is typed there comes back after */
     int echo_was_off = term_echo(1) == 1;   /* answers are typed and seen */
     int rc = 0;
 
@@ -293,6 +295,7 @@ int ask_run(ask_state_t *state)
         }
     }
     if (echo_was_off) term_echo(0);
+    lineedit_turn(turn);
     return rc;
 }
 

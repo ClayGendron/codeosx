@@ -7,6 +7,7 @@
 #include "compat.h"
 #include "agent.h"
 #include "api.h"
+#include "lineedit.h"
 #include "markdown.h"
 #include "spinner.h"
 #include "term.h"
@@ -33,40 +34,74 @@
 #endif
 
 /*
- * Model lists, one entry per model id without its "claude-" prefix, after a
+ * The models, one entry per model id without its "claude-" prefix, after a
  * digit of flags: 1 accepts server-side fallback after a refusal (beta),
  * 2 accepts server-side compaction at a token threshold (beta), 4 rejects
- * output_config.effort (a prefix; every newer model takes it).
+ * output_config.effort (a prefix; every newer model takes it). Then, if
+ * known, its list prices in cents per million tokens: input, cache reads,
+ * and what both are multiplied by when the prompt is over 100,000 tokens.
  */
 #define M_FALLBACK  1
 #define M_COMPACT   2
 #define M_NO_EFFORT 4
 static const char MODEL_FLAGS[] =
-    "3opus-5-6\0" "3sonnet-5-6\0"
-    "3opus-5-5\0" "3fable-5-2\0" "3mythos-5-2\0" "3fable-5-1\0" "3mythos-5-1\0"
-    "3opus-5\0" "3sonnet-5-5\0" "2fable-5\0" "2mythos-5\0" "2sonnet-5\0"
-    "2haiku-5-5\0" "2opus-4-8\0" "2opus-4-7\0" "2opus-4-6\0" "2sonnet-4-6\0"
-    "43\0" "4haiku-4-5\0" "4sonnet-4-5\0" "4opus-4-1\0" "4opus-4-0\0"
-    "4sonnet-4-0\0" "4opus-4-2\0" "4sonnet-4-2\0";
+    "3opus-5-6 400 20\0" "3sonnet-5-6 200 10\0" "3opus-5-5 400 20\0"
+    "3fable-5-2 800 20\0" "3mythos-5-2 800 20\0" "3fable-5-1 1000 25\0"
+    "3mythos-5-1 1000 25\0" "3opus-5 500 50\0" "3sonnet-5-5 200 10\0"
+    "2fable-5 1000 100\0" "2mythos-5 1000 100\0" "2sonnet-5 200 20\0"
+    "2haiku-5-5 10 1 5\0" "2opus-4-8 500 50\0" "2opus-4-7 500 50\0"
+    "2opus-4-6 500 50\0" "2sonnet-4-6 300 30\0" "43\0" "4haiku-4-5 100 10\0"
+    "4sonnet-4-5\0" "4opus-4-1\0" "4opus-4-0\0" "4sonnet-4-0\0" "4opus-4-2\0"
+    "4sonnet-4-2\0";
 #define FALLBACK_BETA "server-side-fallback-2026-07-01"
 #define COMPACT_BETA "compact-2026-01-12"
 
-/* 1 if model is on the list for flag. */
-static int model_is(const char *model, int flag)
+/*
+ * What follows the id in model's entry, if that has flag; else NULL.
+ * flag 0: any entry, also for the id with a date after it.
+ */
+static const char *model_entry(const char *model, int flag)
 {
     const char *e;
     size_t n;
 
-    if (strncmp(model, "claude-", 7) != 0) return 0;
+    if (strncmp(model, "claude-", 7) != 0) return NULL;
     model += 7;
-    for (e = MODEL_FLAGS; *e != '\0'; e += n + 2) {
-        n = strlen(e + 1);
-        if (((*e - '0') & flag)
-            && (flag == M_NO_EFFORT ? strncmp(model, e + 1, n) : strcmp(model, e + 1)) == 0) {
-            return 1;
+    for (e = MODEL_FLAGS; *e != '\0'; e += strlen(e) + 1) {
+        n = strcspn(e + 1, " ");
+        if ((flag == 0 || ((*e - '0') & flag)) && strncmp(model, e + 1, n) == 0
+            && (flag == M_NO_EFFORT || model[n] == '\0'
+                || (flag == 0 && strncmp(model + n, "-20", 3) == 0))) {
+            return e + 1 + n;
         }
     }
-    return 0;
+    return NULL;
+}
+
+/* 1 if model is on the list for flag. */
+static int model_is(const char *model, int flag)
+{
+    return model_entry(model, flag) != NULL;
+}
+
+int agent_prices(const char *model, double prompt, double *cents)
+{
+    const char *p = model_entry(model, 0);
+    char *end;
+    double in = p != NULL ? (double)strtol(p, &end, 10) : 0;
+    double read = in > 0 ? (double)strtol(end, &end, 10) : 0;
+    long more = in > 0 && prompt > 100000 ? strtol(end, NULL, 10) : 0;
+
+    if (more > 0) {
+        in *= more;
+        read *= more;
+    }
+    /* The same for every model so far; the cache is the one for 5 minutes */
+    cents[USED_IN] = in;
+    cents[USED_WRITE] = in * 1.25;
+    cents[USED_READ] = read;
+    cents[USED_OUT] = in * 5;
+    return in > 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -470,7 +505,7 @@ static void on_stream_block_start(void *ctx, int index, const char *type)
     (void)index;
     if (strcmp(type, "tool_use") == 0) {
         /* It can take a while to stream; the call is shown when it has run. */
-        spinner_start(NULL);
+        spinner_wait();
     } else if (strcmp(type, "compaction") == 0) {
         spinner_start("Compacting context");
     }
@@ -545,41 +580,68 @@ static int call_api(agent_t *ag, cJSON **response, int *flags)
     return AGENT_OK;            /* "content" is an array: see msgstream.c */
 }
 
+/*
+ * Add what one pass of model used, u, to the totals, at list prices. An
+ * attempt that was declined before any output is as a rule not billed.
+ */
+static void add_usage(agent_t *ag, const cJSON *u, const char *model)
+{
+    double n[USED_ALL];
+    double cents[USED_ALL];
+    int i;
+
+    n[USED_IN] = json_long(u, "input_tokens", 0);
+    n[USED_WRITE] = json_long(u, "cache_creation_input_tokens", 0);
+    n[USED_READ] = json_long(u, "cache_read_input_tokens", 0);
+    n[USED_OUT] = json_long(u, "output_tokens", 0);
+    if (ag->config->debug) {
+        fprintf(stderr, str_get(S_M_DEBUG_USAGE),
+                n[USED_IN], n[USED_READ], n[USED_WRITE], n[USED_OUT]);
+    }
+    if (n[USED_OUT] == 0) return;
+    if (!agent_prices(model, n[USED_IN] + n[USED_WRITE] + n[USED_READ], cents)) {
+        util_strncpy_safe(ag->unpriced, model, sizeof(ag->unpriced));
+    }
+    for (i = 0; i < USED_ALL; i++) {
+        ag->tokens[i] += n[i];
+        ag->tokens[USED_ALL] += n[i];
+        ag->cost[i] += n[i] * cents[i];
+        ag->cost[USED_ALL] += n[i] * cents[i];
+    }
+}
+
 static void note_usage(agent_t *ag, const cJSON *resp)
 {
     const cJSON *u = cJSON_GetObjectItem(resp, "usage");
-    const char *model = json_str(resp, "model");
     const cJSON *e = cJSON_IsObject(u) ? cJSON_GetObjectItem(u, "iterations") : NULL;
-    long in = json_long(u, "input_tokens", 0);
-    long out = json_long(u, "output_tokens", 0);
-    long cr = json_long(u, "cache_read_input_tokens", 0);
-    long cw = json_long(u, "cache_creation_input_tokens", 0);
+    const char *asked = ag->config->model;
+    const char *model = json_str(resp, "model");
+    const char *ran;
     long n;
 
+    if (model == NULL) model = asked;
     /*
-     * With compaction, usage.iterations lists the summarising pass too; the
-     * top-level counts leave it out. Bill-accurate totals sum the iterations.
+     * usage.iterations lists every pass: a declined attempt and the fallback
+     * after it, each with its model, and a compaction, which the model asked
+     * for does. The top-level counts leave those out.
      */
-    if (cJSON_IsArray(e)) {
+    if (cJSON_IsArray(e) && e->child != NULL) {
         cJSON_ArrayForEach(e, e) {
+            ran = json_str(e, "model");
             if (is_type(e, "compaction")) {
-                in += n = json_long(e, "input_tokens", 0);
-                out += json_long(e, "output_tokens", 0);
-                printf("%s[context compacted: %ld input tokens summarised]%s\n",
+                n = json_long(e, "input_tokens", 0);
+                printf(str_get(S_M_COMPACTED),
                        term_c(C_DIM), n, term_c(C_RESET));
                 spinner_blank();        /* the spinner's blank line is used up */
+                ran = asked;
             }
+            add_usage(ag, e, ran != NULL ? ran : model);
         }
-    }
-    ag->usage_in += in + cr + cw;
-    ag->usage_out += out;
-    ag->usage_cache_read += cr;
-    if (ag->config->debug) {
-        fprintf(stderr, "[debug] usage: in=%ld cache_read=%ld cache_write=%ld out=%ld\n",
-                in, cr, cw, out);
+    } else {
+        add_usage(ag, u, model);
     }
     /* Tell the user when a fallback model answered. */
-    if (model != NULL && strncmp(model, ag->config->model, strlen(ag->config->model)) != 0) {
+    if (strncmp(model, asked, strlen(asked)) != 0) {
         printf("%s[answered by %s (server-side fallback)]%s\n", term_c(C_DIM), model,
                term_c(C_RESET));
         spinner_blank();
@@ -595,8 +657,9 @@ static int start_command(const agent_t *ag, const cJSON *call)
 {
     const char *name = json_str(call, "name");
 
-    return name != NULL && strcmp(name, "bash") == 0
-        && shell_start(cJSON_GetObjectItem(call, "input"), ag->config);
+    if (name == NULL || strcmp(name, "bash") != 0) return 0;
+    spinner_wait();             /* a start flushes the output: not without the spinner */
+    return shell_start(cJSON_GetObjectItem(call, "input"), ag->config);
 }
 
 /*
@@ -626,6 +689,7 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, const char *why, int 
         const tool_t *tool;
         tool_result_t res;
         char *news;
+        int talk;
 
         if (util_interrupted()) *stop = 1;
         while (next != NULL && (tool_use_id(next) == NULL ||
@@ -653,13 +717,15 @@ static cJSON *run_tools(agent_t *ag, const cJSON *content, const char *why, int 
             continue;
         }
         if (name == NULL) name = "";
+        tool = registry_find(name);
+        talk = tool != NULL && (tool->flags & TOOL_INTERACTIVE);
+        if (talk) lineedit_settle();    /* not in the middle of a word */
         if ((*stop || util_interrupted()) && !shell_started(input)) {
             set_tool_result(results, id, "Not run: the user interrupted.", 1);
             continue;
         }
 
-        tool = registry_find(name);
-        tool_display_start(name, input, tool != NULL && (tool->flags & TOOL_INTERACTIVE));
+        tool_display_start(name, input, talk);
         registry_execute(name, input, ag->config, &res);
         *ran = 1;
         tool_display_end(name, input, &res);
@@ -803,9 +869,29 @@ static int turn_begin(agent_t *ag, const char *user_text)
 
 static void print_note(const char *s)
 {
+    spinner_stop();             /* a reply that came whole put it back below the text */
     printf("%s", term_c(C_YELLOW));
     term_wrap(stdout, s, 0);
     printf("%s\n", term_c(C_RESET));
+    spinner_blank();            /* the spinner's blank line is used up */
+}
+
+/*
+ * What the user sent while the tools ran goes to the model with their results,
+ * as text after them in the same message (the API wants it there).
+ */
+static int add_sent(agent_t *ag)
+{
+    strbuf_t sb;
+    int rc = AGENT_OK;
+
+    strbuf_init(&sb);
+    if (lineedit_take(&sb, 0)) {
+        rc = sb.oom ? set_error(ag, "Out of memory") : turn_begin(ag, sb.data);
+        tool_display_reset();
+    }
+    strbuf_free(&sb);
+    return rc;
 }
 
 int agent_run(agent_t *ag, const char *user_text)
@@ -860,10 +946,9 @@ int agent_run(agent_t *ag, const char *user_text)
             if (!(flags & API_F_SHOWN)) print_text_blocks(content);
             if (s != NULL && s[0] != '\0' && strlen(s) < 40
                 && strspn(s, "abcdefghijklmnopqrstuvwxyz_") == strlen(s)) {
-                snprintf(ag->error, sizeof(ag->error), "The model declined to continue "
-                         "with this request (safety category: %s).", s);
+                snprintf(ag->error, sizeof(ag->error), str_get(S_M_REFUSED_WHY), s);
             } else {
-                set_error(ag, "The model declined to continue with this request.");
+                set_error(ag, str_get(S_M_REFUSED));
             }
             cJSON_Delete(resp);
             refused = 1;        /* perhaps for what came with the message: drop that too */
@@ -886,19 +971,15 @@ int agent_run(agent_t *ag, const char *user_text)
             /* the server paused a long turn; send it back to resume */
         } else if (!has_block(content, "tool_use")) {
             if (strcmp(stop_reason, "max_tokens") == 0) {
-                snprintf(cut, sizeof(cut), "[response cut off: max_tokens (%d) reached; "
-                         "set CODEOSX_MAX_TOKENS to raise it]", ag->config->max_tokens);
+                snprintf(cut, sizeof(cut), str_get(S_M_CUT_REPLY), ag->config->max_tokens);
                 print_note(cut);
-                spinner_blank();
             }
             cJSON_Delete(resp);
             return AGENT_OK;    /* end_turn, stop_sequence, ... */
         } else if (strcmp(stop_reason, "max_tokens") == 0 || (flags & API_F_BAD_INPUT)) {
             /* The last tool call may be incomplete: answer all without running. */
             msg = run_tools(ag, content,
-                "Not run: your response hit max_tokens, so this call may be "
-                "incomplete. Retry with smaller steps (e.g. shorter file "
-                "content, several edit calls).", &stop, &tools_ran);
+                str_get(S_M_CUT_CALL), &stop, &tools_ran);
             stop = -1;
         } else {
             msg = run_tools(ag, content, NULL, &stop, &tools_ran);
@@ -908,18 +989,21 @@ int agent_run(agent_t *ag, const char *user_text)
         if (msg != NULL && transcript_add_user(ag, msg) != 0) {
             goto fail;
         }
+        if (tools_ran) {            /* what the turn began with stays */
+            free(t->undo_json);
+            t->undo_json = NULL;
+        }
         if (stop < 0) {
             if (++cuts == 3) {      /* it may never end; the next message goes on from here */
-                return set_error(ag, "Stopped after three replies in a row were cut off at "
-                                 "max_tokens. Send a message to continue, or raise "
-                                 "CODEOSX_MAX_TOKENS.");
+                return set_error(ag, str_get(S_M_THREE_CUTS));
             }
-            print_note("[response cut off at max_tokens; asking the model to retry "
-                       "in smaller steps]");
+            print_note(str_get(S_M_CUT_RETRY));
             tool_display_reset();
         } else if (stop) {
             /* Results stay in the transcript; the next message is merged into them. */
             return util_interrupted() ? AGENT_INTERRUPTED : AGENT_OK;
+        } else if (msg != NULL && tools_ran && add_sent(ag) != AGENT_OK) {
+            goto fail;
         }
     }
 
@@ -928,19 +1012,20 @@ fail:
      * Nothing ran: forget the whole turn, so the next attempt starts clean.
      * Something ran: the transcript must keep those results; if it ends on
      * an assistant message, drop it (it may hold unanswered tool calls).
+     * What was sent with the results goes too if the model refused it.
      */
     if (!tools_ran) {
         ag->forgot = !refused;
         transcript_truncate(t, mark);
-        if (t->undo_json != NULL) {
-            m = &t->msgs[t->n - 1];
-            free(m->json);
-            m->json = t->undo_json;
-            m->len = strlen(m->json);
-            t->undo_json = NULL;
-        }
     } else if (t->n > 0 && !transcript_last_is_user(t)) {
         transcript_truncate(t, t->n - 1);
+    }
+    if (t->undo_json != NULL && (!tools_ran || refused)) {
+        m = &t->msgs[t->n - 1];
+        free(m->json);
+        m->json = t->undo_json;
+        m->len = strlen(m->json);
+        t->undo_json = NULL;
     }
     if (rc == AGENT_INTERRUPTED) {
         set_error(ag, "Interrupted");

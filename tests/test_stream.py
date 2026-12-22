@@ -352,6 +352,31 @@ def an_error_after_calls_has_one_blank_line_above():
           and "Bash" not in out and len(reqs) == 2, "after a retry:\n" + plain)
 
 
+@stest
+def the_prompt_stays_below_a_long_reply():
+    """Lines that scroll by, a message of several rows sent meanwhile, a small
+    window: every row of the reply is there once, whole, and nothing of the
+    spinner or the prompt is left between them."""
+    rows = ["line %d %s" % (i, "x" * (i * 7 % 40)) for i in range(60)]
+    prose = " ".join("word%d" % i for i in range(60))
+    for size, color in (((24, 60), None), ((7, 30), "1"), ((4, 40), None)):
+        m = msg([text(prose + "\n\n```\n" + "\n".join(rows) + "\n```\n\nEnd.")])
+        keys = [(e2e.PROMPT, b"go\r"), (b"line 5", b"a message that is longer than one row of the window is\r"),
+                (b"line 20", b"half"), (b"line 40", b" typed"), (b"Bye.", e2e.later(b"\x15/quit\r"))]
+        out, reqs = e2e.run_pty_keys([sse(m, delta=40, delta_min=9, delay=0.01), msg([text("Bye.")])], keys,
+                                     e2e.ui_env(NO_COLOR=color), args=(), size=size, ctty=True)
+        plain = e2e.last_states(out, size)
+        reply, rest = plain.split("> go\n\n")[1].split("\n\n> a message that")
+        got = re.sub(r"[\s*]|```", "", reply)
+        check(got == re.sub(r"\s", "", prose + "".join(rows) + "End."), "%r: the reply:\n%s" % (size, plain))
+        lines = reply.split("\n\n")[0].split("\n")
+        check(len(lines) > 7 and all(len(l) + 1 + len(n.split()[0]) > size[1] - 2 for l, n in zip(lines, lines[1:])),
+              "%r: rows as full as they can be:\n%s" % (size, "\n".join(lines)))
+        check(len(reqs) == 2 and re.search(r"window[\s]*is\n\n(\* )?Bye\.\n\n> /quit\n*$", rest)
+              and max(len(l) for l in reply.split("\n")) <= size[1], "%r: the end:\n%s" % (size, plain))
+        check(out.count(" half") > 5 or size[0] < 6, "%r: the text typed was below it" % (size,))
+
+
 def main():
     args = sys.argv[1:]
     only = None

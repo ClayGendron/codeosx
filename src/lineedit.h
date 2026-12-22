@@ -1,5 +1,5 @@
 /*
- * lineedit.h - The input line: a small line editor after "> "
+ * lineedit.h - The input line: a small line editor after "> ", also while a turn runs
  *
  * Compatible with: Mac OS X 10.0+ (C89)
  */
@@ -23,13 +23,39 @@ int lineedit_usable(void);
  * text wrapped; several lines if wanted). On Enter the message is drawn
  * again in grey where it was typed and the cursor goes to the line below;
  * on the others it is erased and the cursor is at the start of its first
- * line. out is initialised here; the caller frees it.
+ * line. out is initialised here; the caller frees it. What was sent while a
+ * turn ran comes first, without reading: lineedit_take(out, 1).
  */
 int lineedit_read(strbuf_t *out);
 
 /*
- * Asked while nothing is typed: > 0 ends the reading (LE_WAKE), 0 to be asked
- * again soon, < 0 to wait for keys only. NULL: never asked.
+ * on = 1: a turn starts, and until on = 0 the prompt stays below the
+ * spinner (spinner_bottom), its keys taken by the tick of every loop that
+ * waits. Enter turns a message grey, and it waits there for lineedit_take.
+ * Text not sent is still there in the next lineedit_read. Needs
+ * lineedit_usable() and term_echo(0). Returns whether it was on.
+ */
+int lineedit_turn(int on);
+
+/*
+ * The messages sent so far, joined with newlines, added to out and printed
+ * grey at the start of the cursor's line. Shell commands and "/" commands stay
+ * for the end of the turn, with what was sent after them: all = 0 leaves them,
+ * and prints below a blank line; all = 1 gives one, alone, when it is first.
+ * Returns 0 if there was nothing to take.
+ */
+int lineedit_take(strbuf_t *out, int all);
+
+/* 1 if a message was sent that waits for the next turn (not only "/" and "!" lines). */
+int lineedit_waiting(void);
+
+/* During a turn: wait until no key was typed for a second (a question comes). */
+void lineedit_settle(void);
+
+/*
+ * Asked while no key comes: > 0 ends the reading (LE_WAKE; what is typed is
+ * there again in the next one), 0 to be asked again soon, < 0 to wait for keys
+ * only. NULL: never asked.
  */
 extern int (*lineedit_idle)(void);
 

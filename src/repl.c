@@ -18,6 +18,7 @@
 #include "tools/registry.h"
 #include "tools/shell.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,11 +40,14 @@ static void print_banner(void)
 }
 
 /* A line (or more) for the user, word-wrapped; dim: as a note. */
-static void say(int dim, const char *fmt, const char *a, const char *b)
+static void say(int dim, const char *fmt, ...)
 {
     char buf[640];
+    va_list ap;
 
-    snprintf(buf, sizeof(buf), fmt, a, b);
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
     fputs(term_c(dim ? C_DIM : ""), stdout);
     term_wrap(stdout, buf, 0);
     printf("%s\n", term_c(dim ? C_RESET : ""));
@@ -88,7 +92,7 @@ static int read_input(strbuf_t *out)
 }
 
 /* ------------------------------------------------------------------ */
-/* /model, /effort                                                     */
+/* /model, /effort, /cost, /status, /help                              */
 /* ------------------------------------------------------------------ */
 
 /* Index of s in list, or the list's length if it is not there. */
@@ -101,28 +105,61 @@ static int find(const char *const *list, const char *s)
     return i;
 }
 
-/*
- * The list, numbered (cur in bold), then "<what> number or name (Enter
- * keeps <keeps>): " and one line read into buf. Returns it without
- * surrounding spaces, or NULL if nothing was typed.
- */
-static const char *pick(const char *const *list, const char *cur, const char *what,
-                        const char *keeps, char *buf, size_t size)
+/* "opus", or in full "opus (claude-opus-5-6)"; the id if it is not on the list. */
+static const char *model_name(const char *id, int full)
 {
-    char line[160];
+    static char s[64];
+    int n;
+
+    if (config_models[find(config_models, id)] == NULL) return id;
+    n = config_name_len(id);
+    sprintf(s, "%.*s (%s)", n, id + 7, id);
+    if (!full) s[n] = '\0';
+    return s;
+}
+
+/* An amount in agent_t's unit (1e8 is a dollar) as "$1.25", or "<$0.01". */
+static const char *money(char *out, double c)
+{
+    int less = c > 0 && c < 1e6;
+
+    sprintf(out, "%s$%.2f", less ? "<" : "", less ? 0.01 : c / 1e8);
+    return out;
+}
+
+/*
+ * The list, numbered (cur in bold; models with their prices), a hint, then
+ * "Number or name (Enter keeps opus): " and one line read into buf.
+ * Returns it without surrounding spaces, or NULL if nothing was typed.
+ */
+static const char *pick(const char *const *list, const char *cur, char *buf, size_t size)
+{
+    char line[MAX_MODEL_LEN + 64];
+    double cents[USED_ALL];
+    char in[32];
+    char out[32];
     size_t n;
     char *s;
     int i;
     int k = find(list, cur);
     int c;
+    int models = list == config_models;
 
+    if (models) printf("%18s%9s\n", "Input", "Output");
     for (i = 0; list[i] != NULL; i++) {
-        printf("  %s%d. ", i == k ? term_c(C_BOLD) : "", i + 1);
-        if (list == config_models) printf("%-8.*s", config_name_len(list[i]), list[i] + 7);
-        printf("%s%s%s\n", list[i], i == k ? "  (current)" : "",
-               i == k ? term_c(C_RESET) : "");
+        printf("%s  %d. ", term_c(i == k ? C_BOLD : ""), i + 1);
+        if (models) {
+            agent_prices(list[i], 0, cents);
+            printf("%-7s%6s%9s", model_name(list[i], 0), money(in, cents[USED_IN] * 1e6),
+                   money(out, cents[USED_OUT] * 1e6));
+        } else {
+            printf("%s", list[i]);
+        }
+        printf("%s%s\n", i == k ? "  (current)" : "", term_c(i == k ? C_RESET : ""));
     }
-    snprintf(line, sizeof(line), "\n%s number or name (Enter keeps %s): ", what, keeps);
+    say(0, str_get(models ? S_MODEL_HINT : S_EFFORT_HINT));
+    snprintf(line, sizeof(line), "\nNumber or name (Enter keeps %s): ",
+             models ? model_name(cur, 0) : *cur != '\0' ? cur : "default");
     term_wrap(stdout, line, 0);
     fflush(stdout);
     if (fgets(buf, (int)size, stdin) == NULL) {
@@ -164,76 +201,114 @@ static void model_command(agent_t *ag, const char *arg)
     size_t i;
 
     if (ag->transcript.n > 0) {
-        say(0, "Model: %s", model, "");
-        say(1, "The model is chosen at the start of a chat. Type /clear to start a new "
-               "chat, then /model.", "", "");
+        say(0, "Model: %s", model_name(model, 1));
+        say(1, str_get(S_MODEL_LATER));
         return;
     }
-    if (*arg == '\0'
-        && (arg = pick(config_models, model, "Model", model, buf, sizeof(buf))) == NULL) {
-        return;
-    }
+    if (*arg == '\0' && (arg = pick(config_models, model, buf, sizeof(buf))) == NULL) return;
     name = by_number(config_models, arg);
     if (name == arg && arg[strspn(arg, "0123456789")] == '\0') {
-        say(0, "There is no model %s in the list.", arg, "");
+        say(0, str_get(S_MODEL_NONE), arg);
         return;
     }
     if (config_model(name) != NULL) name = config_model(name);
     for (i = 0; name[i] > ' ' && (unsigned char)name[i] < 0x7f; i++) {
     }
     if (name[i] != '\0' || i == 0 || i >= MAX_MODEL_LEN || name[0] == '/') {
-        say(0, "Not a model name: one word, no spaces, not a command.", "", "");
+        say(0, str_get(S_MODEL_BAD));
         return;
     }
     if (agent_set_model(ag, name) != 0) {
-        say(0, "Could not change the model (out of memory).", "", "");
+        say(0, "Not changed (out of memory).");
         return;
     }
-    say(0, "Model: %s%s", name, config_models[find(config_models, name)] == NULL
-        ? "  (not in the list; the first request will tell if it exists)" : "");
+    say(0, "Model: %s", model_name(name, 1));
+    if (model_name(name, 0) == name) say(1, str_get(S_MODEL_OTHER));
 }
 
 static void effort_command(agent_t *ag, const char *arg)
 {
     char buf[16];
     const char *e = ag->config->effort;
-    const char *cur = e[0] != '\0' ? e : "the default";
+    const char *cur = e[0] != '\0' ? e : "default";
     size_t n;
 
-    if (*arg == '\0' && (arg = pick(config_efforts, e, "Effort", cur, buf, sizeof(buf))) == NULL) {
-        return;
-    }
+    if (*arg == '\0' && (arg = pick(config_efforts, e, buf, sizeof(buf))) == NULL) return;
     arg = by_number(config_efforts, arg);
     if (strlen(arg) >= sizeof(buf)) arg = "?";
     memmove(buf, arg, strlen(arg) + 1);
     n = strlen(buf);
     while (n > 0 && buf[n - 1] == ' ') buf[--n] = '\0';
     if (!config_effort_ok(buf)) {
-        say(0, "Effort is one of low, medium, high, xhigh, max.", "", "");
+        say(0, str_get(S_EFFORT_BAD));
         return;
     }
     if (strcmp(buf, e) == 0) {
-        say(0, "Effort: %s (unchanged)", cur, "");
+        say(0, "Effort: %s (unchanged)", cur);
         return;
     }
     if (agent_set_effort(ag, buf) != 0) {
-        say(0, "Could not change the effort (out of memory).", "", "");
+        say(0, "Not changed (out of memory).");
         return;
     }
-    say(0, "Effort: %s", buf[0] != '\0' ? buf : "the default (none sent)", "");
+    say(0, "Effort: %s", buf[0] != '\0' ? buf : "default (the API chooses)");
     if (!agent_takes_effort(ag)) {
-        say(1, "%s does not take an effort level; it is not sent.", ag->config->model, "");
+        say(1, str_get(S_EFFORT_NONE), ag->config->model);
     } else if (ag->transcript.n > 0) {
-        say(1, "The next message re-reads the chat without the cache, so it costs more.",
-            "", "");
+        say(1, str_get(S_EFFORT_LATER));
     }
 }
 
-static void status_command(agent_t *ag)
+/* What the session has used and what that costs, by kind of tokens. */
+static void cost_command(const agent_t *ag)
+{
+    const char *name = "Input\0Cache writes\0Cache reads\0Output\0Total";
+    char num[32];
+    char count[48];
+    char cost[32];
+    const char *s;
+    char *p;
+    int unknown = ag->unpriced[0] != '\0';
+    int i;
+    int k;
+
+    if (ag->tokens[USED_ALL] == 0) {
+        say(0, str_get(S_COST_ZERO));
+        return;
+    }
+    printf("%28s%10s\n", "Tokens", "Cost");
+    for (i = 0; i <= USED_ALL; i++, name += strlen(name) + 1) {
+        k = sprintf(num, "%.0f", ag->tokens[i]);
+        for (s = num, p = count; k > 0; ) {     /* 1234567 as 1,234,567 */
+            *p++ = *s++;
+            if (--k % 3 == 0 && k > 0) *p++ = ',';
+        }
+        *p = '\0';
+        money(cost, ag->cost[i]);
+        printf("%s  %-13s%13s%10s%s\n", term_c(i == USED_ALL ? C_BOLD : ""), name, count,
+               unknown && ag->cost[USED_ALL] == 0 ? "?" : cost,
+               term_c(i == USED_ALL ? C_RESET : ""));
+    }
+    if (unknown) say(0, str_get(S_COST_UNKNOWN), ag->unpriced);
+    say(1, str_get(S_COST_NOTE));
+}
+
+static void print_help(void)
+{
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        printf("%s%s%s\n", term_c(C_BOLD), i == 0 ? "Commands:" : "\nKeys:", term_c(C_RESET));
+        term_wrap(stdout, str_get(i == 0 ? S_HELP_CMDS : S_HELP_KEYS), 0);
+    }
+}
+
+static void status_command(const agent_t *ag)
 {
     const config_t *c = ag->config;
     char cwd[1024];
     char tls[512];
+    char cost[32];
     char out[2600];
 
     if (getcwd(cwd, sizeof(cwd)) == NULL) strcpy(cwd, "?");
@@ -242,25 +317,20 @@ static void status_command(agent_t *ag)
     } else {
         strcpy(tls, "off (CODEOSX_USE_HTTPS=0)");
     }
-    snprintf(out, sizeof(out), "  Version   %s\n  Model     %s%s\n  Effort    %s%s\n"
-             "  Folder    %s\n  Tokens    %ld in (%ld from cache), %ld out\n"
-             "  API key   %s\n  TLS       %s\n",
-             CODEOSX_VERSION, c->model,
-             strstr(ag->beta, "fallback") != NULL ? "  (server-side fallback on)" : "",
+    snprintf(out, sizeof(out), str_get(S_STATUS), model_name(c->model, 1),
              c->effort[0] != '\0' ? c->effort : "default",
-             agent_takes_effort(ag) ? "" : "  (not sent: this model has none)", cwd,
-             ag->usage_in, ag->usage_cache_read, ag->usage_out,
+             agent_takes_effort(ag) ? "" : "  (not sent: this model has none)",
+             ag->unpriced[0] != '\0' ? "not known" : money(cost, ag->cost[USED_ALL]), cwd,
              c->api_key_source == KEY_FROM_ENV ? "ANTHROPIC_API_KEY" : apikey_store_name(),
-             tls);
+             tls, CODEOSX_VERSION);
     term_wrap(stdout, out, 0);
 }
 
-static void print_help(void)
-{
-    term_wrap(stdout, str_get(S_HELP_CMDS), 0);
-    term_wrap(stdout, str_get(S_HELP_KEYS), 0);
-    term_wrap(stdout, str_get(S_HELP_KEYS2), 0);
-}
+/*
+ * What the user said in a turn that failed before the model did anything, if
+ * they said more meanwhile: that may make no sense without it.
+ */
+static strbuf_t g_again;
 
 /*
  * !COMMAND: run it the way the model's shell tool does, shown the same way,
@@ -280,13 +350,15 @@ static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
         return 0;
     }
     tool_result_init(&res);
-    term_echo(0);               /* keys typed now wait for the next prompt */
+    term_echo(0);
+    lineedit_turn(shell_wakes && !ag->config->debug);
     tool_display_reset();
     tool_display_start("bash", input, 0);
     registry_execute("bash", input, ag->config, &res);
     stopped = util_interrupted();
     res.by_user = 1;
     tool_display_end("bash", input, &res);
+    lineedit_turn(0);
     util_clear_interrupt();
     strbuf_appends(pending, "<user-shell-command>\n$ ");
     strbuf_appends(pending, cmd);
@@ -317,7 +389,6 @@ static void clear_screen(void)
 
 #define CMD_DONE     0
 #define CMD_QUIT     1
-#define CMD_CLEARED  2      /* the banner is up and ends with a blank line */
 
 /* cmd is name alone or name, spaces, an argument: the argument; else NULL. */
 static const char *word(const char *cmd, const char *name)
@@ -342,23 +413,25 @@ static int handle_command(agent_t *ag, const char *cmd, strbuf_t *pending)
         print_help();
     } else if (strcmp(cmd, "/clear") == 0) {
         strbuf_free(pending);
+        strbuf_free(&g_again);
         agent_reset(ag);
         files_reset_state();    /* files read before do not count as read now */
         tool_display_forget();
         if (isatty(STDOUT_FILENO) && !term_is_dumb()) {
             term_echo(0);       /* keys typed now wait for the prompt */
             clear_screen();     /* the blank line above stays in the scrollback */
-            return CMD_CLEARED;
         }
-        printf("Conversation cleared.\n");
+        say(1, str_get(S_NEW_CHAT), model_name(ag->config->model, 0));
     } else if ((arg = word(cmd, "/effort")) != NULL) {
         effort_command(ag, arg);
     } else if (strcmp(cmd, "/show") == 0) {
-        if (!tool_display_show()) say(0, "No tool call to show yet.", "", "");
-    } else if (strcmp(cmd, "/status") == 0 || strcmp(cmd, "/usage") == 0) {
+        if (!tool_display_show()) say(0, "No tool call to show yet.");
+    } else if (strcmp(cmd, "/status") == 0) {
         status_command(ag);
+    } else if (strcmp(cmd, "/cost") == 0 || strcmp(cmd, "/usage") == 0) {
+        cost_command(ag);
     } else {
-        say(0, "Unknown command. Type /help.", "", "");
+        say(0, str_get(S_NO_COMMAND));
     }
     return CMD_DONE;
 }
@@ -376,8 +449,7 @@ static void report(agent_t *ag, int rc)
         term_error(agent_error(ag));
         if (strstr(agent_error(ag), "API error 401") != NULL
             && ag->config->api_key_source >= KEY_FROM_SAVED) {
-            term_wrap(stderr, "The saved API key was rejected. Run codeosx --logout, then "
-                              "start codeosx again to enter a new one.\n", 0);
+            term_wrap(stderr, str_get(S_M_KEY_REJECTED), 0);
         }
     }
 }
@@ -412,6 +484,8 @@ int repl_run_interactive(config_t *config)
 
     strbuf_init(&pending);
     strbuf_init(&line);
+    /* All output of a step in one write, so the prompt does not flicker */
+    if (box) setvbuf(stdout, NULL, _IOFBF, 8192);
     if (agent_init(&ag, config) != 0) {
         fprintf(stderr, "Error: out of memory\n");
         return 1;
@@ -454,7 +528,7 @@ int repl_run_interactive(config_t *config)
             }
         }
         woken = 0;
-        if (r == LE_WAKE) {             /* a job ended while nothing was typed */
+        if (r == LE_WAKE) {             /* a job ended while no key came */
             term_echo(0);
             tool_display_top = 1;       /* a blank line is above */
             woken = job_news(&pending);
@@ -485,32 +559,40 @@ int repl_run_interactive(config_t *config)
         if (woken) goto send;
         if (line.len == 0) continue;
         if (line.data[0] == '/') {
-            r = handle_command(&ag, line.data, &pending);
-            if (r == CMD_QUIT) break;
-            gap = r != CMD_CLEARED;     /* the banner ends with a blank line */
+            if (handle_command(&ag, line.data, &pending) == CMD_QUIT) break;
             continue;
         }
         if (line.data[0] == '!' && (!box || lineedit_shell)) {
             if (line.data[strspn(line.data + 1, " \t") + 1] == '\0') {
-                say(0, "\nType a command after !, for example !ls", "", "");
+                say(0, "\nType a command after !, for example !ls");
                 continue;
             }
             if (!shell_command(&ag, line.data + 1, &pending)) continue;
             line.data[line.len = 0] = '\0';     /* its output is the message */
+            lineedit_take(&line, 0);            /* and what was sent meanwhile */
         }
         job_news(&pending);
 send:
         keep = pending.len;
-        if (keep > 0) {             /* what the user ran, then the message */
-            strbuf_appends(&pending, woken ? "[The note above was sent by CodeOSX, not by the "
-                                             "user.]" : line.data);
+        if (!woken && g_again.len > 0) {
+            strbuf_append(&pending, g_again.data, g_again.len);
+            strbuf_free(&g_again);
+        }
+        if (pending.len > 0) {      /* what the user ran, then the message */
+            strbuf_appends(&pending, woken ? str_get(S_M_NOT_THE_USER) : line.data);
             strbuf_free(&line);
             line = pending;
             strbuf_init(&pending);
             if (line.oom) goto oom;
         }
-        term_echo(0);               /* keys typed now wait for the next prompt */
-        report(&ag, agent_run(&ag, line.data)); /* echo stays off until the next prompt */
+        term_echo(0);               /* echo stays off until the next prompt */
+        lineedit_turn(box && !config->debug);   /* (its notes would land in the prompt) */
+        r = agent_run(&ag, line.data);
+        lineedit_turn(0);
+        report(&ag, r);
+        if (ag.forgot && !woken && lineedit_waiting()) {
+            strbuf_appendf(&g_again, "%s\n", line.data + keep);
+        }
         if (ag.forgot && keep > 0) {            /* the next message takes it along */
             line.data[line.len = keep] = '\0';
             pending = line;
@@ -524,6 +606,7 @@ oom:
     strbuf_free(&line);
     term_echo(1);
     strbuf_free(&pending);
+    strbuf_free(&g_again);
     agent_cleanup(&ag);
     return 0;
 }

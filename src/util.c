@@ -87,6 +87,7 @@ double util_now_ms(void)
 }
 
 static void (*g_tick)(void) = NULL;
+int util_key_fd = -1;
 
 void util_set_tick(void (*tick)(void))
 {
@@ -102,7 +103,9 @@ void util_tick(void)
 
 int util_wait_fd(int fd, int want_write, long ms)
 {
-    fd_set set;
+    fd_set rd;
+    fd_set wr;
+    fd_set *set = want_write ? &wr : &rd;
     struct timeval tv;
     double end = util_now_ms() + (double)ms;
     long left;
@@ -116,18 +119,22 @@ int util_wait_fd(int fd, int want_write, long ms)
         if (left <= 0) {
             return UTIL_TIMEOUT;
         }
-        FD_ZERO(&set);
+        util_tick();        /* when data keeps coming too: the spinner still moves */
+        FD_ZERO(&rd);
+        FD_ZERO(&wr);
         if (fd >= 0) {
-            FD_SET(fd, &set);
+            FD_SET(fd, set);
+        }
+        if (util_key_fd >= 0) {
+            FD_SET(util_key_fd, &rd);
         }
         tv.tv_sec = 0;
         tv.tv_usec = (left < 100 ? left : 100) * 1000;
-        r = select(fd + 1, want_write ? NULL : &set, want_write ? &set : NULL, NULL, &tv);
+        r = select((fd > util_key_fd ? fd : util_key_fd) + 1, &rd, &wr, NULL, &tv);
         if (r < 0 && errno != EINTR) {
             return -1;
         }
-        util_tick();        /* when data keeps coming too: the spinner still moves */
-        if (r > 0) {
+        if (r > 0 && fd >= 0 && FD_ISSET(fd, set)) {
             return 0;
         }
     }

@@ -25,6 +25,7 @@
 #include "../util.h"
 #include "../compat.h"
 #include "../strpack.h"
+#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -325,8 +326,8 @@ static void jobs_reap(void) {
         if (g_copier[i] != 0 && wait_exit(g_copier[i], &copied, EXIT_DRAIN_MS)) g_copier[i] = 0;
         if (!(WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM)) g_job_wake = 1;
         strbuf_appendf(&g_job_news, WIFSIGNALED(st)
-                       ? "%s[Background job %ld was killed by signal %d; output in %s]"
-                       : "%s[Background job %ld ended with exit code %d; output in %s]",
+                       ? str_get(S_M_JOB_KILLED)
+                       : str_get(S_M_JOB_ENDED),
                        g_job_news.len > 0 ? "\n" : "", id,
                        WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st), g_job_path[i]);
     }
@@ -402,8 +403,7 @@ static int make_job(pid_t pid, int in_fd, strbuf_t *sb) {
     g_copier[i] = copier;
     g_job[i] = g_group[i] = pid;
     if (sb->len > 0 && sb->data[sb->len - 1] != '\n') strbuf_appends(sb, "\n");
-    strbuf_appendf(sb, "[Still running, now as background job %ld; output in %s. "
-                   "Stop it with kill -TERM -%ld%s]", (long)pid, path, (long)pid,
+    strbuf_appendf(sb, str_get(S_M_STILL_RUNNING), (long)pid, path, (long)pid,
                    shell_wakes ? ". You will be woken when it ends" : "");
     return 1;
 }
@@ -571,6 +571,7 @@ static void runs_attend(void) {
     if (g_check) jobs_reap();   /* so that `kill -0 JOB` fails once it has ended */
     FD_ZERO(&rd);
     FD_SET(g_chld_pipe[0], &rd);
+    if (util_key_fd >= 0) FD_SET(util_key_fd, &rd);     /* (0: below maxfd) */
     tv.tv_sec = 0;
     tv.tv_usec = 100000;
     now = util_now_ms();
@@ -606,8 +607,8 @@ static void runs_attend(void) {
     if (ended) return;
 
     /* Only look for exits when the SIGCHLD pipe fired or select idled. */
-    g_check = select(maxfd + 1, &rd, NULL, NULL, &tv) <= 0;
     util_tick();
+    g_check = select(maxfd + 1, &rd, NULL, NULL, &tv) <= 0;
     if (g_check) return;
     if (FD_ISSET(g_chld_pipe[0], &rd)) {
         chld_pipe_drain();

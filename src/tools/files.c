@@ -15,6 +15,7 @@
 #include "../util.h"
 #include "../compat.h"
 #include "../strpack.h"
+#include "strpack.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -130,11 +131,9 @@ static char *target(const char *arg, tool_result_t *out, int stale)
     if (stale && stat(path, &st) == 0) {
         s = seen_find(path);
         if (s == NULL) {
-            why = "File exists but has not been read in this session. "
-                  "Read it with the read tool first.";
+            why = str_get(S_M_NOT_READ);
         } else if (s->mtime != st.st_mtime || s->size != st.st_size) {
-            why = "File changed on disk since it was last read. "
-                  "Read it again before modifying it.";
+            why = str_get(S_M_CHANGED);
         }
     }
     if (why != NULL) {
@@ -365,7 +364,7 @@ static void tool_read(const cJSON *input, const config_t *config, tool_result_t 
     char *path;
     long offset;
     long limit;
-    int fd;
+    int fd = -1;
     struct stat st;
     char *buf;
     long n;
@@ -469,7 +468,7 @@ full:
     has_more = 1;
 stop:
     if (has_more) {
-        strbuf_appendf(&res, "\n(File continues. Read more with offset=%ld.)\n",
+        strbuf_appendf(&res, str_get(S_M_FILE_GOES_ON),
                        offset + shown);
     }
     if (shown == 0 && st.st_size > 0 && !has_more) {
@@ -510,7 +509,7 @@ static void tool_write(const cJSON *input, const config_t *config, tool_result_t
     tool_result_t unused;
 
     if (arg == NULL || *arg == '\0' || content == NULL) {
-        tool_error(out, "Missing required parameters: filePath and content");
+        tool_error(out, str_get(S_M_WRITE_INPUT));
         return;
     }
     if ((path = target(arg, out, 1)) == NULL) return;
@@ -603,8 +602,7 @@ static void tool_edit(const cJSON *input, const config_t *config, tool_result_t 
     /* Either a list or one edit at the top: with both, one would be lost. */
     if (arg == NULL || *arg == '\0' || item == NULL
         || (list != NULL) == (json_str(input, "oldString") != NULL)) {
-        tool_error(out, "Missing required parameters: filePath, and edits: a list of "
-                        "{oldString, newString}");
+        tool_error(out, str_get(S_M_EDIT_INPUT));
         goto done;
     }
     if ((path = target(arg, out, 1)) == NULL || slurp(path, &file, out) != 0) goto done;
@@ -624,21 +622,19 @@ static void tool_edit(const cJSON *input, const config_t *config, tool_result_t 
         if (e->old_s == NULL || e->new_s == NULL) {
             why = "oldString and newString are required.";
         } else if ((e->old_len = strlen(e->old_s)) == 0) {
-            why = "oldString is empty. Use the write tool to create a file.";
+            why = str_get(S_M_EMPTY_OLD);
         } else if (strcmp(e->old_s, e->new_s) == 0) {
-            why = "oldString and newString are identical; nothing to change.";
+            why = str_get(S_M_SAME);
         } else {
             for (p = file.data; (p = find_bytes(p, (size_t)(end - p), e->old_s, e->old_len)) != NULL;
                  p += e->old_len) {
                 if (count++ == 0) e->hit = p;
             }
             if (count == 0) {
-                why = "oldString was not found in the file. It must match exactly, "
-                      "including whitespace and indentation. Read the file again.";
+                why = str_get(S_M_NOT_FOUND);
             } else if (count > 1 && !json_bool(item, "replaceAll", 0)) {
                 snprintf(msg, sizeof(msg),
-                         "oldString occurs %ld times. Add surrounding lines to make it unique, "
-                         "or set replaceAll to true.", count);
+                         str_get(S_M_OCCURS), count);
                 why = msg;
             }
         }
@@ -646,7 +642,7 @@ static void tool_edit(const cJSON *input, const config_t *config, tool_result_t 
         for (key = item->child; key != NULL; key = key->next) {
             if (key->string != NULL && strncmp(key->string, "oldString", 9) == 0
                 && key->string[9] != '\0' && cJSON_IsString(key) && key->valuestring[0] != '\0') {
-                why = "Put each replacement in its own item of edits.";
+                why = str_get(S_M_EDIT_ITEMS);
             }
         }
         total += count;
@@ -669,8 +665,7 @@ static void tool_edit(const cJSON *input, const config_t *config, tool_result_t 
         }
         if (e == NULL) break;
         if (e->hit < p) {
-            sprintf(msg, "No edit was applied. edits[%d] and edits[%d] overlap. "
-                    "Merge them into one edit.", (int)(last - edits), (int)(e - edits));
+            sprintf(msg, str_get(S_M_OVERLAP), (int)(last - edits), (int)(e - edits));
             strbuf_appends(&bad, msg);
             break;
         }

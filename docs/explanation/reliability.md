@@ -23,7 +23,9 @@ several requests, and the tools run in between. If the turn fails
 (network error after retries, API error, refusal, Ctrl-C):
 
 - **No tool has run yet:** the whole turn is forgotten, as if you had
-  not sent the message. Sending it again is always safe.
+  not sent the message. Sending it again is always safe. If you had
+  sent another message while the model worked, that starts the next turn,
+  and the dropped one goes with it (not after a refusal).
 - **Tools have run:** their results stay in the conversation, because
   the files have changed and the model must know. A last reply from
   the model that was not answered is dropped. Your next message is

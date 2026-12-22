@@ -173,8 +173,9 @@ static void md_gap(md_state_t *st)
     if (!st->started) {
         st->started = 1;
         if (!spinner_clear() && !spinner_blank() && st->gap) putchar('\n');
-    } else if (st->blank) {
-        putchar('\n');
+    } else {
+        spinner_lift();
+        if (st->blank) putchar('\n');
     }
     st->blank = 0;
 }
@@ -191,6 +192,7 @@ static void md_flush(md_state_t *st)
         st->pgap = 0;
         md_gap(st);
     }
+    spinner_lift();             /* (above the first line md_gap did it) */
     if (st->out.len > 0) {
         fwrite(st->out.data, 1, st->out.len, stdout);
         st->out.len = 0;
@@ -818,7 +820,6 @@ static void md_line(md_state_t *st, const char *t, int len)
         if (st->started) st->blank = 1;
         if (k == K_BLANK) md_reset_fmt(st);
     } else if (k == K_FENCE) {
-        md_gap(st);
         md_fence_open(st, t, len);
     } else if (k == K_TABLE) {
         md_table_add(st, t, len);
@@ -840,6 +841,8 @@ static struct {
     int open;
     int color;
     int plain_col;          /* plain mode: the last byte out was not a newline */
+    int plain_nl;           /* blank lines not printed yet: the next text does it */
+    int plain_rows;         /* rows of a line still arriving were printed, each on its own */
 } g_md;
 
 /*
@@ -876,9 +879,44 @@ static void md_append_clean(strbuf_t *sb, const char *text, size_t len)
 static void md_plain_out(const char *s, size_t n)
 {
     if (n == 0) return;
+    if (n == 1 && *s == '\n' && !g_md.plain_col) {
+        g_md.plain_nl++;
+        return;
+    }
     md_gap(&g_md.st);
+    for (; g_md.plain_nl > 0; g_md.plain_nl--) putchar('\n');
     term_safe_n(s, n);
     g_md.plain_col = s[n - 1] != '\n';
+}
+
+/*
+ * The spinner and the prompt below need a line of their own, so the rows that
+ * the line p[0..n) fills are printed as lines, broken at a space if there is
+ * one. Returns the bytes used: what is left is shorter than a row.
+ */
+static size_t md_plain_rows(const char *p, size_t n)
+{
+    size_t done = 0;
+    size_t cut;
+    size_t i;
+    int w = term_width();
+    int col;
+    int len;
+
+    for (;; done = cut) {
+        for (i = cut = done, col = 0; i < n; i += (size_t)len) {
+            if (p[i] == ' ' && i > done && p[i - 1] != ' ') cut = i;
+            col += term_cp_width(term_utf8_next(p + i, n - i, &len));
+            if (p[i] == '\t') col += 8;
+            if (col > w && i > done) break;
+        }
+        if (i >= n) return done;
+        i = cut > done ? cut : i;
+        md_plain_out(p + done, i - done);
+        md_plain_out("\n", 1);
+        g_md.plain_rows = 1;
+        cut = i + (cut > done);
+    }
 }
 
 /*
@@ -891,9 +929,13 @@ static void md_plain_partial(void)
     size_t n = g_md.pend.len;
 
     if (n < (size_t)g_md.st.width) return;
-    while (n > 0 && p[n - 1] != ' ' && p[n - 1] != '\t') n--;
+    if (spinner_bottom != NULL) {
+        n = md_plain_rows(p, n);
+    } else {
+        while (n > 0 && p[n - 1] != ' ' && p[n - 1] != '\t') n--;
+        md_plain_out(p, n);
+    }
     if (n == 0) return;
-    md_plain_out(p, n);
     memmove(g_md.pend.data, p + n, g_md.pend.len - n + 1);
     g_md.pend.len -= n;
 }
@@ -911,7 +953,10 @@ static void md_stream_pump(void)
         if (g_md.color) {
             md_line(&g_md.st, p + done, (int)n);
         } else {
-            md_plain_out(p + done, n + 1);
+            size_t k = g_md.plain_rows ? md_plain_rows(p + done, n) : 0;
+
+            if (k < n || !g_md.plain_rows) md_plain_out(p + done + k, n + 1 - k);
+            g_md.plain_rows = 0;
         }
         done += n + 1;
     }
@@ -949,6 +994,7 @@ void md_stream_feed(const char *text, size_t len)
         strbuf_append(&g_md.pend, text, len);
     }
     md_stream_pump();
+    spinner_tick();             /* below the new lines again, in the same write */
     fflush(stdout);
 }
 
@@ -963,7 +1009,10 @@ void md_stream_end(void)
     } else {
         md_plain_out(g_md.pend.data, g_md.pend.len);
         if (g_md.plain_col) putchar('\n');
+        if (g_md.plain_nl > 0) md_gap(&g_md.st);
+        for (; g_md.plain_nl > 0; g_md.plain_nl--) putchar('\n');
     }
+    spinner_tick();
     fflush(stdout);
     strbuf_free(&g_md.pend);
     strbuf_free(&g_md.st.tbl);

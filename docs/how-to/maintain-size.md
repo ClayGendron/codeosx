@@ -26,11 +26,11 @@ configuration give wrong numbers.
 
 ## Where the bytes are
 
-On arm64 (123,624 bytes): about 75 KB of code, 10 KB of C strings,
-9 KB of constant tables, and the rest is Mach-O structure, the dynamic
+On arm64 (123,672 bytes): about 80 KB of code, 7 KB of C strings,
+14 KB of constant tables, and the rest is Mach-O structure, the dynamic
 symbol stubs and the code signature. The packed strings
-(`src/strpack.c`) hold the system prompt, tool descriptions and help
-text.
+(`src/strpack.c`) hold the system prompt, tool descriptions, help
+text and long messages.
 
 ## What already keeps it small
 
@@ -38,7 +38,7 @@ The Makefile builds with `-Oz` (else `-Os`), link-time optimisation on
 macOS, `-ffunction-sections -fdata-sections` with dead stripping, no
 unwind tables, no stack protector, no exported symbols, no
 function-starts table, no lazy binding, one data segment that also holds
-the constant tables, LLVM options that prefer small code, and `strip`.
+the constant tables, LLVM and GCC options that prefer small code, and `strip`.
 Long strings are packed by `scripts/strpack.py`. TLS is the system's or pqpipe's, so no
 TLS library is linked in. See [Build](../reference/build.md).
 
