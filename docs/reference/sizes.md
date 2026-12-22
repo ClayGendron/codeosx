@@ -1,6 +1,6 @@
 # Sizes
 
-Measured on 21 December 2026 on a Mac with Apple silicon, macOS
+Measured on 22 December 2026 on a Mac with Apple silicon, macOS
 27.3, Apple clang 21.0.0 (clang-2100.5.3.3), macOS 27.3 SDK, from the
 current tree, except where a line gives another date.
 
@@ -9,10 +9,10 @@ current tree, except where a line gives another date.
 | Build | Bytes |
 |---|---|
 | `make` on Apple silicon (arm64) | 123,624 |
-| `make release`, arm64 slice (macOS 11 and later) | 123,336 |
+| `make release`, arm64 slice (macOS 11 and later) | 123,344 |
 | `make release`, x86_64 slice (macOS 10.13 and later) | 114,920 |
 | `make CC=gcc-16` on Apple silicon (Homebrew GCC) | 122,808 |
-| Linux arm64, GCC 13.3 (Ubuntu 24.04) | 114,824 |
+| Linux arm64, GCC 13.3 (Ubuntu 24.04) | 118,776 |
 | Linux arm64, clang 18.1 (Ubuntu 24.04), 13 December | 102,160 |
 | Linux x86_64, GCC 13.3 (cross-compiled, not run), 13 December | 119,512 |
 | Limit for every single-architecture build | under 131,072 (128 KiB) |
@@ -25,12 +25,12 @@ Sections of the arm64 `make` build (`size -m build/codeosx`):
 
 | Section | Bytes |
 |---|---|
-| `__text` (code) | 75,112 |
-| `__cstring` (C strings) | 10,884 |
-| `__data` (constant tables, packed strings, data) | 9,912 |
+| `__text` (code) | 76,252 |
+| `__cstring` (C strings) | 10,893 |
+| `__data` (constant tables, packed strings, data) | 10,800 |
 | `__stubs` (calls into system libraries) | 1,620 |
 | `__got` (their addresses) | 1,136 |
-| `__bss` (zeroed at start, not in the file) | 22,488 |
+| `__bss` (zeroed at start, not in the file) | 23,864 |
 
 ## Libraries
 

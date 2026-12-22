@@ -91,11 +91,6 @@ static int read_input(strbuf_t *out)
 /* /model, /effort                                                     */
 /* ------------------------------------------------------------------ */
 
-static const char *const MODELS[] = {
-    "claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2",
-    "claude-sonnet-5-5", "claude-haiku-5-5", NULL
-};
-
 /* Index of s in list, or the list's length if it is not there. */
 static int find(const char *const *list, const char *s)
 {
@@ -122,8 +117,10 @@ static const char *pick(const char *const *list, const char *cur, const char *wh
     int c;
 
     for (i = 0; list[i] != NULL; i++) {
-        printf("  %s%d. %s%s%s\n", i == k ? term_c(C_BOLD) : "", i + 1, list[i],
-               i == k ? "  (current)" : "", i == k ? term_c(C_RESET) : "");
+        printf("  %s%d. ", i == k ? term_c(C_BOLD) : "", i + 1);
+        if (list == config_models) printf("%-8.*s", config_name_len(list[i]), list[i] + 7);
+        printf("%s%s%s\n", list[i], i == k ? "  (current)" : "",
+               i == k ? term_c(C_RESET) : "");
     }
     snprintf(line, sizeof(line), "\n%s number or name (Enter keeps %s): ", what, keeps);
     term_wrap(stdout, line, 0);
@@ -172,14 +169,16 @@ static void model_command(agent_t *ag, const char *arg)
                "chat, then /model.", "", "");
         return;
     }
-    if (*arg == '\0' && (arg = pick(MODELS, model, "Model", model, buf, sizeof(buf))) == NULL) {
+    if (*arg == '\0'
+        && (arg = pick(config_models, model, "Model", model, buf, sizeof(buf))) == NULL) {
         return;
     }
-    name = by_number(MODELS, arg);
+    name = by_number(config_models, arg);
     if (name == arg && arg[strspn(arg, "0123456789")] == '\0') {
         say(0, "There is no model %s in the list.", arg, "");
         return;
     }
+    if (config_model(name) != NULL) name = config_model(name);
     for (i = 0; name[i] > ' ' && (unsigned char)name[i] < 0x7f; i++) {
     }
     if (name[i] != '\0' || i == 0 || i >= MAX_MODEL_LEN || name[0] == '/') {
@@ -190,7 +189,7 @@ static void model_command(agent_t *ag, const char *arg)
         say(0, "Could not change the model (out of memory).", "", "");
         return;
     }
-    say(0, "Model: %s%s", name, MODELS[find(MODELS, name)] == NULL
+    say(0, "Model: %s%s", name, config_models[find(config_models, name)] == NULL
         ? "  (not in the list; the first request will tell if it exists)" : "");
 }
 
@@ -246,7 +245,8 @@ static void status_command(agent_t *ag)
     snprintf(out, sizeof(out), "  Version   %s\n  Model     %s%s\n  Effort    %s%s\n"
              "  Folder    %s\n  Tokens    %ld in (%ld from cache), %ld out\n"
              "  API key   %s\n  TLS       %s\n",
-             CODEOSX_VERSION, c->model, c->fallbacks ? "  (server-side fallback on)" : "",
+             CODEOSX_VERSION, c->model,
+             strstr(ag->beta, "fallback") != NULL ? "  (server-side fallback on)" : "",
              c->effort[0] != '\0' ? c->effort : "default",
              agent_takes_effort(ag) ? "" : "  (not sent: this model has none)", cwd,
              ag->usage_in, ag->usage_cache_read, ag->usage_out,
@@ -264,28 +264,29 @@ static void print_help(void)
 
 /*
  * !COMMAND: run it the way the model's shell tool does, shown the same way,
- * and keep the command and its output for the next message.
+ * and add the command and its output to pending. Returns 1 if they are to be
+ * sent now, 0 if the user stopped it: then they go with the next message.
  */
-static void shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
+static int shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
 {
     cJSON *input = cJSON_CreateObject();
     tool_result_t res;
     double t0;
+    int stopped;
 
     while (*cmd == ' ') cmd++;
     if (input == NULL || cJSON_AddStringToObject(input, "command", cmd) == NULL) {
         cJSON_Delete(input);
         fprintf(stderr, "Error: out of memory\n");
-        return;
+        return 0;
     }
     tool_result_init(&res);
     term_echo(0);               /* keys typed now wait for the next prompt */
     tool_display_reset();
     tool_display_start("bash", input, 0);
     t0 = util_now_ms();
-    shell_by_user = 1;
     registry_execute("bash", input, ag->config, &res);
-    shell_by_user = 0;
+    stopped = util_interrupted();
     res.by_user = 1;
     tool_display_end("bash", input, &res, (util_now_ms() - t0) / 1000.0);
     util_clear_interrupt();
@@ -296,6 +297,7 @@ static void shell_command(agent_t *ag, const char *cmd, strbuf_t *pending)
     strbuf_appends(pending, "\n</user-shell-command>\n\n");
     tool_result_free(&res);
     cJSON_Delete(input);
+    return !stopped;
 }
 
 /*
@@ -402,7 +404,7 @@ int repl_run_interactive(config_t *config)
 {
     agent_t ag;
     strbuf_t line;
-    strbuf_t pending;               /* !COMMAND output, ended jobs: for the next message */
+    strbuf_t pending;               /* !COMMAND output, ended jobs: start the next message */
     int r;
     int gap;                        /* a blank line is due before the prompt */
     int ctrl_c = 0;
@@ -493,11 +495,10 @@ int repl_run_interactive(config_t *config)
         if (line.data[0] == '!' && (!box || lineedit_shell)) {
             if (line.data[strspn(line.data + 1, " \t") + 1] == '\0') {
                 say(0, "\nType a command after !, for example !ls", "", "");
-            } else {
-                shell_command(&ag, line.data + 1, &pending);
+                continue;
             }
-            util_clear_interrupt();
-            continue;
+            if (!shell_command(&ag, line.data + 1, &pending)) continue;
+            line.data[line.len = 0] = '\0';     /* its output is the message */
         }
         job_news(&pending);
 send:

@@ -7,26 +7,26 @@ code. Every file builds with GCC 2.95 through current clang.
 
 | File | Lines | What it does |
 |---|---|---|
-| `main.c` | 78 | Options, setup, exit status. |
-| `repl.c` | 554 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
+| `main.c` | 114 | Options, setup, exit status. |
+| `repl.c` | 550 | The interactive session: banner, slash commands, `!COMMAND`, one-shot mode (`-p`). |
 | `lineedit.c` | 1004 | The prompt: a small line editor (keys, history, multi-line input, bracketed paste). |
 | `spinner.c` | 163 | The spinner while waiting. |
-| `markdown.c` | 982 | Markdown output, for a whole reply or streamed a line at a time. |
+| `markdown.c` | 986 | Markdown output, for a whole reply or streamed a line at a time. |
 | `syntax.c` | 861 | Syntax highlighting for fenced code blocks, a line at a time, from one table-driven lexer. |
 | `term.c` | 385 | The terminal: colour on or off, width, raw keys, safe printing of untrusted text. |
-| `tool_display.c` | 953 | Tool call lines, command output, diffs. |
-| `agent.c` | 837 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
+| `tool_display.c` | 958 | Tool call lines, command output, diffs. |
+| `agent.c` | 906 | The conversation loop: request, text and tool calls, results, repeat. System prompt, model flags, rollback. |
 | `api.c` | 231 | The Messages API request: headers, retries with backoff, error messages. |
 | `msgstream.c` | 381 | Rebuilds the whole message from streamed events and passes text on as it arrives. |
 | `sse.c` | 94 | Server-sent events parser. |
 | `http.c` | 431 | HTTP/1.1 POST with strict parsing: chunked, Content-Length and until-close bodies; keep-alive. |
 | `net.c` | 1403 | Connections with timeouts and Ctrl-C: plain TCP, SecureTransport, Network.framework, pqpipe. |
 | `apikey.c` | 228 | The API key: environment, key file, asking once, `--logout`. |
-| `config.c` | 177 | Environment variables. Defaults are in `config.h`, with the version. |
-| `util.c` | 328 | Ctrl-C flag, time, the growable `strbuf_t`, JSON helpers. |
+| `config.c` | 203 | Environment variables. Defaults are in `config.h`, with the version. |
+| `util.c` | 335 | Ctrl-C flag, time, the growable `strbuf_t`, JSON helpers. |
 | `cJSON.c` | 503 | A small JSON reader and writer with the cJSON API. Numbers keep their source text. |
 | `compat.h` | | Portability rules and shims for Mac OS X 10.0. |
-| `strings.txt` | 200 | The long strings: system prompt, tool descriptions and schemas, usage, help, logo. |
+| `strings.txt` | 221 | The long strings: system prompt, tool descriptions and schemas, usage, help, logo. |
 | `strpack.c`, `strpack.h` | | Generated from `strings.txt` by `scripts/strpack.py`. Do not edit. |
 
 ## Tools (`src/tools/`)

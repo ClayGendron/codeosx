@@ -2,29 +2,46 @@
 
 ## The model
 
-The default is `claude-opus-5-5`. To use another one for every session:
+There are four, by name. Each name means the newest model of that
+family, which is built into CodeOSX:
+
+| Name | Model | Good for |
+|---|---|---|
+| `fable` | `claude-fable-5-2` | The hardest work; the most capable and the most expensive |
+| `opus` | `claude-opus-5-6` | Most work (the default) |
+| `sonnet` | `claude-sonnet-5-6` | Faster and cheaper, for well-described tasks |
+| `haiku` | `claude-haiku-5-5` | The fastest and cheapest, for small tasks |
+
+For one run, with or without `-p`:
 
 ```
-$ export CODEOSX_MODEL=claude-sonnet-5-5
+$ codeosx -m haiku -p "What does main.c do?"
+```
+
+For every session:
+
+```
+$ export CODEOSX_MODEL=sonnet
 ```
 
 Or pick one at the start of a chat:
 
 ```
 > /model
-  1. claude-opus-5-5  (current)
-  2. claude-fable-5-2
-  3. claude-mythos-5-2
-  4. claude-sonnet-5-5
-  5. claude-haiku-5-5
+  1. fable   claude-fable-5-2
+  2. opus    claude-opus-5-6  (current)
+  3. sonnet  claude-sonnet-5-6
+  4. haiku   claude-haiku-5-5
 
-Model number or name (Enter keeps claude-opus-5-5): 4
-Model: claude-sonnet-5-5
+Model number or name (Enter keeps claude-opus-5-6): 3
+Model: claude-sonnet-5-6
 ```
 
-`/model 4` and `/model claude-sonnet-5-5` do the same in one step. A
-name that is not in the list is accepted (`/model claude-opus-4-8`);
-the first request tells whether the API knows it.
+`/model 3` and `/model sonnet` do the same in one step.
+
+`/model` and `CODEOSX_MODEL` also take the full id of any other model
+(`/model claude-opus-4-8`); the first request tells whether the API
+knows it. `-m` takes the four names only.
 
 The model can only change before the first message of a chat, because
 the conversation so far belongs to the model that wrote it. To change

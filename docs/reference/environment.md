@@ -10,10 +10,9 @@ variables, read once at startup (`src/config.c`, `src/apikey.c`,
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | (unset) | one word of printable ASCII, 10 to 511 characters | The API key. Used first and never saved. If unset, CodeOSX uses the saved key, or asks for one. See [Set up your API key](../how-to/set-up-api-key.md). |
 | `CODEOSX_KEY_FILE` | `~/.codeosx/api_key` | a path | Where the key is saved and read. CodeOSX creates `~/.codeosx/` (mode 0700) for the default path only; for another path the directory must exist. |
-| `CODEOSX_MODEL` | `claude-opus-5-5` | one word of printable ASCII | The model. `/model` changes it at the start of a chat. |
+| `CODEOSX_MODEL` | `opus` | `fable`, `opus`, `sonnet`, `haiku`, or a full model id (one word of printable ASCII) | The model. A name means the [newest model](interactive.md#commands) of that family. `-m` is used instead if given, and `/model` changes it at the start of a chat. |
 | `CODEOSX_EFFORT` | `high` | `low`, `medium`, `high`, `xhigh`, `max`, `default` | Sent as `output_config.effort`. `default` sends none, which leaves it to the API. Not sent to models that take none. |
 | `CODEOSX_MAX_TOKENS` | `64000` (`16000` with `CODEOSX_STREAM=0`) | 1 to 128000 | `max_tokens` for each response. |
-| `CODEOSX_MAX_ITERATIONS` | `50` | 1 to 10000 | Requests per message before CodeOSX stops and says so. |
 | `CODEOSX_MAX_RETRIES` | `4` | 0 to 20 | Retries for one request after an overload, rate limit, server or network error. |
 | `CODEOSX_TIMEOUT` | `600` | 5 to 86400 | Seconds without a byte from the server before a request fails. Connecting has its own fixed 30-second limit. |
 | `CODEOSX_BASH_WAIT` | `60` | 1 to 86400 | Seconds a shell command (also a `!COMMAND`) runs before it goes on as a [background job](tools.md#background-jobs). |
@@ -64,7 +63,7 @@ along with everything else in CodeOSX's environment:
 | `PAGER` | `cat` | A pager would wait for keys that never come. |
 | `GIT_PAGER` | `cat` | The same for git. |
 | `GIT_TERMINAL_PROMPT` | `0` | git fails instead of asking for a password. |
-| `CODEOSX_SUB_AGENT` | `1` | A CodeOSX that finds it set is a [sub agent](tools.md#sub-agents): its system prompt does not tell it how to start more, and its own jobs get half a second instead of one to stop. |
+| `CODEOSX_SUB_AGENT` | `1` | A CodeOSX that finds it set is a [sub agent](tools.md#sub-agents): its system prompt leaves out how CodeOSX works and how to start more, and its own jobs get half a second instead of one to stop. |
 
 Because commands inherit the environment, a command can read
 `ANTHROPIC_API_KEY` if you set it. See

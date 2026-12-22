@@ -15,14 +15,13 @@ unset), CodeOSX reads a plain line after `> ` instead.
 Commands:
   /help             Show this help
   /clear            Clear the screen and start a new conversation
-  /model [NAME]     Choose the model (at the start of a chat)
+  /model [NAME]     Choose fable, opus, sonnet or haiku (at the start of a chat)
   /effort [LEVEL]   How hard the model thinks: low, medium, high, xhigh, max
   /show             Show all the output of the last tool call
   /status           Model, effort, folder, and tokens used so far
   /quit             Exit
 
-  !COMMAND          Run a shell command; the model sees the output with
-                    your next message
+  !COMMAND          Run a shell command and send its output to the model
 
 Keys:
   Send the message:                        Enter
@@ -46,9 +45,9 @@ does not. Any other line starting with `/` prints `Unknown command. Type /help.`
 | Command | What it does |
 |---|---|
 | `/help` | Prints the text above. |
-| `/clear` | Starts a new conversation: forgets the messages, the files read (so they must be read again before an edit) and any pending `!COMMAND` output, and stops background jobs. On a terminal it pushes the screen up into the scrollback and shows the banner at the top; nothing is erased. Without a terminal it prints `Conversation cleared.` |
+| `/clear` | Starts a new conversation: forgets the messages, the files read (so they must be read again before an edit) and any `!COMMAND` output not sent yet, and stops background jobs. On a terminal it pushes the screen up into the scrollback and shows the banner at the top; nothing is erased. Without a terminal it prints `Conversation cleared.` |
 | `/model` | Lists the models, numbered, with the current one marked `(current)`, and asks for a number or a name. Enter alone keeps the current model. |
-| `/model NAME` | Uses model `NAME`, or the model with that number in the list (1 to 5). A name not in the list is accepted if it is one word without spaces that does not start with `/`; the first request then tells whether it exists. Only at the start of a chat: after the first message it prints `The model is chosen at the start of a chat. Type /clear to start a new chat, then /model.` |
+| `/model NAME` | Uses model `NAME`, or the model with that number in the list (1 to 4). `NAME` is `fable`, `opus`, `sonnet` or `haiku`, in upper or lower case. A full model id is accepted too, if it is one word without spaces that does not start with `/`; for one that is not in the list, the first request tells whether it exists. Only at the start of a chat: after the first message it prints `The model is chosen at the start of a chat. Type /clear to start a new chat, then /model.` |
 | `/effort` | Lists the effort levels and asks for a number or a name. |
 | `/effort LEVEL` | Sets the effort to `low`, `medium`, `high`, `xhigh` or `max`, by name or number, at any time. `default` sends no effort, which leaves it to the API. In the middle of a chat, the next request cannot use the prompt cache, so it costs more; CodeOSX says so. For a model that takes no effort setting, it says that the level is not sent. |
 | `/show` | Prints the last tool call (the model's, or your own `!COMMAND`) again with its whole output, diff or file: no lines left out, no line cut, up to 512 KB. `ask` does not count. After `/clear`, or before the first call: `No tool call to show yet.` |
@@ -58,19 +57,18 @@ does not. Any other line starting with `/` prints `Unknown command. Type /help.`
 
 The model list:
 
-| # | Model |
-|---|---|
-| 1 | `claude-opus-5-5` (the default) |
-| 2 | `claude-fable-5-2` |
-| 3 | `claude-mythos-5-2` |
-| 4 | `claude-sonnet-5-5` |
-| 5 | `claude-haiku-5-5` |
+| # | Name | Model |
+|---|---|---|
+| 1 | `fable` | `claude-fable-5-2` |
+| 2 | `opus` | `claude-opus-5-6` (the default) |
+| 3 | `sonnet` | `claude-sonnet-5-6` |
+| 4 | `haiku` | `claude-haiku-5-5` |
 
 ### `/status`
 
 ```
   Version   0.1.0-dev
-  Model     claude-opus-5-5  (server-side fallback on)
+  Model     claude-opus-5-6  (server-side fallback on)
   Effort    high
   Folder    /Users/you/project
   Tokens    0 in (0 from cache), 0 out
@@ -78,7 +76,8 @@ The model list:
   TLS       system, TLS 1.3 (Network.framework)
 ```
 
-- `Model` says `(server-side fallback on)` unless `CODEOSX_FALLBACKS=0`.
+- `Model` says `(server-side fallback on)` if the model has it (`haiku` does
+  not), unless `CODEOSX_FALLBACKS=0`.
 - `Effort` is `default` when none is sent, with `(not sent: this model
   has none)` for models that take no effort setting.
 - `Tokens` counts input (including cache reads and writes) and output
@@ -95,9 +94,10 @@ the start of the line, or Ctrl-C, makes it a message again. The prompt
 decides: text after `>` is sent to the model even if it starts with
 `!` (when you delete what was before it, say). The command is run
 the same way the model's `bash` tool does (same shell and output
-limits, and in the background after 60 seconds), and shown the same way. Nothing is sent yet: the
-command and its output are kept and sent with your next message,
-wrapped as:
+limits), and shown the same way.
+
+When it ends, the command and its output are sent to the model as a
+message, and the model answers:
 
 ```
 <user-shell-command>
@@ -107,8 +107,15 @@ OUTPUT
 </user-shell-command>
 ```
 
-A `!` alone prints `Type a command after !, for example !ls`. `/clear`
-drops output that was not sent yet.
+- A command that still runs after 60 seconds (`CODEOSX_BASH_WAIT`) goes on
+  as a [background job](tools.md#background-jobs). The model gets the
+  output so far at once, and is woken when the job ends.
+- Ctrl-C stops the command, and nothing is sent. The command and its
+  output so far go along with your next message.
+- If the request fails, or you interrupt the model, they go along with
+  your next message too. `/clear` drops them.
+
+A `!` alone prints `Type a command after !, for example !ls`.
 
 ## Keys at the prompt
 

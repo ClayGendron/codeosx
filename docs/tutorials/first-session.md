@@ -124,7 +124,7 @@ Type `/status`:
 > /status
 
   Version   0.1.0-dev
-  Model     claude-opus-5-5  (server-side fallback on)
+  Model     claude-opus-5-6  (server-side fallback on)
   Effort    high
   Folder    /Users/you/hello
   Tokens    3712 in (0 from cache), 96 out

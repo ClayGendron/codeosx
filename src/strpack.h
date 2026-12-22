@@ -12,7 +12,7 @@
 #define S_ASK_DESC 8
 #define S_ASK_SCHEMA 9
 #define S_PROMPT 10
-#define S_SUB_AGENT 11
+#define S_ABOUT 11
 #define S_HELP_CMDS 12
 #define S_HELP_KEYS 13
 #define S_HELP_KEYS2 14
@@ -20,7 +20,7 @@
 #define S_USAGE 16
 #define S_ENVHELP 17
 #define S_PQPIPE_HELP 18
-#define STRPACK_MAX 2519
+#define STRPACK_MAX 2868
 /* The string with this index, unpacked into one of 4 rotating buffers. */
 const char *str_get(int id);
 #endif

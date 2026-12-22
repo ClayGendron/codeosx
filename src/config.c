@@ -4,11 +4,10 @@
  * Environment variables:
  *   ANTHROPIC_API_KEY        used first; otherwise a saved key, or ask (apikey.c)
  *   CODEOSX_KEY_FILE         save the key in this file instead of the default store
- *   CODEOSX_MODEL            default claude-opus-5-5
+ *   CODEOSX_MODEL            default opus: fable, opus, sonnet, haiku, or a model id
  *   CODEOSX_MAX_TOKENS       default 64000 (16000 with CODEOSX_STREAM=0)
  *   CODEOSX_EFFORT           default high: low, medium, high, xhigh, max, or
  *                            "default" to leave it to the API
- *   CODEOSX_MAX_ITERATIONS   default 50 (tool-use rounds per message)
  *   CODEOSX_MAX_RETRIES      default 4
  *   CODEOSX_TIMEOUT          default 600 (seconds of server silence before giving up)
  *   CODEOSX_BASH_WAIT        default 60 (seconds until a command goes on in the background)
@@ -37,8 +36,33 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 const char *const config_efforts[] = { "low", "medium", "high", "xhigh", "max", NULL };
+
+/* One of each family, its newest: the only place that says which that is. */
+const char *const config_models[] = {
+    "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", NULL
+};
+
+int config_name_len(const char *id)
+{
+    return (int)strcspn(id + 7, "-");
+}
+
+const char *config_model(const char *name)
+{
+    size_t n = strlen(name);
+    int i;
+
+    for (i = 0; config_models[i] != NULL; i++) {
+        if ((size_t)config_name_len(config_models[i]) == n
+            && strncasecmp(config_models[i] + 7, name, n) == 0) {
+            break;
+        }
+    }
+    return config_models[i];
+}
 
 /* Printable ASCII, no spaces/control characters (no header injection). */
 static int is_token(const char *s)
@@ -139,6 +163,7 @@ int config_load(config_t *c)
     }
     c->api_port = (int)env_int("API_PORT", c->use_https ? 443 : 80, 1, 65535);
     if (env_str("MODEL", DEFAULT_MODEL, c->model, sizeof(c->model)) != 0) return -1;
+    if ((v = config_model(c->model)) != NULL) strcpy(c->model, v);
     c->stream = (int)env_int("STREAM", 1, 0, 1);
     c->max_tokens = (int)env_int("MAX_TOKENS", c->stream ? DEFAULT_MAX_TOKENS
                                  : DEFAULT_MAX_TOKENS_JSON, 1, 128000);
@@ -148,7 +173,6 @@ int config_load(config_t *c)
                         "or default.\n");
         return -1;
     }
-    c->max_iterations = (int)env_int("MAX_ITERATIONS", DEFAULT_MAX_ITERATIONS, 1, 10000);
     c->max_retries = (int)env_int("MAX_RETRIES", DEFAULT_MAX_RETRIES, 0, 20);
     c->timeout_s = (int)env_int("TIMEOUT", DEFAULT_TIMEOUT_S, 5, 86400);
     c->bash_wait_s = (int)env_int("BASH_WAIT", DEFAULT_BASH_WAIT_S, 1, 86400);

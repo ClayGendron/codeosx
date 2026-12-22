@@ -20,6 +20,73 @@
 
 ---
 
+## 2026-12-22: No limit on tool calls
+
+**Decision**: A turn goes on until a reply has no tool calls. `CODEOSX_MAX_ITERATIONS` (50 rounds) is
+gone.
+**Rationale**: Long work was cut off in the middle, and the only answer was to type `continue`. The
+user sees every call and can press Ctrl-C.
+**Alternatives Considered**: A higher limit, or a limit only for `-p`: both cut off real work sooner
+or later.
+**Trade-offs**: A `-p` run that goes in circles costs tokens until somebody stops it. A turn can now
+be summarised many times, so messages before a summary are freed during the turn too, once a tool has
+run (from then on no rollback goes back past it).
+**Testing**: `no_limit_on_tool_calls`, `compaction_twice_in_one_turn`
+**Status**: Active
+
+---
+
+## 2026-12-22: A `!COMMAND` is a message to the model
+
+**Decision**: When a `!COMMAND` ends, the command and its output are sent as a message and the model
+answers. After 60 seconds it becomes a background job like the model's own: the model is told at once,
+and woken when the job ends. A command stopped with Ctrl-C sends nothing until the next message.
+**Rationale**: The user runs a command in the chat so that the model sees it; typing a second message
+to have it read was a step too many. With one rule for all jobs, who started one need not be kept.
+**Alternatives Considered**: Keeping the output for the next message (as it was until now); a second
+prefix for commands the model should not answer (another window does that).
+**Trade-offs**: Every `!COMMAND` costs a request.
+**Testing**: `pty_shell_command_starts_a_turn`, `pty_stopped_shell_command_starts_no_turn`,
+`effort_status_and_shell_commands`
+**Status**: Active
+
+---
+
+## 2026-12-22: The system prompt says how CodeOSX works
+
+**Decision**: A last section of the system prompt, `ABOUT` in `src/strings.txt`, tells the model what
+the user sees of its work, which commands and keys they have, that the conversation is not saved, and
+that it can run `codeosx --help` to learn more. Sub agents do not get it.
+**Rationale**: The model cannot see the program around it, so it guessed when asked how to change the
+model or see a whole output. It names commands and leaves details to `/help` and `codeosx --help`, which
+cannot go out of date. A sub agent has no user who types.
+**Alternatives Considered**: The whole `/help` and `--help` texts (2 KB more in every request, mostly
+unused); a tool or a file with the manual (nothing to install is a goal).
+**Trade-offs**: About 1,100 characters more in every request, read from the prompt cache.
+**Testing**: `system_prompt_describes_this_computer` (also that the commands named exist)
+**Status**: Active
+
+---
+
+## 2026-12-22: Four models, by name, built in
+
+**Decision**: CodeOSX offers `fable`, `opus`, `sonnet` and `haiku`. Each means the newest model of that
+family, and the ids are in one list in the source (`config_models`). `-m` takes these names only;
+`/model` and `CODEOSX_MODEL` take full model ids too. The default is `opus`.
+**Rationale**: Nobody has to know version numbers, least of all a model that starts a sub agent with
+`-m haiku`: it may not know the newest ones. `-m` refuses other words before a request is made, so a
+wrong name fails at once and says what to use.
+**Alternatives Considered**: Reading the list from the Models API (a request at startup or at the
+first `/model`, and new models need their betas checked by hand anyway); only names everywhere (a
+model newer than the binary, or an older one on purpose, could not be used at all).
+**Trade-offs**: A new model needs a new CodeOSX before its name points to it. The same name can mean
+another model after an update.
+**Testing**: `model_option_takes_a_name`, `model_option_refuses_other_names`,
+`model_command_lists_the_four`
+**Status**: Active
+
+---
+
 ## 2026-12-21: A long command becomes a background job; no timeout
 
 **Decision**: A `bash` command runs in the foreground for at most 60 seconds (`CODEOSX_BASH_WAIT`),
@@ -35,8 +102,7 @@ would also stop a large download). Jobs stop with CodeOSX, so nothing is left ru
 when a job ends while the user is typing (the typed line would vanish until the turn is over).
 **The end of a job**: At an empty prompt it starts a turn, with a note that says it is not from the
 user, so the model need not wait or poll. The line editor asks every 0.3 seconds, and only while
-jobs run. The user's own `!COMMAND` jobs and those stopped with `SIGTERM` start none: the first are
-the user's business, the second were ended on purpose.
+jobs run. Those stopped with `SIGTERM` start none: they were ended on purpose.
 **Trade-offs**: One more process for each job. With `-p` or without the line editor the model has
 to wait for a job with `sleep`, and jobs still running at the end are stopped.
 **Testing**: `bash_goes_on_in_the_background_after_the_wait`,

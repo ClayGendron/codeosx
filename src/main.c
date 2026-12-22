@@ -12,6 +12,7 @@
 #include "config.h"
 #include "apikey.h"
 #include "util.h"
+#include "agent.h"
 #include "api.h"
 #include "repl.h"
 #include "strpack.h"
@@ -46,11 +47,12 @@ static void find_me(const char *prog)
 
 int main(int argc, char *argv[])
 {
-    /* In pairs: the same option, short and long; then --logout, --debug */
+    /* In pairs: the same option, short and long; then those with one name */
     static const char OPTS[] = "-v\0--version\0-h\0--help\0-y\0--yes\0-p\0--print\0"
-                               "--logout\0--debug";
+                               "-m\0--model\0--logout\0--debug\0--system-prompt";
     config_t config;
     const char *prompt = NULL;
+    const char *model = NULL;
     const char *o;
     int debug = 0;
     int i;
@@ -58,8 +60,8 @@ int main(int argc, char *argv[])
     int rc;
 
     for (i = 1; i < argc; i++) {
-        for (k = 0, o = OPTS; k < 10 && strcmp(argv[i], o) != 0; k++) o += strlen(o) + 1;
-        switch (k >> 1) {
+        for (k = 0, o = OPTS; k < 13 && strcmp(argv[i], o) != 0; k++) o += strlen(o) + 1;
+        switch (k < 13 ? k >> 1 : -1) {
         case 0:
             printf("codeosx %s\n", CODEOSX_VERSION);
             return 0;
@@ -69,8 +71,15 @@ int main(int argc, char *argv[])
         case 2:
             break;      /* --yes: tools never ask any more; still accepted */
         case 3:
+        case 4:
             if (i + 1 < argc) {
-                prompt = argv[++i];
+                o = argv[++i];
+                if (k < 8) {
+                    prompt = o;
+                } else if ((model = config_model(o)) == NULL) {
+                    fprintf(stderr, "Unknown model: %s. Use fable, opus, sonnet or haiku.\n", o);
+                    return 2;
+                }
                 break;
             }
             /* fall through */
@@ -78,9 +87,12 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Unknown option: %s\n\n", argv[i]);
             print_usage(argv[0]);
             return 2;
-        case 4:
-            if (k == 8) return apikey_forget() == 0 ? 0 : 1;
+        case 5:
+            if (k == 10) return apikey_forget() == 0 ? 0 : 1;
             debug = 1;
+            break;
+        case 6:
+            return agent_show_prompt() == 0 ? 0 : 1;
         }
     }
 
@@ -88,6 +100,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     config.debug = debug;
+    if (model != NULL) strcpy(config.model, model);     /* instead of CODEOSX_MODEL */
     find_me(argv[0]);
 
     util_install_signals();

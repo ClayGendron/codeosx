@@ -37,18 +37,22 @@ docs check compares it with `src/api.h`.
    | 2 | Context compaction (beta `compact-2026-01-12`), at `CODEOSX_COMPACT_AT` input tokens. |
    | 4 | Takes no `effort` setting. Matched as a prefix: `43` covers every `claude-3...` model. |
 
-   So `"3opus-5-5\0"` gets fallback and compaction. A model that is not
+   So `"3opus-5-6\0"` gets fallback and compaction. A model that is not
    listed gets neither, and gets `effort`.
 
-2. **The `/model` list.** To offer it in `/model`, add it to `MODELS`
-   in `src/repl.c`. The list shows five models; keep it short.
+2. **Its name.** Put its id in `config_models` in `src/config.c`, in
+   place of the older model of the same family. The name comes from the
+   id (`opus` from `claude-opus-5-6`), and `/model`, `-m` and
+   `CODEOSX_MODEL` all read this list. It holds one model of each
+   family, the newest. The older one still works by its full id, so
+   leave it in `MODEL_FLAGS`.
 
-3. **The default.** `DEFAULT_MODEL` in `src/config.h`. The docs check
-   then asks for the new default in
-   [docs/reference/environment.md](../reference/environment.md).
+3. **The default** is a name, `DEFAULT_MODEL` in `src/config.h`, so it
+   moves to the new model by itself.
 
-4. **The system prompt** (`PROMPT` in `src/strings.txt`) is the same
-   for every model.
+4. **The system prompt** (`PROMPT` and `ABOUT` in `src/strings.txt`) is
+   the same for every model. `ABOUT` names the four, in order from most
+   capable to fastest.
 
 Then build, test, and update
 [docs/reference/messages-api.md](../reference/messages-api.md#models)

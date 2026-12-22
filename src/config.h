@@ -14,11 +14,10 @@
 #define MAX_MODEL_LEN 128
 #define MAX_PATH_LEN 1024
 
-#define DEFAULT_MODEL           "claude-opus-5-5"
+#define DEFAULT_MODEL           "opus"  /* a name: see config_model() */
 #define DEFAULT_MAX_TOKENS      64000   /* streamed: long replies are fine */
 #define DEFAULT_MAX_TOKENS_JSON 16000   /* CODEOSX_STREAM=0: one blocking read */
 #define DEFAULT_EFFORT          "high"
-#define DEFAULT_MAX_ITERATIONS  50
 #define DEFAULT_MAX_RETRIES     4
 #define DEFAULT_TIMEOUT_S       600     /* idle: no bytes from the server for this long */
 #define DEFAULT_BASH_WAIT_S     60
@@ -43,7 +42,6 @@ typedef struct {
     char model[MAX_MODEL_LEN];
     int max_tokens;
     char effort[8];         /* output_config.effort; "" lets the API choose */
-    int max_iterations;
     int max_retries;
     int timeout_s;
     int bash_wait_s;
@@ -71,5 +69,14 @@ int config_effort_ok(char *e);
 
 /* The effort levels, in order (NULL-terminated). */
 extern const char *const config_efforts[];
+
+/* The ids of the models offered: the newest of each family (NULL-terminated). */
+extern const char *const config_models[];
+
+/* Length of the name in a model id on that list ("opus" in "claude-opus-5-6"). */
+int config_name_len(const char *id);
+
+/* The id of the model called name (fable, opus, sonnet, haiku), or NULL. */
+const char *config_model(const char *name);
 
 #endif /* CONFIG_H */

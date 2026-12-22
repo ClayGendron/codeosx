@@ -32,19 +32,34 @@ Nothing has been released yet. This is the state of the tree.
   processes that ignore `SIGTERM`.
 
 ### Agent and API
+- No limit on tool calls: a turn goes on until the model is done or you press Ctrl-C.
+  `CODEOSX_MAX_ITERATIONS` (50 rounds) is gone.
+- The system prompt tells the model to follow a project's AGENTS.md, CLAUDE.md or README, to
+  keep uncommitted work safe, to take instructions only from you and those files, and to say
+  what it could not check.
 - Transcript kept verbatim (thinking blocks preserved); tool results of a turn sent together.
 - `max_tokens`, `pause_turn` and `refusal` stop reasons handled; failed turns rolled back.
 - A `!COMMAND`'s output and the notes of ended jobs are kept for the next message when a turn
   fails.
+- A `!COMMAND`'s output is sent to the model as soon as the command ends, or when it moves to the
+  background after 60 seconds (then again when it ends). It used to wait for your next message;
+  it still does after Ctrl-C.
 - Retries with jittered backoff honoring `retry-after` / `x-should-retry`.
 - System prompt with OS, Mac model, processor, memory, disk space, working directory and date. It
   asks for care with risky actions (explain, then wait for an answer), for questions when the work
   is underspecified, and for short answers in basic Markdown. No colons or em dashes in it or in
-  the tool descriptions, and it asks the model to avoid them.
+  the tool descriptions, and it asks the model to avoid them. It also says how CodeOSX works (what
+  you see, `/` commands, `!`, Ctrl-C, nothing saved, `codeosx --help`), so the model can answer
+  questions about it; a sub agent does not get that part.
+- `codeosx --system-prompt` prints the system prompt and the tools (descriptions and schemas) as
+  they are sent. It needs no API key.
 - Prompt caching; server-side model fallback
   after a refusal (`CODEOSX_FALLBACKS=0` disables); a refusal names its category.
-- API version 2026-10-21 and the current models (Opus 5.5, Fable 5.2, Mythos 5.2, Sonnet 5.5,
-  Haiku 5.5): `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
+- Models by name: `fable`, `opus`, `sonnet`, `haiku`, each the newest of its family (Fable 5.2,
+  Opus 5.6, Sonnet 5.6, Haiku 5.5). `-m NAME` (`--model`) chooses one for a run, for sub agents
+  too; `/model` lists these four, and `CODEOSX_MODEL` takes the names as well as full model ids.
+  The default is now Opus 5.6 (was 5.5), which needs an organization with 30-day data retention.
+- API version 2026-10-21: `effort` sent explicitly (`CODEOSX_EFFORT`, default `high`), 64K output tokens when
   streaming, `eager_input_streaming` on every tool, no sampling parameters.
 - `-p` one-shot mode, `/clear`, `/usage`; Ctrl-C interrupts a turn.
 - `/show` prints the last tool call again with its whole output, diff or file.
@@ -103,7 +118,7 @@ Nothing has been released yet. This is the state of the tree.
 - `/effort` sets the effort level (low ... max) at any time, from a list or by name.
   `/status` shows version, model, effort, folder, tokens and where the API key comes from
   (`/usage` is now an alias). `!COMMAND` runs a shell command yourself, shown like the
-  model's, and sends the command and its output with your next message. `/help` lists the
+  model's, and sends the command and its output to the model. `/help` lists the
   keys, a label then the key. Every answer to a command sits one blank line below it.
 - `/clear` pushes the screen up into the scrollback (nothing is erased, and one blank line
   stays below the old output) and shows the logo at the top again, with an empty prompt.

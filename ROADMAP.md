@@ -391,8 +391,9 @@ Each milestone is shippable on its own and ends with green CI.
   visible.
 - **Context:** send server-side compaction (beta) so that long sessions survive with zero client
   code. Append the full `response.content` back to the transcript every time.
-- **Defaults:** `anthropic-version: 2026-10-21`. The default model is `claude-opus-5-5`, set with
-  `CODEOSX_MODEL` (`claude-sonnet-5-5` and `claude-haiku-5-5` are cheaper alternatives).
+- **Defaults:** `anthropic-version: 2026-10-21`. The default model is `opus`
+  (`claude-opus-5-6`), set with `CODEOSX_MODEL` or `-m` (`sonnet` and `haiku` are cheaper
+  alternatives).
   Streaming uses `max_tokens` 64000. Show token usage and estimated cost on `/cost`.
   *(Token usage is on `/status`; there is no `/cost`.)*
 - `-p "prompt"` one-shot mode (non-interactive, exit code reflects success). No `--resume`:

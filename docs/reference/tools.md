@@ -163,8 +163,9 @@ output and exit code.
   that turn fails or you interrupt it, the note goes along with your next
   message (so does the output of a `!COMMAND`).
 - The note waits for your next message, and starts no turn, while you have
-  typed something, when the job was your own `!COMMAND` or was stopped with
-  `SIGTERM`, and without the line editor (a pipe, `TERM=dumb`).
+  typed something, when the job was stopped with `SIGTERM`, and without the
+  line editor (a pipe, `TERM=dumb`).
+- All this holds for your own `!COMMAND` too.
 - `/clear` and the end of CodeOSX (`/quit`, the end of a `-p` run, a
   closed window, `SIGTERM`) stop all jobs, with everything they started,
   and remove their files: `SIGTERM` first, and `SIGKILL` for what is left
@@ -184,6 +185,9 @@ background job, its end wakes the model, and it stops when CodeOSX exits.
 
 - It uses the model and effort chosen in this session, the same API key
   and the same directory. It knows nothing else about the conversation.
+- With `-m` it uses another model: `fable`, `opus`, `sonnet` or `haiku`
+  (see [Options](cli.md#options)). The model is told so, and can give a
+  small job to a cheaper one.
 - `codeosx` is found even when you started it by its path: the program's
   directory is added at the end of `PATH` for commands.
 - Its output file has its tool lines, then its answer at the end.

@@ -122,7 +122,7 @@ class Mock:
         self.sock.close()
 
 
-def msg(content, stop="end_turn", model="claude-opus-5-5"):
+def msg(content, stop="end_turn", model="claude-opus-5-6"):
     return {"json": {"id": "msg_1", "type": "message", "role": "assistant",
                      "model": model, "content": content, "stop_reason": stop,
                      "usage": {"input_tokens": 10, "output_tokens": 5}}}
@@ -218,7 +218,7 @@ def plain_reply():
     h, body = req
     check(h.get("x-api-key") == "sk-test-0123456789", "api key header")
     check(h.get("anthropic-version"), "version header")
-    check(body["model"] == "claude-opus-5-5", "default model")
+    check(body["model"] == "claude-opus-5-6", "default model")
     check(body["cache_control"] == {"type": "ephemeral"}, "top-level cache_control")
     check(body["messages"] == [{"role": "user", "content": [text("hi")]}], "messages")
     check(sorted(t["name"] for t in body["tools"]) ==
@@ -290,6 +290,25 @@ def compaction_block_starts_later_requests():
 
 
 @test
+def compaction_twice_in_one_turn():
+    """What a summary replaces is freed during the turn; a request that fails
+    after that leaves the conversation as it was, from the last summary on."""
+    again = dict(COMPACT, content="Summary: more of Y.")
+    r = Run([msg([text("Hi.")]), msg([tool("bash", {"command": "echo a"}, "t1")], "tool_use"),
+             msg([COMPACT, tool("bash", {"command": "echo b"}, "t2")], "tool_use"),
+             msg([tool("bash", {"command": "echo c"}, "t3")], "tool_use"),
+             msg([again, tool("bash", {"command": "echo d"}, "t4")], "tool_use"),
+             fail("Not now."), msg([text("Fine.")])], prompt=None, stdin=b"hello\ngo\nnext\n")
+    sent = [body["messages"] for h, body in r.requests]
+    check([len(m) for m in sent] == [1, 3, 5, 2, 4, 2, 2], "lengths: %r" % [len(m) for m in sent], r)
+    check(sent[4][0]["content"][0] == COMPACT and sent[5][0]["content"][0] == again, "from the last summary", r)
+    last = sent[6][1]["content"]
+    check(sent[6][0] == sent[5][0] and last[0]["tool_use_id"] == "t4" and last[-1]["text"] == "next",
+          "kept after the failure: %r" % last, r)
+    r.cleanup()
+
+
+@test
 def empty_compaction_block_is_not_a_cut_point():
     empty = {"type": "compaction", "content": None}
     r = Run([msg([empty, text("running"), tool("bash", {"command": "true"})], "tool_use"),
@@ -301,8 +320,8 @@ def empty_compaction_block_is_not_a_cut_point():
 
 @test
 def fallback_model_is_reported():
-    r = Run([msg([text("ok")], model="claude-sonnet-5-5")])
-    check("answered by claude-sonnet-5-5" in r.out, "fallback notice", r)
+    r = Run([msg([text("ok")], model="claude-opus-5-5")])
+    check("answered by claude-opus-5-5" in r.out, "fallback notice", r)
     r.cleanup()
 
 
@@ -646,10 +665,10 @@ def server_silence_times_out():
 
 
 @test
-def iteration_limit():
-    loop = [msg([tool("bash", {"command": "true"}, "t%d" % i)], "tool_use") for i in range(5)]
-    r = Run(loop, env={"CODEOSX_MAX_ITERATIONS": "3"})
-    check(len(r.requests) == 3 and r.code != 0, "stops at limit", r)
+def no_limit_on_tool_calls():
+    loop = [msg([tool("bash", {"command": "true"}, "t%d" % i)], "tool_use") for i in range(60)]
+    r = Run(loop + [msg([text("All done.")])], timeout=60)
+    check(len(r.requests) == 61 and r.code == 0 and "All done." in r.out, "goes on to the end", r)
     r.cleanup()
 
 
@@ -950,6 +969,10 @@ def command_that_closes_its_output_can_be_moved():
     r.cleanup()
 
 
+def fail(why):
+    return {"status": 400, "json": {"type": "error", "error": {"type": "invalid_request_error", "message": why}}}
+
+
 @test
 def pty_note_outlives_a_failed_turn():
     """The end of a job and the output of a !COMMAND go along with the next
@@ -964,13 +987,12 @@ def pty_note_outlives_a_failed_turn():
         os.write(master, b"ll\r")
 
     out, reqs = run_pty_keys(
-        [msg([job(". %s/w; exit 4" % d)], "tool_use"), msg([text("Runs.")]),
-         {"status": 400, "json": {"type": "error", "error": {"type": "invalid_request_error", "message": "Nope."}}},
+        [msg([job(". %s/w; exit 4" % d)], "tool_use"), msg([text("Runs.")]), fail("Not now."), fail("Nope."),
          msg([text("Fine.")])],
-        [(b">", b"one\r"), (b"Runs.", b"!echo mine\r"), (b"| mine", wait_for_end), (b"Nope.", b"again\r"),
+        [(b">", b"one\r"), (b"Runs.", b"!echo mine\r"), (b"Not now.", wait_for_end), (b"Nope.", b"again\r"),
          (b"Fine.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
     sent = [m["content"] if isinstance(m["content"], str) else m["content"][-1].get("text", "")
-            for m in (reqs[2][1]["messages"][-1], reqs[3][1]["messages"][-1])]
+            for m in (reqs[3][1]["messages"][-1], reqs[4][1]["messages"][-1])]
     for s, last in zip(sent, ("tell", "again")):
         check(s.count("ended with exit code 4") == 1 and s.count("$ echo mine\nmine\n") == 1 and s.endswith(last),
               "with %r: %r\n%s" % (last, s, out))
@@ -994,14 +1016,14 @@ def pty_sub_agent_in_the_background():
         [msg([job("codeosx -p 'Count the files'")], "tool_use"),
          dict(msg([text("There are 3 files.")]), delay=2.5), msg([text("Started.")]),
          msg([tool("bash", {"command": "tail -n 5 /tmp/codeosx-$PPID-1.log"})], "tool_use"), msg([text("All done.")])],
-        [(b">", b"/model claude-sonnet-5-5\r"), (b"claude-sonnet-5-5", b"/effort low\r"), (b"Effort", b"go\r"),
+        [(b">", b"/model sonnet\r"), (b"claude-sonnet-5-6", b"/effort low\r"), (b"Effort", b"go\r"),
          (b"All done.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
     plain = last_states(out)
     check(len(reqs) == 5, "requests: %d\n%s" % (len(reqs), plain))
     parent, child = reqs[0][1], reqs[1][1]
     check("Count the files" in json.dumps(child["messages"]) and len(child["messages"]) == 1, "its own chat")
     check((child["model"], child["output_config"]) == (parent["model"], parent["output_config"])
-          == ("claude-sonnet-5-5", {"effort": "low"}), "same model and effort: %r" % child["output_config"])
+          == ("claude-sonnet-5-6", {"effort": "low"}), "same model and effort: %r" % child["output_config"])
     check("codeosx -p" in parent["system"] and "codeosx -p" not in child["system"], "who is told")
     check(re.search(r"Started\.\n\s*(\[answered [^\n]*\n\n)?\[Background job \d+ ended with exit code 0;", plain), "woken:\n" + plain)
     check("There are 3 files.\\n" in json.dumps(reqs[4][1]["messages"][-1]), "its answer:\n" + plain)
@@ -1087,18 +1109,16 @@ def pty_job_end_that_wakes_nobody():
     d = job_dir()
     out, reqs = run_pty_keys(
         [msg([job("sleep 100")], "tool_use"), msg([text("Runs.")]), msg([text("Seen.")]),
-         msg([job("sleep 1.3")], "tool_use"), msg([text("Short.")]),
-         {"status": 400, "json": {"type": "error", "error": {"type": "invalid_request_error", "message": "No."}}},
-         msg([text("End.")])],
-        [(b">", b"one\r"), (b"Runs.", b"!sleep 2; exit 6\r"), (b"code 6", b"!pkill -TERM -P $PPID sleep\r"),
+         msg([job("sleep 1.3")], "tool_use"), msg([text("Short.")]), fail("No."), msg([text("End.")])],
+        [(b">", b"one\r"), (b"Runs.", lambda p, master: subprocess.call(["pkill", "-TERM", "-P", str(p.pid), "sleep"])),
          (b"signal 15", b"two\r"), (b"Seen.", b"three\r"), (b"No.", b"four\r"), (b"End.", b"/quit\r")],
         ui_env(CODEOSX_BASH_WAIT="1"), args=(), ctty=True, settle=True)
     plain = last_states(out)
-    check(re.search(r"\n\n\[Background job \d+ ended with exit code 6; output in\s[^\n]*\]\n\n! ?pkill", plain),
+    check(re.search(r"\n\n\[Background job \d+ was killed by signal 15; output in\s[^\n]*\]\n\n> two", plain),
           "the note, then the prompt:\n" + plain)
     check(len(reqs) == 7, "no request of their own: %d\n%s" % (len(reqs), plain))
     two = json.dumps(reqs[2][1]["messages"][-1])
-    check("exit code 6" in two and "killed by signal 15" in two and two.rstrip('"]}').endswith("two"), "told: " + two)
+    check("killed by signal 15" in two and two.rstrip('"]}').endswith("two"), "told: " + two)
     four = json.dumps(reqs[6][1]["messages"][-1])
     check("ended with exit code 0" in four and four.rstrip('"]}').endswith("four"), "told again: " + four)
     shutil.rmtree(d, ignore_errors=True)
@@ -1165,17 +1185,15 @@ def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=Fal
 
 @test
 def effort_status_and_shell_commands():
-    r = Run([msg([text("one")]), msg([text("two")])], prompt=None,
-            stdin=b"/effort low\n/status\n!echo hi; exit 2\nfirst\n/effort 5\n"
-                  b"/effort nope\nsecond\n")
+    r = Run([msg([text("Saw it.")]), msg([text("one")])], prompt=None,
+            stdin=b"/effort low\n/status\n!echo hi; exit 2\n/effort 5\n/effort nope\nfirst\n")
     check(len(r.requests) == 2, "two messages", r)
     check(r.requests[0][1]["output_config"]["effort"] == "low", "low sent", r)
     check(r.requests[1][1]["output_config"]["effort"] == "max", "5 is max", r)
-    first = json.dumps(r.requests[0][1]["messages"][-1]["content"])
-    check("<user-shell-command>\\n$ echo hi; exit 2\\nhi\\n" in first
-          and first.rstrip('"]}').endswith("first"), "shell output goes first: " + first)
-    second = json.dumps(r.requests[1][1]["messages"][-1]["content"])
-    check("user-shell-command" not in second, "only with the next message: " + second)
+    said = [r.requests[i][1]["messages"][-1]["content"][-1]["text"] for i in (0, 1)]
+    check(said[0].strip() == "<user-shell-command>\n$ echo hi; exit 2\nhi\n[Exit code 2]\n</user-shell-command>",
+          "the command and its output are a message: %r" % said[0], r)
+    check(said[1] == "first", "sent once: %r" % said[1], r)
     check("Effort    low" in r.out and "Tokens    0 in" in r.out, "status", r)
     check("x Bash echo hi; exit 2  exit 2" in r.out and "| hi" in r.out, "shown as a tool", r)
     check("costs more" in r.out and "Effort is one of" in r.out, "notes", r)
@@ -1183,17 +1201,49 @@ def effort_status_and_shell_commands():
 
 
 @test
+def pty_shell_command_starts_a_turn():
+    """!COMMAND runs in the foreground, then its output is a message by itself.
+    Still running after the wait, it goes on in the background: the model is
+    told so at once, and again when it ends."""
+    out, reqs = run_pty_keys(
+        [msg([text("One file.")]), msg([text("It goes on.")]), msg([text("It failed.")])],
+        [(PROMPT, b"!echo a.txt\r"), (b"One file.", b"!echo begun; sleep 2.5; exit 6\r"),
+         (b"It failed.", b"/quit\r")], ui_env(CODEOSX_BASH_WAIT="1"), args=(), ctty=True, settle=True)
+    plain = last_states(out)
+    check(len(reqs) == 3, "three requests, not %d:\n%s" % (len(reqs), plain))
+    said = [body["messages"][-1]["content"][-1]["text"] for h, body in reqs]
+    check(said[0].strip() == "<user-shell-command>\n$ echo a.txt\na.txt\n[Exit code 0]\n</user-shell-command>", repr(said[0]))
+    check(re.search(r"\$ echo begun; [^\n]*\nbegun\n\[Still running, now as background job (\d+); output in \S+ "
+                    r"Stop it with kill -TERM -\1\. You will be woken when it ends\]\n</user", said[1]), "moved: " + repr(said[1]))
+    check(re.match(r"\[Background job \d+ ended with exit code 6; output in ", said[2])
+          and "user-shell-command" not in said[2], "its end: " + repr(said[2]))
+    check(re.search(u"\n! ?echo a.txt\n\n\u2022 Bash echo a.txt\n  \\| a.txt\n\nOne file.\n\n!", plain), "layout:\n" + plain)
+
+
+@test
+def pty_stopped_shell_command_starts_no_turn():
+    """Ctrl-C stops a !COMMAND and sends nothing; the next message takes it along."""
+    out, reqs = run_pty_keys([msg([text("Bye.")])],
+        [(PROMPT, b"!echo c; sleep 30\r"), (b"Bash echo c", b"\x03"), (b"interrupted", b"why\r"),
+         (b"Bye.", b"/quit\r")], ui_env(), args=(), ctty=True, settle=True)
+    check(len(reqs) == 1, "one request, not %d:\n%s" % (len(reqs), last_states(out)))
+    said = reqs[0][1]["messages"][-1]["content"][-1]["text"]
+    check(said == "<user-shell-command>\n$ echo c; sleep 30\nc\n[Interrupted by the user]\n</user-shell-command>\n\nwhy", repr(said))
+
+
+@test
 def pty_lines_typed_ahead_are_sent_one_by_one():
-    """Two lines typed while a command runs: each Enter sends, and the
-    second line, a !command, runs in its turn."""
+    """Two lines typed while a command runs: the command's output is sent
+    first, then each Enter sends; the second line, a !command, runs in its turn."""
     keys = [(PROMPT, b"!sleep 1\r"), (b"Bash sleep", b"one\r!echo two\r"),
-            (b"| two", b"/quit\r")]
-    out, reqs = run_pty_keys([msg([text("ok one")])], keys,
+            (b"ok two", b"/quit\r")]
+    out, reqs = run_pty_keys([msg([text("ok sleep")]), msg([text("ok one")]), msg([text("ok two")])], keys,
                              {"TERM": "xterm", "NO_COLOR": "1",
                               "LC_ALL": "en_US.UTF-8"}, args=())
-    check(len(reqs) == 1, "one message:\n" + out)
-    sent = json.dumps(reqs[0][1]["messages"][-1]["content"])
-    check(sent.rstrip('"]}').endswith("one") and "echo two" not in sent, "just one: " + sent)
+    check(len(reqs) == 3, "three messages:\n" + out)
+    sent = [body["messages"][-1]["content"][-1]["text"] for h, body in reqs]
+    check("$ sleep 1\n" in sent[0] and sent[1] == "one"
+          and "$ echo two\n" in sent[2] and "\ntwo\n" in sent[2], "in turn: %r" % sent)
     check("ok one" in out and "| two" in out, "both handled:\n" + out)
 
 
@@ -1311,12 +1361,13 @@ def last_states(out):
     return "\n".join(l.split("\r")[-1] for l in out.split("\n")).replace("\0", "")
 
 
-def shown_calls(calls, keys=((b"All done.", b"/quit\r"),), size=(60, 100)):
+def shown_calls(calls, keys=((b"All done.", b"/quit\r"),), size=(60, 100), then=()):
     """The tool calls (name, input) made one after the other in a chat, as
     the terminal shows them: colours removed, a line redrawn in place as its
-    last state. keys: typed after the reply, "All done.", to the end."""
+    last state. keys: typed after the reply, "All done.", to the end; then:
+    the replies to them."""
     script = [msg([tool(n, i, "toolu_%d" % k)], "tool_use") for k, (n, i) in enumerate(calls)]
-    script.append(msg([text("All done.")]))
+    script += [msg([text(t)]) for t in ("All done.",) + tuple(then)]
     out, reqs = run_pty_keys(script, [(PROMPT, b"go\r")] + list(keys), ui_env(), args=(), size=size, settle=True)
     return last_states(out)
 
@@ -1399,7 +1450,8 @@ def pty_long_blocks_are_cut_in_the_middle():
         ("bash", {"command": "seq 1 80; exit 3"}),
         ("write", {"filePath": "b.txt", "content": many}),
         ("write", {"filePath": "b.txt", "content": many.replace("a", "b")})],
-        [(b"All done.", b"!seq 1 52\r"), (b"| 52", b"!seq 1 51\r"), (b"| 51", b"/quit\r")])
+        [(b"All done.", b"!seq 1 52\r"), (b"Seen a.", b"!seq 1 51\r"), (b"Seen b.", b"/quit\r")],
+        then=("Seen a.", "Seen b."))
     check("Bash seq 1 21\n" + seq_rows(1, 21) + "\n" in out, "21 lines, all:\n" + out)
     check("Bash seq 1 60\n" + seq_rows(1, 5) + "  | \u2026 +40 lines\n" + seq_rows(46, 60)
           + "\n" in out, "first 5, last 15:\n" + out)
@@ -1572,10 +1624,10 @@ def pty_bang_first_is_the_shell_prompt():
     makes it ">" again, "!" at the start brings it back, Enter runs the
     command, and Up recalls it with its "!" prompt."""
     keys = [(PROMPT, b"!"), (PROMPT, b"echo hi"), (PROMPT, b"\x01"), (PROMPT, b"\x7f"),
-            (PROMPT, b"\x01!"), (PROMPT, b"\r"), (b"| hi", b"\x10"),
+            (PROMPT, b"\x01!"), (PROMPT, b"\r"), (b"Seen.", b"\x10"),
             (PROMPT, b"\x15\x7f"), (PROMPT, b"/quit\r")]
-    out, reqs = run_pty_keys([], keys, ui_env(), args=(), size=(24, 80), settle=True)
-    check(len(reqs) == 0, "nothing sent to the model")
+    out, reqs = run_pty_keys([msg([text("Seen.")])], keys, ui_env(), args=(), size=(24, 80), settle=True)
+    check(len(reqs) == 1, "sent when it had ended")
     steps = ["\r! \x1b[K", "\r! echo hi\x1b[K\r\x1b[9C", "\r! echo hi\x1b[K\r\x1b[2C",
              "\r> echo hi\x1b[K\r\x1b[2C", "\r! echo hi\x1b[K\r\x1b[2C",
              "\r! echo hi\x1b[K\r\n", "Bash echo hi", "| hi", "\r! echo hi\x1b[K\r\x1b[9C",
@@ -1657,11 +1709,11 @@ def pty_empty_reply_leaves_one_blank_line():
     """A reply with nothing in it, after a tool or a message: the blank line
     the spinner made is the one above the next prompt, and a !command after
     it gets its own."""
-    script = [msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([]), msg([])]
+    script = [msg([tool("bash", {"command": "echo hi"})], "tool_use"), msg([]), msg([]), msg([text("Seen.")])]
     keys = [(PROMPT, b"go\r"), (b"| hi", b"again\r"), (b"\r* ", b"!echo x\r"),
-            (b"| x", b"/quit\r")]
+            (b"Seen.", b"/quit\r")]
     out, reqs = run_pty_keys(script, keys, ui_env(), args=(), size=(24, 80), settle=True)
-    check(len(reqs) == 3, "three requests:\n" + repr(out))
+    check(len(reqs) == 4, "four requests:\n" + repr(out))
     plain = re.sub(r"\x1b\[[?0-9;]*[A-Za-z]", "", out)
     ends = re.findall(r"\r\* [A-Za-z ]+ [-|/\\](?: \d+s)?\r(\r?\n)?\r> ", plain)
     check(ends == ["", ""], "the prompt on the spinner's line, twice:\n" + repr(out))
@@ -1942,12 +1994,44 @@ def prompt_is_right(sub):
     size = float(m.group(3)) * (1e9 if m.group(4) == "GB" else 1e6)
     check(abs(size - v.f_blocks * v.f_frsize) <= 0.06 * size, "disk size: " + repr(env), r)
     check("%" not in s and s.rstrip().endswith("limit their use.") == bool(sub), "all filled in:\n" + s, r)
-    check(("codeosx -p" in s) == (not sub), "only the main agent is told about sub agents:\n" + s, r)
+    about = s.partition("\nHow CodeOSX works\n")[2]
+    check(sub or about.rstrip().split("\n")[-1].startswith("- You can run codeosx --help"), "last line:\n" + about, r)
+    check(("codeosx -p" in about) == ("-m with fable, opus, sonnet or haiku" in about)
+          == ("run codeosx --help" in about) == bool(about)
+          == (not sub), "only the main agent is told how CodeOSX works:\n" + s, r)
+    if about:       # the commands and options it names exist
+        h = Run([], prompt=None, args=(), stdin=b"/help\n/quit\n")
+        cmds = re.findall(r"(?<=[ ,])/[a-z]+", about)
+        check(len(cmds) == 7 and not [c for c in cmds if "\n  %s " % c not in h.out], repr(cmds), h)
+        h.cleanup()
     texts = [s.replace(env["Working directory"], "")]
     for t in r.requests[0][1]["tools"]:
         texts.append(t["description"])
         texts += re.findall(r'"description": "([^"]*)"', json.dumps(t["input_schema"]))
     check(not [x for x in texts if re.search(u"[:\u2013\u2014]", x)], "no colons or dashes: " + repr(texts), r)
+    r.cleanup()
+
+
+@test
+def system_prompt_option_shows_what_is_sent():
+    """--system-prompt needs no key and sends nothing; it prints the text of a
+    real request, and the schemas are the same JSON."""
+    r = Run([msg([text("ok")])], env={"CODEOSX_SUB_AGENT": None})
+    body = r.requests[0][1]
+
+    def same(s, run):       # but for the folder, and the free space of that moment
+        return re.sub(r"Disk space is .*", "Disk", s.replace(os.path.realpath(run.dir), "DIR"))
+
+    for sub in (None, "1"):     # also from a command: what the main agent gets
+        s = Run([], prompt=None, args=("--system-prompt",), env={"ANTHROPIC_API_KEY": None, "CODEOSX_SUB_AGENT": sub})
+        check(s.code == 0 and not s.err and not s.requests, "exit 0, nothing sent", s)
+        parts = re.split(r"(?m)^=== (.+) ===\n\n", s.out)
+        check(parts[1::2] == ["System prompt"] + ["Tool " + t["name"] for t in body["tools"]], repr(parts[1::2]), s)
+        check(same(parts[2], s) == same(body["system"], r) + "\n", "the system prompt", s)
+        for t, shown in zip(body["tools"], parts[4::2]):
+            desc, _, schema = shown.partition("\n\n")
+            check(desc == t["description"] and json.loads(schema) == t["input_schema"], t["name"], s)
+        s.cleanup()
     r.cleanup()
 
 
@@ -1969,6 +2053,59 @@ def effort_and_output_budget_settings():
     body = r.requests[0][1]
     check(body["max_tokens"] == 16000 and "stream" not in body, "16K without streaming", r)
     check(not any("eager_input_streaming" in t for t in body["tools"]), "no eager field", r)
+    r.cleanup()
+
+
+MODELS = {"fable": "claude-fable-5-2", "opus": "claude-opus-5-6",
+          "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"}
+
+
+@test
+def model_option_takes_a_name():
+    """-m NAME is the newest model of that name, with the features it has; it
+    wins over CODEOSX_MODEL, which takes the names too, and model ids."""
+    for name, id_ in MODELS.items():
+        r = Run([msg([text("ok")], model=id_)], args=("-m", name), env={"CODEOSX_MODEL": "claude-opus-4-8"})
+        h, body = r.requests[0]
+        check(r.code == 0 and body["model"] == id_, "%s: %s" % (name, body["model"]), r)
+        check(body["output_config"] == {"effort": "high"} and "context_management" in body, name, r)
+        check(("fallbacks" in body) == ("fallback" in h["anthropic-beta"]) == (name != "haiku"),
+              name + ": fallback", r)
+        check("answered by" not in r.out, name + ": no notice", r)
+        r.cleanup()
+    for args, value, want in ((("--model", "Haiku"), None, MODELS["haiku"]), ((), "sonnet", MODELS["sonnet"]),
+                              ((), "claude-opus-4-8", "claude-opus-4-8")):
+        r = Run([msg([text("ok")])], args=args, env={"CODEOSX_MODEL": value})
+        check(r.requests[0][1]["model"] == want, want, r)
+        r.cleanup()
+
+
+@test
+def model_option_refuses_other_names():
+    for bad in ("claude-opus-5-6", "opus-5", "opu", "", "-p"):
+        r = Run([msg([text("ok")])], args=("-m", bad))
+        check(r.code == 2 and not r.requests, "refused: " + repr(bad), r)
+        check(r.err == "Unknown model: %s. Use fable, opus, sonnet or haiku.\n" % bad, "says why", r)
+        r.cleanup()
+    r = Run([msg([text("ok")])], args=("-m",))
+    check(r.code == 2 and not r.requests and r.err.startswith("Unknown option: -m\n"), "no name", r)
+    r.cleanup()
+
+
+@test
+def model_command_lists_the_four():
+    r = Run([msg([text("ok")], model=MODELS["haiku"])], prompt=None, args=(), env={"CODEOSX_MODEL": None},
+            stdin=b"/model\n4\n/model Fable\n/model 5\n/model opus-5\n/model\nsonnet\n/status\n/model haiku\n/status\nhi\n/quit\n")
+    rows = re.findall(r"(?m)^  (\d)\. (\S+) +(\S+)(  \(current\))?$", r.out)
+    check(rows[:4] == [("1", "fable", MODELS["fable"], ""), ("2", "opus", MODELS["opus"], "  (current)"),
+                       ("3", "sonnet", MODELS["sonnet"], ""), ("4", "haiku", MODELS["haiku"], "")], repr(rows), r)
+    check(len(rows) == 8, "two lists of four", r)
+    check([m for m in re.findall(r"Model: (\S+)", r.out)] == [MODELS["haiku"], MODELS["fable"], "opus-5",
+                                                             MODELS["sonnet"], MODELS["haiku"]], "chosen", r)
+    check("There is no model 5 in the list." in r.out and "opus-5  (not in the list" in r.out, "others", r)
+    check(re.findall(r"(?m)^  Model     (.+)$", r.out) == [MODELS["sonnet"] + "  (server-side fallback on)", MODELS["haiku"]],
+          "/status: haiku has no fallback", r)
+    check(r.requests[0][1]["model"] == MODELS["haiku"], "sent", r)
     r.cleanup()
 
 

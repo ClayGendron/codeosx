@@ -198,3 +198,24 @@ On standard error:
 | `MESSAGE` then `Retrying in Ns (attempt N of M)...` | A failed request is being retried. |
 | `Warning: ...` | A setting or the key file was ignored. |
 | `[debug] ...` | With `--debug`. |
+
+## `--system-prompt`
+
+`codeosx --system-prompt` prints the system prompt, then each tool's
+description and input schema, under these headings:
+
+```
+=== System prompt ===
+
+You are CodeOSX, a coding agent in a terminal on a human's computer. ...
+
+=== Tool read ===
+
+Read a text file, returned with line numbers (cat -n style). ...
+
+{
+  "type": "object",
+  "properties": {
+    "filePath": {"type": "string", "description": "Path to the file or directory"},
+...
+```

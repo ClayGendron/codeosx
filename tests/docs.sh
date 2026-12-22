@@ -271,8 +271,15 @@ for entry in re.findall(r'"\d([^"\\]+)\\0"', flags):
     check("`claude-%s`" % entry in api_doc, "model claude-%s not in docs/reference/messages-api.md" % entry)
 for beta in re.findall(r'#define (?:FALLBACK|COMPACT)_BETA "([^"]+)"', agent):
     check("`%s`" % beta in api_doc, "beta %s not in docs/reference/messages-api.md" % beta)
-for model in re.findall(r'"(claude-[a-z0-9-]+)"', re.search(r"MODELS\[\] = \{(.*?)\};", read("src/repl.c"), re.S).group(1)):
-    check("`%s`" % model in interactive, "model %s not in docs/reference/interactive.md" % model)
+for model in re.findall(r'"(claude-[a-z0-9-]+)"', re.search(r"config_models\[\] = \{(.*?)\};", config, re.S).group(1)):
+    name = model.split("-")[1]
+    check("| `%s` | `%s`" % (name, model) in interactive,
+          "model %s (%s) not in docs/reference/interactive.md" % (name, model))
+    check("| `%s` | `%s` |" % (name, model) in read("docs/how-to/choose-model-and-effort.md"),
+          "model %s (%s) not in docs/how-to/choose-model-and-effort.md" % (name, model))
+    check('"%s\\0"' % model[7:] in re.sub(r'"\d', '"', flags), "model %s has no MODEL_FLAGS entry" % model)
+    for path, what in (("src/main.c", "the -m message"), ("src/strings.txt", "the -h and /help text")):
+        check(name in read(path), "model name %s not in %s (%s)" % (name, path, what))
 v = re.search(r'#define API_VERSION "([^"]+)"', read("src/api.h")).group(1)
 check("anthropic-version: %s" % v in api_doc, "API version %s not in docs/reference/messages-api.md" % v)
 v = re.search(r'#define CODEOSX_VERSION "([^"]+)"', read("src/config.h")).group(1)

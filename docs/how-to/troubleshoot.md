@@ -22,7 +22,7 @@ or, until a connection works, why the last one failed.
 
 ### `Unknown option: ARG`
 
-An argument CodeOSX does not know, or `-p` with nothing after it. Exit
+An argument CodeOSX does not know, or `-p` or `-m` with nothing after it. Exit
 status 2. See [Command line](../reference/cli.md).
 
 ### `Error: ANTHROPIC_API_KEY looks malformed (it must be one word with no spaces or control characters).`
@@ -32,11 +32,17 @@ a non-ASCII character, or is shorter than 10 or longer than 511
 characters. A key copied with a trailing newline or a quote is the
 usual cause. Set it again, or unset it to use the saved key.
 
+### `Unknown model: NAME. Use fable, opus, sonnet or haiku.`
+
+`-m` takes one of those four names, without a version. For another model,
+give its full id in `CODEOSX_MODEL` instead (see
+[Choose the model and the effort](choose-model-and-effort.md)).
+
 ### `Error: invalid CODEOSX_NAME`
 
 `CODEOSX_MODEL`, `CODEOSX_EFFORT` or `CODEOSX_API_HOST` contains a
 space or a control character, or is too long. Model names are one word,
-such as `claude-opus-5-5`.
+such as `opus` or `claude-opus-5-6`.
 
 ### `Error: CODEOSX_EFFORT must be low, medium, high, xhigh, max or default.`
 
@@ -352,12 +358,6 @@ Rephrase the request. Without
 `CODEOSX_FALLBACKS=0`, a supported model may already have handed the
 request to another model; this message means none answered. Without a
 category: `The model declined to continue with this request.`
-
-### `Stopped after N rounds of tool use (CODEOSX_MAX_ITERATIONS). Send a message to continue.`
-
-The model used tools `N` times in a row without finishing. Everything
-it did is kept. Send `continue` to let it go on, or raise
-`CODEOSX_MAX_ITERATIONS`.
 
 ### `[interrupted]`
 

@@ -42,6 +42,7 @@
 #define M_COMPACT   2
 #define M_NO_EFFORT 4
 static const char MODEL_FLAGS[] =
+    "3opus-5-6\0" "3sonnet-5-6\0"
     "3opus-5-5\0" "3fable-5-2\0" "3mythos-5-2\0" "3fable-5-1\0" "3mythos-5-1\0"
     "3opus-5\0" "3sonnet-5-5\0" "2fable-5\0" "2mythos-5\0" "2sonnet-5\0"
     "2haiku-5-5\0" "2opus-4-8\0" "2opus-4-7\0" "2opus-4-6\0" "2sonnet-4-6\0"
@@ -192,10 +193,70 @@ static char *build_system_prompt(int sub_agent)
     if (p != NULL) {
         snprintf(p, PROMPT_MAX, str_get(S_PROMPT), os, fact[0], fact[1], fact[2], fact[3],
                  fact[4], cwd, date);
-        /* A sub agent is not told how to start more of them */
-        if (!sub_agent) strcat(p, str_get(S_SUB_AGENT));
+        /* For a sub agent nobody types commands, and it should not start more of them */
+        if (!sub_agent) strcat(p, str_get(S_ABOUT));
     }
     return p;
+}
+
+/* JSON text s with line breaks; what holds no other object or list stays on one line. */
+static void json_lines(strbuf_t *sb, const char *s)
+{
+    int depth = 0;
+    int flat = 0;
+    int quoted = 0;
+
+    for (; *s != '\0'; s++) {
+        if (!quoted && !flat && (*s == '}' || *s == ']')) {
+            strbuf_appendf(sb, "\n%*s", 2 * --depth, "");
+        }
+        strbuf_append(sb, s, 1);
+        if (quoted) {
+            if (*s == '\\') strbuf_append(sb, ++s, 1);
+            else quoted = *s != '"';
+        } else if (*s == '"') {
+            quoted = 1;
+        } else if (*s == '{' || *s == '[') {
+            flat = strchr("}]", s[1 + strcspn(s + 1, "{}[]")]) != NULL;
+            if (!flat) strbuf_appendf(sb, "\n%*s", 2 * ++depth, "");
+        } else if (*s == '}' || *s == ']') {
+            flat = 0;
+        } else if (*s == ',' && !flat) {
+            strbuf_appendf(sb, "\n%*s", 2 * depth, "");
+        } else if (*s == ',' || *s == ':') {
+            strbuf_appends(sb, " ");
+        }
+    }
+    strbuf_appends(sb, "\n");
+}
+
+int agent_show_prompt(void)
+{
+    char *p = build_system_prompt(0);
+    cJSON *tools = registry_tools_json();
+    cJSON *t;
+    strbuf_t sb;
+    int rc = p != NULL && tools != NULL ? 0 : -1;
+
+    if (rc == 0) {
+        printf("%s=== System prompt ===%s\n\n", term_c(C_BOLD), term_c(C_RESET));
+        term_wrap(stdout, p, 0);
+        cJSON_ArrayForEach(t, tools) {
+            printf("\n%s=== Tool %s ===%s\n\n", term_c(C_BOLD), json_str(t, "name"),
+                   term_c(C_RESET));
+            free(p);
+            p = cJSON_PrintUnformatted(cJSON_GetObjectItem(t, "input_schema"));
+            strbuf_init(&sb);
+            strbuf_appendf(&sb, "%s\n\n", json_str(t, "description"));
+            if (p != NULL) json_lines(&sb, p);
+            if (p == NULL || sb.oom) rc = -1;
+            else term_wrap(stdout, sb.data, 0);
+            strbuf_free(&sb);
+        }
+    }
+    free(p);
+    cJSON_Delete(tools);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -262,6 +323,22 @@ static void transcript_truncate(transcript_t *t, int keep)
     if (t->compact_from >= t->n) {
         t->compact_from = 0;    /* rolled back; any older block is ahead of it */
     }
+}
+
+/*
+ * The API ignores everything before a compaction block, so free it. Only when
+ * no rollback can reach back past it: between turns, or once a tool has run.
+ */
+static void transcript_forget(transcript_t *t)
+{
+    int n = t->compact_from;
+    int i;
+
+    if (n == 0) return;
+    for (i = 0; i < n; i++) free(t->msgs[i].json);
+    memmove(t->msgs, t->msgs + n, sizeof(transcript_msg_t) * (t->n - n));
+    t->n -= n;
+    t->compact_from = 0;
 }
 
 /* 1 if block b has this "type". */
@@ -708,24 +785,13 @@ int agent_run(agent_t *ag, const char *user_text)
     int mark;
     int tools_ran = 0;
     int refused = 0;
-    int iter;
     int rc;
     int flags;
     int stop;
-    int n;
 
     ag->error[0] = '\0';
     util_clear_interrupt();
-    /*
-     * The API ignores everything before a compaction block, so free it. Done
-     * between turns only, where no rollback can reach back past it.
-     */
-    if ((n = t->compact_from) > 0) {
-        for (iter = 0; iter < n; iter++) free(t->msgs[iter].json);
-        memmove(t->msgs, t->msgs + n, sizeof(transcript_msg_t) * (t->n - n));
-        t->n -= n;
-        t->compact_from = 0;
-    }
+    transcript_forget(t);
     mark = t->n;                /* where the turn starts, for the rollback */
     free(t->undo_json);
     t->undo_json = NULL;
@@ -736,7 +802,8 @@ int agent_run(agent_t *ag, const char *user_text)
     ag->forgot = 0;
     tool_display_reset();       /* the user's message is above */
 
-    for (iter = 0; iter < ag->config->max_iterations; iter++) {
+    for (;;) {                  /* until the model is done, or Ctrl-C */
+        if (tools_ran && transcript_last_is_user(t)) transcript_forget(t);
         /* A blank line below the user's message, or the tool calls */
         spinner_start(NULL);
         rc = call_api(ag, &resp, &flags);
@@ -812,11 +879,6 @@ int agent_run(agent_t *ag, const char *user_text)
             return util_interrupted() ? AGENT_INTERRUPTED : AGENT_OK;
         }
     }
-
-    snprintf(ag->error, sizeof(ag->error),
-             "Stopped after %d rounds of tool use (CODEOSX_MAX_ITERATIONS). "
-             "Send a message to continue.", ag->config->max_iterations);
-    return AGENT_ERR;
 
 fail:
     /*

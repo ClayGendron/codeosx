@@ -38,7 +38,7 @@ typedef struct {
     int cap;
     int compact_from;       /* newest message holding a compaction block:
                                requests start there; older ones are freed
-                               at the next turn */
+                               as soon as no rollback can need them */
     char *undo_json;        /* last message before this turn merged into it */
 } transcript_t;
 
@@ -57,6 +57,12 @@ typedef struct {
 } agent_t;
 
 int agent_init(agent_t *ag, config_t *config);
+
+/*
+ * --system-prompt: print the system prompt and the tools as they would be
+ * sent from here (the schemas with line breaks). -1 if out of memory.
+ */
+int agent_show_prompt(void);
 
 /* Send one user message and work until the model is done. */
 int agent_run(agent_t *ag, const char *user_text);

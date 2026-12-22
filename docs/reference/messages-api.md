@@ -28,7 +28,7 @@ sent with the conversation in the middle:
 | `model` | `CODEOSX_MODEL` or `/model` |
 | `max_tokens` | `CODEOSX_MAX_TOKENS` |
 | `output_config.effort` | `CODEOSX_EFFORT` or `/effort`; left out for `default` and for models that take no effort |
-| `system` | The system prompt (`PROMPT` in `src/strings.txt`), with the operating system, the computer's model identifier, processor, memory and disk space, the working directory and the date filled in at startup |
+| `system` | The system prompt (`PROMPT` in `src/strings.txt`), with the operating system, the computer's model identifier, processor, memory and disk space, the working directory and the date filled in at startup. Then, except for a [sub agent](tools.md#sub-agents), how CodeOSX works (`ABOUT`): what you see of its work, the commands and keys you can use, that nothing is saved, where the settings are, and how to start a sub agent. `codeosx --system-prompt` prints it |
 | `tools` | The five tools, each with `eager_input_streaming: true` when streaming |
 | `messages` | The conversation, every message exactly as the API returned it or as CodeOSX first wrote it |
 | `cache_control` | `{"type": "ephemeral"}`: prompt caching of everything up to the last message |
@@ -50,6 +50,8 @@ other id is sent as given, with effort and without the betas.
 
 | Model id | Effort | Server-side fallback | Compaction |
 |---|---|---|---|
+| `claude-opus-5-6` | yes | yes | yes |
+| `claude-sonnet-5-6` | yes | yes | yes |
 | `claude-opus-5-5` | yes | yes | yes |
 | `claude-fable-5-2` | yes | yes | yes |
 | `claude-mythos-5-2` | yes | yes | yes |
@@ -74,9 +76,11 @@ other id is sent as given, with effort and without the betas.
 | `claude-sonnet-4-2` and ids starting with it | no | no | no |
 | ids starting with `claude-3` | no | no | no |
 
-`/model` offers the first five in its list: `claude-opus-5-5`,
-`claude-fable-5-2`, `claude-mythos-5-2`, `claude-sonnet-5-5` and
-`claude-haiku-5-5`.
+The newest of each family has a name, for `/model`, `-m` and
+`CODEOSX_MODEL` (`config_models` in `src/config.c`): `fable` is
+`claude-fable-5-2`, `opus` is `claude-opus-5-6`, `sonnet` is
+`claude-sonnet-5-6` and `haiku` is `claude-haiku-5-5`. The request
+always holds the full id.
 
 ## Responses
 
@@ -96,7 +100,8 @@ other id is sent as given, with effort and without the betas.
   `The model declined to continue with this request (safety category:
   CATEGORY).`
 - A reply holding a `compaction` block becomes the start of every later
-  request; older messages are freed between turns.
+  request; older messages are freed.
+- A turn has no limit on tool calls: requests go on until a reply has none.
 - Usage is added up for `/status`, including the compaction pass.
 
 ## Retries

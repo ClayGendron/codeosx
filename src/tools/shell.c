@@ -245,10 +245,8 @@ static volatile pid_t g_group[MAX_JOBS + 1];
 static volatile pid_t g_copier[MAX_JOBS];   /* writes its output to the file; 0: gone */
 static char g_job_path[MAX_JOBS][48];   /* that file; it stays when the job has ended */
 static int g_job_next = 0;              /* the slot unused for longest */
-static char g_job_mine[MAX_JOBS];       /* started by the user */
 static strbuf_t g_job_news;             /* ended, and nobody told yet */
 static int g_job_wake = 0;              /* ...and worth a turn */
-int shell_by_user = 0;
 int shell_wakes = 0;
 
 /*
@@ -326,7 +324,7 @@ static void jobs_reap(void) {
         g_job[i] = 0;
         /* The last lines are in the file when the copier is gone */
         if (g_copier[i] != 0 && wait_exit(g_copier[i], &copied, EXIT_DRAIN_MS)) g_copier[i] = 0;
-        if (!g_job_mine[i] && !(WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM)) g_job_wake = 1;
+        if (!(WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM)) g_job_wake = 1;
         strbuf_appendf(&g_job_news, WIFSIGNALED(st)
                        ? "%s[Background job %ld was killed by signal %d; output in %s]"
                        : "%s[Background job %ld ended with exit code %d; output in %s]",
@@ -404,11 +402,10 @@ static int make_job(pid_t pid, int in_fd, strbuf_t *sb) {
     g_job_next = i + 1;
     g_copier[i] = copier;
     g_job[i] = g_group[i] = pid;
-    g_job_mine[i] = (char)shell_by_user;
     if (sb->len > 0 && sb->data[sb->len - 1] != '\n') strbuf_appends(sb, "\n");
     strbuf_appendf(sb, "[Still running, now as background job %ld; output in %s. "
                    "Stop it with kill -TERM -%ld%s]", (long)pid, path, (long)pid,
-                   shell_wakes && !shell_by_user ? ". You will be woken when it ends" : "");
+                   shell_wakes ? ". You will be woken when it ends" : "");
     return 1;
 }
 
