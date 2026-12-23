@@ -10,7 +10,7 @@
 | M3 Get small | **Done.** 2026-12-13: BearSSL removed (HTTPS through the system's TLS, else pqpipe). `make` on arm64: 123,544 bytes; `make release` slices: arm64 123,968, x86_64 111,640. Every single-architecture build must stay under 128 KB (128,000 bytes), checked by `make size`, `make release` and CI. Logo and syntax highlighting kept (decision 2). |
 | M4 Modern API client | **Done.** Retries, caching, server-side fallback, compaction, effort, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
 | M5 Every Mac | **Started.** Mac OS X 10.7.5 on an Intel iMac (last on 2026-12-22): builds with clang 4.1 and llvm-gcc 4.2, 64-bit and i386, and with `OLD=1`, and both Python suites pass on all of them. Nothing has run yet on the other versions from 10.0 to 10.15, on PowerPC or with GCC 2.95. |
-| M6 Ship v0.1.0 | **Started.** The tree is version 0.1.0, and a pushed tag makes the release (`.github/workflows/release.yml`), for macOS 27 on Apple silicon only. Not tagged yet, no `SECURITY.md`. |
+| M6 Ship v0.1.0 | **Released** on 2026-12-22, for macOS 27 on Apple silicon; other Macs build from source. A pushed tag makes a release (`.github/workflows/release.yml`). Still no `SECURITY.md`. |
 | M7 Side quests | Not started. "The 128K Club" is moot: the default build already fits. "A kinder clock error" is partly done (`the system clock is wrong: set the correct date and time`). |
 
 Open, in rough order:
@@ -23,7 +23,6 @@ Open, in rough order:
   `docs/explanation/security.md` is a start).
 - Publish the documentation at codeosx.dev/docs.
 - Let `codeosx --upgrade` follow releases instead of `main` once there are any.
-- Release v0.1.0 (M6): push the tag, see `docs/how-to/maintain-release.md`.
 
 ### Performance phase
 
