@@ -236,6 +236,7 @@ class SSEMock(e2e.Mock):
             if opt.get("cut_at") is not None and k >= opt["cut_at"]:
                 return self._done(t_req, t_first)
             if opt.get("stall_at") is not None and k == opt["stall_at"]:
+                STALLS[0] += 1
                 if opt.get("stall_ping"):
                     # Silence except a ping every second (long thinking).
                     end = time.time() + opt.get("stall", 0)
@@ -269,6 +270,24 @@ class SSEMock(e2e.Mock):
 
     def _done(self, t_req, t_first):
         self.times.append((t_req, t_first, time.time()))
+
+
+STALLS = [0]        # replies that have come to their stall_at
+
+
+def stalled(n, keys):
+    """For run_pty_keys: these keys once the n-th reply from now has come to its
+    stall, and CodeOSX has had time to read it: the longer the reply took, the
+    slower the machine."""
+    n += STALLS[0]
+
+    def go(p, master):
+        t0 = time.time()
+        while time.time() < t0 + 20 and STALLS[0] < n:
+            time.sleep(0.02)
+        time.sleep(0.3 + 2 * (time.time() - t0))
+        os.write(master, keys)
+    return go
 
 
 def install():

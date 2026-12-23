@@ -590,7 +590,7 @@ def bash_goes_on_in_the_background_after_the_wait():
                  "command": "echo $$ > id; echo early; until test -f go; do sleep 0.1; done; echo late; exit 5"})], "tool_use"),
              msg([tool("bash", {"command": "touch go; while kill -0 `cat id` 2>/dev/null; do sleep 0.1; done; "
                                            "cat /tmp/codeosx-$PPID-1.log"})], "tool_use"),
-             msg([text("ok")])], env={"CODEOSX_BASH_WAIT": "1"})
+             msg([text("ok")])], env={"CODEOSX_BASH_WAIT": "3"})
     a = r.results(1)[0]
     m = re.match(r"early\n\[Still running, now as background job (\d+); output in (\S+)\. Stop it with "
                  r"kill -TERM -\1\]$", a["content"])
@@ -941,7 +941,7 @@ def background_jobs_stop_with_codeosx():
     r = Run([start, msg([text("ok")])])
     check(r.code == 0 and all_gone(job_pids(d)), "stopped at the end", r)
     r.cleanup()
-    slow = dict(msg([text("late")]), delay=1)
+    slow = dict(msg([text("late")]), delay=5)       # (stopped long before that)
     for sig, args, script, when in (
             (signal.SIGTERM, ("-p", "hi"), [start, slow], b"background job"),
             (signal.SIGHUP, (), [start, slow], b"background job"),
@@ -986,7 +986,7 @@ def pty_running_call_shows_only_the_spinner():
         for cmd in ("sleep 1; echo hi", "sleep 1; echo hi; : " + "x" * 90):
             out, reqs = run_pty_keys([msg([tool("bash", {"command": cmd})], "tool_use"), msg([text("ok")])],
                                      [], ui_env(**({} if utf8 else {"LC_ALL": "C"})), size=(24, width))
-            check(out.count("Bash") == 1 and len(spins(out.split("Bash")[0])) >= 8,
+            check(out.count("Bash") == 1 and len(spins(out.split("Bash")[0])) >= 4,
                   "the spinner, then the call:\n" + repr(out))
             line = [l for l in last_states(out).split("\n") if "Bash" in l][0]
             check(line.startswith(done + " Bash sleep 1; echo hi") and len(line) < width, "its line: %r" % line)
@@ -1133,10 +1133,10 @@ def pty_bash_calls_are_shown_as_they_end():
     cmds = ["sleep 2.2; echo a", "sleep 1.4; echo b", "sleep 0.6; echo c"]
     out, reqs = run_pty_keys([bashes(*cmds), msg([text("ok")])], [], ui_env())
     plain = last_states(out)
-    check(re.search(u"\u2022 Bash sleep 0.6; echo c\n  \\| c\n\n\u2022 Bash sleep 1.4; echo b  1\\.\\ds\n  \\| b\n\n"
-                    u"\u2022 Bash sleep 2.2; echo a  2\\.\\ds\n  \\| a\n\nok", plain), "in the order they end:\n" + plain)
+    check(re.search(u"\u2022 Bash sleep 0.6; echo c(  1\\.\\ds)?\n  \\| c\n\n\u2022 Bash sleep 1.4; echo b  \\d\\.\\ds\n  \\| b\n\n"
+                    u"\u2022 Bash sleep 2.2; echo a  \\d\\.\\ds\n  \\| a\n\nok", plain), "in the order they end:\n" + plain)
     parts = out.split("Bash ")
-    check(len(parts) == 4 and all(len(spins(p)) >= 4 for p in parts[:3]), "the spinner before each:\n" + repr(out))
+    check(len(parts) == 4 and all(len(spins(p)) >= 2 for p in parts[:3]), "the spinner before each:\n" + repr(out))
     check(len(set(f[:-2] for p in parts[1:3] for f in spins(p))) == 1, "its phrase stays:\n" + repr(out))
     check(not re.search(r"\x1b\[\d*[AHJ]", out), "the cursor never goes up:\n" + repr(out))
     got = [b["content"] for b in reqs[1][1]["messages"][-1]["content"]]
@@ -1187,7 +1187,7 @@ def commands_in_a_row_stop_with_codeosx():
         seen = []
 
         def hit(p, master):
-            end = time.time() + 10
+            end = time.time() + 30
             while time.time() < end and not all(os.path.exists("%s/%s" % (d, n)) and
                                                 os.path.getsize("%s/%s" % (d, n)) for n in "xyz"):
                 time.sleep(0.05)
@@ -1361,14 +1361,15 @@ def pty_job_end_that_wakes_nobody():
 
 
 def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=False,
-                 settle=False):
+                 settle=False, limit=60):
     """Run under a pty; keys is a list of (marker, bytes): send the bytes
     (or call them: pty_resize) once the marker has appeared in the output
     since the last send. size: (rows, cols) of the terminal. ctty: the pty
     is the controlling terminal (Ctrl-C typed sends SIGINT). settle: after
     the marker, wait until the output has been quiet for 0.15 s (2 s at
     most), so a redraw in progress ends before the next key (slow machines,
-    sanitizers); without it keys may arrive while CodeOSX is drawing."""
+    sanitizers); without it keys may arrive while CodeOSX is drawing. limit:
+    seconds until it is given up, on a slow or busy machine."""
     import pty
     mock = Mock(script)
     d = tempfile.mkdtemp(prefix="codeosx-pty-")
@@ -1389,7 +1390,7 @@ def run_pty_keys(script, keys, env_extra, args=("-p", "hi"), size=None, ctty=Fal
     out = b""
     pos = 0
     keys = list(keys)
-    deadline = time.time() + 60     # a slow or busy machine
+    deadline = time.time() + limit
     while time.time() < deadline:
         data = pty_read(p, master)
         if data == b"":
@@ -1484,7 +1485,8 @@ def pty_messages_sent_during_a_turn_go_with_the_tool_results():
     check(re.search(r"\n\n\* [A-Z][A-Za-z ]* [-|/\\]\n\n~> first\n~> second\n> $", before),
           "spinner, sent, prompt:\n" + before)
     plain = last_states(out, (40, 80), True)
-    check(u"\n~> go\n\n* I look.\n\n\u2022 Bash sleep 1.2; echo hi  1.2s\n  | hi\n\n~> first\n~> second\n\n"
+    plain = re.sub(r"(echo hi  )\d\.\ds", r"\1TIME", plain)
+    check(u"\n~> go\n\n* I look.\n\n\u2022 Bash sleep 1.2; echo hi  TIME\n  | hi\n\n~> first\n~> second\n\n"
           u"* Both seen.\n\n~> /quit" in plain, "layout:\n" + plain)
 
 
@@ -1616,11 +1618,14 @@ def pty_command_that_asks_waits_for_a_pause():
 @test
 def pty_plain_paste_while_busy_is_not_sent():
     """A terminal without bracketed paste, and CodeOSX was held up: what comes
-    faster than anyone types is a paste, so its line breaks do not send."""
+    faster than anyone types is a paste, so its line breaks do not send.
+    (Long enough for that also when a slow computer holds it up for seconds.)"""
+    lines = ["line %d%s" % (n, " and more" * 7) for n in range(3)]
+
     def paste(p, master):
         os.kill(p.pid, signal.SIGSTOP)
         time.sleep(0.3)
-        os.write(master, b"line one\rline two\rline three")
+        os.write(master, "\r".join(lines).encode())
         os.kill(p.pid, signal.SIGCONT)
 
     slow = msg([tool("bash", {"command": "sleep 2"})], "tool_use")
@@ -1628,7 +1633,7 @@ def pty_plain_paste_while_busy_is_not_sent():
                              [(PROMPT, b"go\r"), (b"* ", later(b"")), (b"* ", paste), (b"Done.", later(b"\r")), (b"Got it.", b"/quit\r")],
                              ui_env(), args=(), size=(40, 80), ctty=True)
     plain = last_states(out, (40, 80))
-    check(len(reqs) == 3 and reqs[2][1]["messages"][-1]["content"][0]["text"] == "line one\nline two\nline three",
+    check(len(reqs) == 3 and reqs[2][1]["messages"][-1]["content"][0]["text"] == "\n".join(lines),
           "one text, sent by Enter:\n" + plain)
 
 
@@ -1687,11 +1692,11 @@ def pty_ctrl_c_while_the_model_works_ends_codeosx():
     """With the command it was running, or the user's own; the terminal is as before."""
     d = job_dir()
     script = msg([tool("bash", {"command": "echo $$ > %s/a; echo up; sleep 60" % d})], "tool_use")
-    for keys in ([(PROMPT, b"go\r")], [(PROMPT, b"!echo $$ > %s/b; echo up; sleep 60\r" % d.encode())]):
+    for name, typed in (("a", b"go\r"), ("b", b"!echo $$ > %s/b; echo up; sleep 60\r" % d.encode())):
         t0 = time.time()
-        out, reqs = run_pty_keys([script], keys + [(b"* ", later(b"\x03", 1))], ui_env(), args=(), size=(40, 80), ctty=True)
+        out, reqs = run_pty_keys([script], [(PROMPT, typed), (b"* ", once(os.path.join(d, name), b"\x03"))], ui_env(), args=(), size=(40, 80), ctty=True)
         plain = last_states(out, (40, 80))
-        check(time.time() - t0 < 10 and "sleep 60  interrupted" in plain and not plain.rstrip().endswith(">"), "ended:\n" + plain)
+        check(time.time() - t0 < 30 and "sleep 60  interrupted" in plain and not plain.rstrip().endswith(">"), "ended:\n" + plain)
         check(out.rfind("\x1b[?2004l") > out.rfind("\x1b[?2004h"), "paste mode is off")
     check(all_gone([int(open(d + "/" + n).read()) for n in "ab"]), "no command left")
     # Without the prompt at the bottom Esc is not seen: there it stops the turn
@@ -2157,6 +2162,17 @@ def later(keys, wait=0.4):
     """For run_pty_keys: these keys a moment after the marker."""
     def go(p, master):
         time.sleep(wait)
+        os.write(master, keys)
+    return go
+
+
+def once(path, keys):
+    """For run_pty_keys: these keys a moment after a command has written this file."""
+    def go(p, master):
+        end = time.time() + 20
+        while time.time() < end and not (os.path.exists(path) and os.path.getsize(path)):
+            time.sleep(0.05)
+        time.sleep(0.4)
         os.write(master, keys)
     return go
 

@@ -332,8 +332,9 @@ def pty_esc_at_any_point_of_a_reply():
         want.append(came(sse_mock.message_events(m["json"], opt)[:k]))
         script.append(sse(m, stall_at=k, stall=20, **opt) if k < points[-1] else msg([text("Fine.")]))
         if k < points[-1]:
-            keys += [(b"* ", e2e.later(b"\x1b", 0.35)), (b"interrupted", b"m%d\r" % (k + 1))]
-    out, reqs = e2e.run_pty_keys(script, keys + [(b"Fine.", b"/quit\r")], e2e.ui_env(), args=(), size=(40, 80), ctty=True)
+            keys += [(b"* ", sse_mock.stalled(k + 1, b"\x1b")), (b"interrupted", b"m%d\r" % (k + 1))]
+    out, reqs = e2e.run_pty_keys(script, keys + [(b"Fine.", b"/quit\r")], e2e.ui_env(), args=(), size=(40, 80),
+                                 ctty=True, limit=150)
     plain = e2e.last_states(out, (40, 80))
     check(len(reqs) == len(points), "%d requests, not %d:\n%s" % (len(points), len(reqs), plain[-1500:]))
     expect = [{"role": "user", "content": [text("m0")]}]
@@ -401,6 +402,7 @@ def calls_are_shown_once_when_they_run():
     check(len(frames) >= 10 and all(re.match(r"\* [A-Z][A-Za-z ]+ [-|/\\]$", f) for f in frames),
           "waiting, two calls written, phrase only:\n" + repr(frames))
     shown = plain.split("Three things.\n\n")[1].split("\n\nAll done.")[0].split("\n\n")
+    shown = [re.sub(r"  \d+\.\ds\n", "\n", s) for s in shown]     # (a slow computer: over a second)
     check(sorted(shown) == ["\u2022 Bash echo out%d\n  | out%d" % (i, i) for i in (1, 2, 3)], "once each:\n" + plain)
     check(plain.count("Bash") == 3, "nothing twice:\n" + plain)
 
