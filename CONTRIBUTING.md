@@ -61,7 +61,7 @@ Other maintainer guides: [add a tool](docs/how-to/maintain-add-a-tool.md),
 
 See [docs/how-to/maintain-release.md](docs/how-to/maintain-release.md). In short:
 
-1. `scripts/bump_version.sh X.Y.Z` (the version lives only in `src/config.h`).
-2. Update `CHANGELOG.md` and the version in the docs examples.
-3. `make release` on a Mac with Xcode for the universal binary; commit, then `make dist` for
-   the source tarball of `HEAD`.
+1. `scripts/bump_version.sh X.Y.Z`, and a section for that version in `CHANGELOG.md`.
+2. Commit, push, and wait for CI.
+3. `git tag vX.Y.Z && git push origin vX.Y.Z`. GitHub checks, builds and publishes it, for Apple
+   silicon and macOS 27 only.

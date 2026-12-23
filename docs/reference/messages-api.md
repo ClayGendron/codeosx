@@ -11,7 +11,7 @@ Host: api.anthropic.com
 Content-Length: N
 Content-Type: application/json
 anthropic-version: 2026-10-21
-User-Agent: codeosx/0.1.0-dev
+User-Agent: codeosx/0.1.0
 anthropic-beta: BETAS              (only when a beta is used, see below)
 x-api-key: KEY
 ```

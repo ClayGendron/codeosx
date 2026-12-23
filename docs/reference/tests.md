@@ -72,13 +72,14 @@ See [fuzz/README.md](../../fuzz/README.md).
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every push and pull request:
+`.github/workflows/ci.yml` runs on every push and pull request, and
+before every [release](../how-to/maintain-release.md):
 
 | Job | Steps |
 |---|---|
 | `linux` (gcc and clang) | `make CFLAGS=-Werror`, `make size`, `make test`, then `make SANITIZE=1` and `make test` again. |
 | `fuzz` | Fuzz targets with clang and libFuzzer: `make fuzz-check`, then `make fuzz-run` for 60 seconds per target; then the portable driver with gcc. |
-| `macos` | `make CFLAGS=-Werror`, `make test`, `make release`, and a check that each slice is under 128,000 bytes. |
+| `macos` | On macOS 27 and Apple silicon: `make release CFLAGS=-Werror`, then `make test` with that program, which the run keeps. |
 
 ## Known problems
 

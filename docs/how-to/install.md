@@ -18,7 +18,7 @@ $ git clone https://github.com/ClayGendron/codeosx
 $ cd codeosx
 $ make
 $ ./build/codeosx -v
-codeosx 0.1.0-dev
+codeosx 0.1.0
 ```
 
 `make` takes a few seconds and builds for the Mac you are on. Then
@@ -43,22 +43,17 @@ afterwards.
 HTTPS works out of the box through Network.framework. Next:
 [set up your API key](set-up-api-key.md).
 
-### One binary for every current Mac
+### Without a compiler
 
-With Xcode installed, `make release` builds a universal binary: arm64
-for macOS 11 and later, and x86_64 for macOS 10.13 and later.
+[Releases](https://github.com/ClayGendron/codeosx/releases) have a
+built program for Macs with Apple silicon and macOS 27, and say how to
+install it.
 
-```
-$ make release
-```
-
-The result is `build/codeosx`, plus the two single-architecture files
-`build/codeosx-arm64` and `build/codeosx-x86_64`.
-
-### A binary downloaded from somewhere else
+### A program downloaded with a browser
 
 macOS quarantines files downloaded with a browser, and Gatekeeper then
-refuses to run an unsigned program. Remove the quarantine:
+refuses to run a program that Apple has not notarised. Remove the
+quarantine:
 
 ```
 $ xattr -d com.apple.quarantine codeosx
@@ -140,7 +135,7 @@ $ codeosx --upgrade
 Downloading...
 Building...
 Installed /usr/local/bin/codeosx
-This is now codeosx 0.1.0-dev.
+This is now codeosx 0.1.0.
 ```
 
 It first checks that a C compiler, `make`, `tar` and `gzip` are there
@@ -151,8 +146,8 @@ started. If that folder belongs to an administrator, as
 fails, your installed program stays as it was. A CodeOSX that is
 running goes on with the old version until you start it again.
 
-- There are no releases yet, so the newest source is the `main` branch,
-  and the version number may not change.
+- The newest source is the `main` branch, which can be ahead of the
+  latest release, so the version number may not change.
 - The download uses the same HTTPS as CodeOSX itself, so it also works
   on an old Mac with pqpipe. Your API key is not sent.
 - `CC=gcc codeosx --upgrade` builds with another compiler. `OLD=1` and

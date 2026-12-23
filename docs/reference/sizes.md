@@ -9,8 +9,9 @@ current tree, except where a line gives another date.
 | Build | Bytes |
 |---|---|
 | `make` on Apple silicon (arm64) | 123,720 |
-| `make release`, arm64 slice (macOS 11 and later) | 123,424 |
-| `make release`, x86_64 slice (macOS 10.13 and later) | 123,208 |
+| `make release` (arm64, macOS 27) | 123,720 |
+| arm64 for macOS 11 and later | 123,424 |
+| x86_64 for macOS 10.13 and later | 123,208 |
 | `make CC=gcc-16` on Apple silicon (Homebrew GCC) | 121,896 |
 | Linux arm64, GCC 13.3 (Ubuntu 24.04) | 122,336 |
 | Linux arm64, clang 18.1 (Ubuntu 24.04), 13 December | 102,160 |
@@ -19,7 +20,7 @@ current tree, except where a line gives another date.
 | The same for i386 (`CC='clang -arch i386'`) | 124,492 |
 | Limit for every single-architecture build | under 128,000 (128 KB) |
 
-The x86_64 slice carries both Network.framework and
+The x86_64 build carries both Network.framework and
 SecureTransport code. The Linux figures were measured in an Ubuntu
 24.04 container with `make`. Of the old Mac toolchains only
 Xcode 4.6 has been measured. Its other compiler, `CC=gcc` (GCC 4.2 on LLVM),

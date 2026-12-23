@@ -296,8 +296,10 @@ for model in re.findall(r'"(claude-[a-z0-9-]+)"', re.search(r"config_models\[\] 
 v = re.search(r'#define API_VERSION "([^"]+)"', read("src/api.h")).group(1)
 check("anthropic-version: %s" % v in api_doc, "API version %s not in docs/reference/messages-api.md" % v)
 v = re.search(r'#define CODEOSX_VERSION "([^"]+)"', read("src/config.h")).group(1)
-for doc in ("docs/reference/cli.md", "docs/reference/interactive.md", "docs/tutorials/first-session.md"):
-    check(v in read(doc), "%s does not show version %s" % (doc, v))
+for doc, shown in (("reference/cli.md", "`codeosx %s`"), ("reference/interactive.md", "Version   %s\n"),
+                   ("reference/messages-api.md", "codeosx/%s\n"), ("how-to/install.md", "\ncodeosx %s\n"),
+                   ("tutorials/first-session.md", "\ncodeosx %s\n")):
+    check(shown % v in read("docs/" + doc), "docs/%s does not show version %s: run scripts/bump_version.sh" % (doc, v))
 
 # ---------------------------------------------------------------- strpack
 for ext in ("c", "h"):

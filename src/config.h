@@ -7,7 +7,7 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-#define CODEOSX_VERSION "0.1.0-dev"
+#define CODEOSX_VERSION "0.1.0"
 
 #define MAX_API_KEY_LEN 512
 #define MAX_HOST_LEN 256

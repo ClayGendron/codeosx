@@ -1,0 +1,47 @@
+name: release
+
+# Pushing a tag vX.Y.Z makes a release (docs/how-to/maintain-release.md): the
+# checks of ci.yml, then the program that they built and tested goes to GitHub.
+# Started by hand (Run workflow) it does everything but the last step.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version, and CHANGELOG.md says what is new
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
+          sh scripts/release_notes.sh $tag | tee -a "$GITHUB_STEP_SUMMARY"
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum -c *.sha256)
+          sh scripts/release_notes.sh "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "CodeOSX ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md release/*

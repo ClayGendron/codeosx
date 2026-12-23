@@ -3083,6 +3083,7 @@ def pty_screens_of_commands():
              "  Input                7,000     $0.03\n  Cache writes        12,200     $0.06\n"
              "  Cache reads        118,400     $0.02\n  Output               2,740     $0.05\n"
              "  Total              140,340     $0.17\n\n")
+    version = subprocess.check_output([BINARY, "-v"]).decode().split()[1]
     status = "\n  Model     opus (claude-opus-5-6)\n  Effort    high\n  Cost      $0.17 (see /cost)\n  Folder    /"
     keys = [b"/model\r", (b"Enter keeps opus): ", b"\r"), b"hi\r", b"/cost\r", b"/status\r", b"/model\r", b"/frob\r"]
     for cols, notes in ((80, [
@@ -3103,7 +3104,7 @@ def pty_screens_of_commands():
         s = screens(cols, keys, [reply])
         check(s[0] == models + notes[0], "/model at %d:\n%s" % (cols, s[0]))
         check(s[2] == table + notes[1], "/cost at %d:\n%s" % (cols, s[2]))
-        check(s[3].startswith(status) and s[3].endswith("\n  Version   0.1.0-dev"), "/status at %d:\n%s" % (cols, s[3]))
+        check(s[3].startswith(status) and s[3].endswith("\n  Version   " + version), "/status at %d:\n%s" % (cols, s[3]))
         check(s[4] == "\nModel: opus (claude-opus-5-6)\n" + notes[2], "/model in a chat at %d:\n%s" % (cols, s[4]))
         check(s[5] == "\n" + notes[3], "unknown at %d:\n%s" % (cols, s[5]))
 

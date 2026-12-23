@@ -13,8 +13,8 @@ not accept is left out.
 | `install` | Builds, then copies `build/codeosx` to `PREFIX/bin/codeosx`, by default `/usr/local/bin/codeosx` (`sudo make install`). The new file takes the place of the old one in one step (`scripts/install.sh`), so a CodeOSX that is running goes on undisturbed. |
 | `test` | Builds, then runs the docs check (`tests/docs.sh`) and the offline tests (`tests/run.sh`). Needs Python 3; no network or API key. See [Tests](tests.md). |
 | `test-docs` | Builds, then runs only the docs check. |
-| `size` | Prints the binary's size and segments. Fails when a single-architecture binary is 128,000 bytes (128 KB) or more. A universal binary is not checked here (`release` checks each slice). |
-| `release` | macOS only, needs Xcode's clang. Cleans, builds `build/codeosx-arm64` (macOS 11.0 and later) and `build/codeosx-x86_64` (10.13 and later), joins them with `lipo` into the universal `build/codeosx`, removes the objects, and fails if either slice is 128,000 bytes or more. |
+| `size` | Prints the binary's size and segments. Fails when a single-architecture binary is 128,000 bytes (128 KB) or more. A universal binary is not checked. |
+| `release` | What a release has, for Apple silicon and macOS 27 (`RELEASE_MACOS` in the `Makefile`); needs the SDK of that macOS. Cleans, builds `build/codeosx`, fails if it is 128,000 bytes or more, and packs it with the license into `build/codeosx-VERSION-macos-arm64.tar.gz`, with its SHA-256 sum beside it. See [Make a release](../how-to/maintain-release.md). |
 | `dist` | `git archive` of the committed `HEAD` (not the working tree) into `build/codeosx-VERSION.tar.gz`. |
 | `fuzz` | Builds the fuzz targets into `build/fuzz/`, with AddressSanitizer and UBSan where the compiler has them. Test code only. |
 | `fuzz-run` | Runs each fuzz target for `FUZZ_SECONDS`; stops at the first crash. |

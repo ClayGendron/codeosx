@@ -20,6 +20,25 @@
 
 ---
 
+## 2026-12-22: A tag makes the release, and it has one program
+
+**Decision**: Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: the tag must be the version in
+`src/config.h` and have a section in `CHANGELOG.md`, then all of CI runs, and the program that its `macos`
+job built and tested is published with its SHA-256 sum. It is built for Apple silicon and the newest
+macOS (27) only. `make release` builds the same on any Mac with that SDK.
+**Rationale**: The Mac on which a program is built should be able to test it, and GitHub's newest is an
+Apple silicon one. Everyone else can build CodeOSX in seconds, which it is made for. What is published is
+the file that passed the tests, not a second build of it.
+**Alternatives Considered**: The universal binary (arm64 from macOS 11, x86_64 from 10.13) that
+`make release` built before: twice the size, and half of it was never run; a release on every push to
+`main`; notarising, which needs a paid Apple account and its keys at GitHub.
+**Trade-offs**: Intel Macs and macOS 26 and earlier have no download. The program is ad-hoc signed, so a
+copy downloaded with a browser is quarantined; the release says to use `curl`. `--upgrade` still follows
+`main` (below).
+**Status**: Active
+
+---
+
 ## 2026-12-22: `codeosx --upgrade` builds the newest source from GitHub
 
 **Decision**: `--upgrade` runs a short shell script from the packed strings. It checks for `make`, `tar`
@@ -31,7 +50,7 @@ CodeOSX downloads the source itself because the `curl` of an old Mac cannot reac
 can, through pqpipe. What comes after the download is in the source, not in the program, so it costs no
 bytes and can be mended without an upgrade.
 **Alternatives Considered**: `curl | sh` (see above, and it does not know where the program is); a
-download of release binaries (there are none, and nothing for old Macs is planned); `git pull` in the
+download of release binaries (there will be none for old Macs); `git pull` in the
 clone (it may be gone, or hold changes); a look for updates at start (a request nobody asked for).
 **Trade-offs**: It trusts the `main` branch and HTTPS; nothing is signed. The version number does not
 tell two builds of `main` apart. About 700 bytes of code and 550 of packed strings.
@@ -426,7 +445,8 @@ Markdown fuzz targets, and a sanitizer build.
 2026-12-21 `read`, `write`, `edit`, `bash`, `ask`); keep the
 logo animation (later: the logo is printed once, without animation, so output stays
 append-only) and syntax highlighting; claim Mac OS X 10.0 via build-from-source, with official
-binaries for modern Macs only (universal arm64 + x86_64); stay on BearSSL TLS 1.2 (superseded
+binaries for modern Macs only (universal arm64 + x86_64; since 2026-12-22 Apple silicon with the
+newest macOS only); stay on BearSSL TLS 1.2 (superseded
 2026-12-13: system TLS, else pqpipe); drop SQLite
 without rewriting git history; no session persistence.
 **Rationale**: Smallest tool surface that still covers reading, writing, editing, searching (via

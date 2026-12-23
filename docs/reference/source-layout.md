@@ -44,10 +44,10 @@ code. Every file builds with GCC 2.95 through current clang.
 |---|---|
 | `tests/` | `docs.sh`, `run.sh`, `e2e.py`, `test_stream.py`, `sse_mock.py` (see [Tests](tests.md)). |
 | `fuzz/` | Fuzz targets, the portable driver, seed corpora and dictionaries (see [fuzz/README.md](../../fuzz/README.md)). |
-| `scripts/` | `install.sh` (for `make install` and the next one), `upgrade.sh` (the second half of `codeosx --upgrade`, run from the source it downloaded), `strpack.py` (string packer), `bump_version.sh` (sets the version), `bench_spawn.c` (the fork/vfork measurement behind a decision). |
+| `scripts/` | `install.sh` (for `make install` and the next one), `upgrade.sh` (the second half of `codeosx --upgrade`, run from the source it downloaded), `strpack.py` (string packer), `bump_version.sh` (sets the version), `release_notes.sh` (the text of a GitHub release), `bench_spawn.c` (the fork/vfork measurement behind a decision). |
 | `docs/` | This documentation. |
 | `Documentation/` | The decision log and the architecture review. |
-| `.github/workflows/ci.yml` | Continuous integration (see [Tests](tests.md#continuous-integration)). |
+| `.github/workflows/` | `ci.yml`, continuous integration (see [Tests](tests.md#continuous-integration)), and `release.yml` (see [Make a release](../how-to/maintain-release.md)). |
 
 ## How a turn flows
 

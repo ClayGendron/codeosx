@@ -58,15 +58,15 @@ In rough order of what has worked:
 5. Measure on an old Mac too, if you have one. A compiler from 2012 makes
    other choices than today's: the build there was 9 KB larger without
    anyone noticing.
-6. Check both slices of `make release` too, on a machine with Xcode.
-   They target older systems, so the linker lays them out differently
-   from a plain `make`.
+6. A build for an older macOS is laid out differently by the linker. To
+   check one, pass `-mmacosx-version-min=11.0` in both `CFLAGS` and
+   `LDFLAGS`.
 
 On arm64 the file grows in steps: code and constants fill 16 KB pages,
 and the file jumps by 16 KB when `__TEXT` needs one page more than its
 98,304 bytes, which is over the limit. The file size does not show how
 close that is. Add up the sections of `__TEXT` in `size -m`, plus about
-1.6 KB of headers. On 21 December 2026 the release had 10 KB left there,
+1.6 KB of headers. On 21 December 2026 a build for macOS 11 had 10 KB left there,
 and 5 KB in the page of `__DATA`. The build with Homebrew's GCC is much
 closer: under 100 bytes on 22 December 2026, so check it too.
 

@@ -2,7 +2,9 @@ name: ci
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:        # release.yml
 
 jobs:
   linux:
@@ -51,25 +53,19 @@ jobs:
           name: fuzz-artifacts
           path: build/fuzz/artifacts/
 
+  # The newest macOS that GitHub has, on Apple silicon: what is released.
   macos:
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
-      - name: Build (warnings are errors)
-        run: make -j4 CFLAGS=-Werror
-      - name: Offline tests
+      - name: Build the release (warnings are errors, under 128 KB)
+        run: |
+          sw_vers
+          make release CFLAGS=-Werror
+      - name: Offline tests of that program
         run: make test
-      - name: Universal release binary
-        run: |
-          make release
-          lipo -info build/codeosx
-          ls -l build/codeosx
-      - name: Size gate (each slice under 128 KB)
-        run: |
-          for f in build/codeosx-arm64 build/codeosx-x86_64; do
-            size=$(stat -f %z $f); echo "$f: $size bytes"; test "$size" -lt 128000
-          done
       - uses: actions/upload-artifact@v4
         with:
-          name: codeosx-macos-universal
-          path: build/codeosx
+          name: release
+          path: build/codeosx-*-macos-arm64.tar.gz*
+          if-no-files-found: error

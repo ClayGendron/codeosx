@@ -3,9 +3,9 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] - 0.1.0-dev
+## [0.1.0] - 2026-12-22
 
-Nothing has been released yet. This is the state of the tree.
+The first release.
 
 ### Tools
 - Five tools: `read`, `write`, `edit`, `bash`, `ask` (called `read_file`, `write_file`,
@@ -188,7 +188,9 @@ Nothing has been released yet. This is the state of the tree.
   On Mac OS X 10.7 `make` gives 124,644 bytes again (it had grown to 132,836).
 - Fixed a crash in i386 builds with Xcode 4's GCC when a file is overwritten with more than 800
   changed lines: the compiler gets a sum in the diff wrong, so the code now avoids it.
-- `make OLD=1`, `make release` (universal), `make SANITIZE=1`, `make dist`, `make SYSTLS=0`
+- A tag `vX.Y.Z` makes a GitHub release: the checks of CI, then the program that they built and
+  tested, for macOS 27 on Apple silicon (`make release`). All other Macs build from source.
+- `make OLD=1`, `make release`, `make SANITIZE=1`, `make dist`, `make SYSTLS=0`
   (pqpipe only), `make NW=0` (SecureTransport only).
 - Fuzz targets (`make fuzz`, `make fuzz-run`; libFuzzer in CI, a portable driver elsewhere) for
   SSE, stream reassembly, HTTP parsing, cJSON printing, the Markdown renderer and sanitiser, UTF-8
@@ -207,7 +209,7 @@ Nothing has been released yet. This is the state of the tree.
   `/help`, commands, environment variables and defaults, make targets, every user-visible
   message, links); `make test-docs` runs it alone. The README is a short front page.
 - Offline end-to-end tests against a scripted mock API, plus pty tests; CI on Linux (gcc, clang,
-  sanitizers) and macOS (universal build).
+  sanitizers) and macOS 27.
 
 ### Performance
 - Each message is serialised to JSON once and the request is sent as pieces: over a 40-turn

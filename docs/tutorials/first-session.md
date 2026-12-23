@@ -16,7 +16,7 @@ $ git clone https://github.com/ClayGendron/codeosx
 $ cd codeosx
 $ make
 $ ./build/codeosx -v
-codeosx 0.1.0-dev
+codeosx 0.1.0
 ```
 
 `make` prints one line per source file and finishes in a few seconds.
@@ -71,7 +71,7 @@ Then it shows its banner and a `>` prompt:
 / /___/ /_/ / /_/ /  __/ /_/ /___/ /   |
 \____/\____/\__,_/\___/\____//____/_/|_|
 
-A terminal AI agent for Mac OS X (v0.1.0-dev)
+A terminal AI agent for Mac OS X (v0.1.0)
 Type /help for commands
 
 > 
@@ -130,7 +130,7 @@ Type `/status`:
   Folder    /Users/you/hello
   API key   /Users/you/.codeosx/api_key
   TLS       system, TLS 1.3 (Network.framework)
-  Version   0.1.0-dev
+  Version   0.1.0
 ```
 
 This shows the model, what the session has cost so far (`/cost` shows

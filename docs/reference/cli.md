@@ -65,7 +65,7 @@ anything after them is ignored.
 | `--upgrade` | Check that a C compiler, `make`, `tar` and `gzip` are there and work, download the newest source from GitHub (the `main` branch), build it, and put it in the place of the program you started. Asks for your password (`sudo`) if only an administrator can write there. If a step fails, the installed program stays as it was. Needs no API key and sends none. See [Upgrade CodeOSX](../how-to/install.md#upgrade-codeosx). |
 | `--download` | The part of `--upgrade` that downloads: write the newest source, a `.tar.gz`, to standard output. |
 | `--debug` | Write request sizes, stream statistics, token usage and tool result sizes to standard error, as lines starting `[debug]`. The API key is never printed. |
-| `-v`, `--version` | Print `codeosx 0.1.0-dev` and exit. |
+| `-v`, `--version` | Print `codeosx 0.1.0` and exit. |
 | `-h`, `--help` | Print the usage text above and exit. |
 | `-y`, `--yes` | Accepted and ignored: tools always run without asking. The option is kept so older scripts still run. |
 

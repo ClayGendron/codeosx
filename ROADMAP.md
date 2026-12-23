@@ -10,7 +10,7 @@
 | M3 Get small | **Done.** 2026-12-13: BearSSL removed (HTTPS through the system's TLS, else pqpipe). `make` on arm64: 123,544 bytes; `make release` slices: arm64 123,968, x86_64 111,640. Every single-architecture build must stay under 128 KB (128,000 bytes), checked by `make size`, `make release` and CI. Logo and syntax highlighting kept (decision 2). |
 | M4 Modern API client | **Done.** Retries, caching, server-side fallback, compaction, effort, `-p`, SSE streaming. No `--resume`: sessions are deliberately not persisted. |
 | M5 Every Mac | **Started.** Mac OS X 10.7.5 on an Intel iMac (last on 2026-12-22): builds with clang 4.1 and llvm-gcc 4.2, 64-bit and i386, and with `OLD=1`, and both Python suites pass on all of them. Nothing has run yet on the other versions from 10.0 to 10.15, on PowerPC or with GCC 2.95. |
-| M6 Ship v0.1.0 | **Not started.** No release, no `SECURITY.md`. |
+| M6 Ship v0.1.0 | **Started.** The tree is version 0.1.0, and a pushed tag makes the release (`.github/workflows/release.yml`), for macOS 27 on Apple silicon only. Not tagged yet, no `SECURITY.md`. |
 | M7 Side quests | Not started. "The 128K Club" is moot: the default build already fits. "A kinder clock error" is partly done (`the system clock is wrong: set the correct date and time`). |
 
 Open, in rough order:
@@ -23,7 +23,7 @@ Open, in rough order:
   `docs/explanation/security.md` is a start).
 - Publish the documentation at codeosx.dev/docs.
 - Let `codeosx --upgrade` follow releases instead of `main` once there are any.
-- Release v0.1.0 (M6), following `docs/how-to/maintain-release.md`.
+- Release v0.1.0 (M6): push the tag, see `docs/how-to/maintain-release.md`.
 
 ### Performance phase
 
@@ -404,8 +404,8 @@ Each milestone is shippable on its own and ends with green CI.
   i386 and x86_64, and current macOS on arm64.
 
 ### M6: Ship v0.1.0
-- GitHub Release with per-arch tarballs, SHA-256 sums, and install instructions (including the
-  Gatekeeper quarantine note for modern macOS).
+- GitHub Release with a tarball for macOS 27 on Apple silicon, its SHA-256 sum, and install
+  instructions (including the Gatekeeper quarantine note).
 - `SECURITY.md` with an honest threat model: the agent runs commands as you, approval is the
   boundary, and prompt injection from files you read is possible. *(Approval is gone; see
   `docs/explanation/security.md`.)*
@@ -441,7 +441,7 @@ that still targets it, then `lipo` the slices together.
 
 | Slice | Toolchain | Deployment target | Where it builds |
 |---|---|---|---|
-| arm64 | Current Xcode / clang | macOS 11.0 (the arm64 floor) | GitHub Actions `macos-latest` |
+| arm64 | Current Xcode / clang | macOS 11.0 (the arm64 floor) | GitHub Actions `xcode-27` |
 | x86_64 (modern) | Current Xcode / clang | 10.13 (accepted with a warning by Xcode 26; Xcode 27 reportedly moves to 12.0, so pin the Xcode version) | GitHub Actions |
 | x86_64 + i386 (legacy) | Xcode 3.2.6 on Snow Leopard, 10.4u/10.5 SDK | 10.4 (i386) / 10.5 (x86_64) | Snow Leopard VM, manual or a self-hosted runner |
 | ppc (G3/G4/G5) | Xcode 3.2.6 or 2.5 (GCC 4.0) on Leopard/Tiger | 10.4 (or 10.3.9 with GCC 3.3) | Real PPC hardware or QEMU `mac99` |
@@ -483,8 +483,8 @@ Rules that keep this matrix working:
 2. **TUI:** keep the logo animation and syntax highlighting. They stay, and are skipped
    automatically when output is not a terminal. *(The logo is now static.)*
 3. **Oldest OS:** claim Mac OS X 10.0. The code is written so it compiles on the machine itself
-   (`make OLD=1` with the native cc); official release binaries target modern Macs only
-   (universal arm64 macOS 11+ and x86_64 10.13+, `make release`).
+   (`make OLD=1` with the native cc); official release binaries target modern Macs only. *(Since
+   2026-12-22 only Apple silicon with the newest macOS, `make release`.)*
 4. **TLS:** stay on BearSSL (TLS 1.2). *Superseded 2026-12-13: the system's TLS, else pqpipe.*
 5. **SQLite:** dropped from the tree; git history is **not** rewritten.
 6. **Sessions:** no persistence. Nothing is written to disk about the conversation.

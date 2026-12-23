@@ -1,7 +1,13 @@
 # Make a release
 
-No version of CodeOSX has been released yet; the tree is
-`0.1.0-dev`. These are the steps the Makefile and scripts support.
+A release is a tag. Pushing `vX.Y.Z` to GitHub starts
+`.github/workflows/release.yml`, which checks that the tag is the
+version of the tree, runs all of CI, and publishes the program that CI
+built and tested.
+
+It has one program, for Apple silicon and macOS 27. Every other Mac
+builds CodeOSX from source, which GitHub adds to each release as
+`Source code (tar.gz)`.
 
 ## 1. Check the tree
 
@@ -16,63 +22,57 @@ and, if you can, start the binary on the oldest Mac you have.
 
 ## 2. Set the version
 
-The version lives in one place, `CODEOSX_VERSION` in `src/config.h`:
-
 ```
-$ scripts/bump_version.sh 0.1.0
-version is now 0.1.0 (src/config.h); add a CHANGELOG entry
+$ scripts/bump_version.sh X.Y.Z
 ```
 
-In `CHANGELOG.md`, rename `[Unreleased] - 0.1.0-dev` to the version and
-date, and start a new `[Unreleased]` section above it.
+It changes `CODEOSX_VERSION` in `src/config.h`, the one place where the
+version lives, and the examples in the docs.
 
-The docs check looks for the version in
-[docs/reference/cli.md](../reference/cli.md),
-[docs/reference/interactive.md](../reference/interactive.md) and
-[docs/tutorials/first-session.md](../tutorials/first-session.md);
-update the examples there.
-
-## 3. Build the macOS binary
-
-On a Mac with Xcode (the release needs both the arm64 and x86_64 SDKs):
+In `CHANGELOG.md`, give the changes a heading with the version and the
+date: `## [X.Y.Z] - 2026-12-22`. The release shows that section, after
+how to install the program. To see the text:
 
 ```
-$ make release
+$ scripts/release_notes.sh
 ```
 
-It builds `build/codeosx-arm64` (macOS 11 and later),
-`build/codeosx-x86_64` (macOS 10.13 and later) and the universal
-`build/codeosx`, and fails if either slice is 128,000 bytes or more.
-It runs `make clean` first and removes the objects afterwards.
+## 3. Try it
 
-The binary is ad-hoc signed only (arm64 must be signed to run). It is
-not notarised: a copy downloaded with a browser needs
-`xattr -d com.apple.quarantine` (see
-[Install](install.md#a-binary-downloaded-from-somewhere-else)).
+Commit, push to `main`, and wait until CI is green. Its `macos` job
+runs `make release` and keeps the result, so what will be released can
+be downloaded from the run (`release`, under Artifacts).
 
-## 4. Build the source tarball
+For a rehearsal of the release itself, start the `release` workflow by
+hand, on GitHub or with `gh workflow run release.yml`. It does
+everything but publish.
 
-Commit (and tag, if you like) first: `make dist` packs `HEAD`, not the
-working tree.
+## 4. Release it
 
 ```
-$ git commit -am "Release 0.1.0"
-$ git tag v0.1.0
-$ make dist
+$ git tag vX.Y.Z
+$ git push origin vX.Y.Z
 ```
 
-The result is `build/codeosx-0.1.0.tar.gz`.
+Some ten minutes later the release is at
+<https://github.com/ClayGendron/codeosx/releases>, with
+`codeosx-X.Y.Z-macos-arm64.tar.gz` and its SHA-256 sum. If a check
+fails, nothing is published. Delete the tag (`git push --delete origin
+vX.Y.Z`, `git tag -d vX.Y.Z`), mend what failed, and tag again.
 
-The tarball is what owners of old Macs download and copy over (see
-[Install](install.md#a-powerpc-or-intel-mac-with-mac-os-x-100-to-108)).
-It contains the generated `src/strpack.c`, so building it needs no
-Python.
+## What to know
 
-`codeosx --upgrade` does not use the tag or the tarball: it builds the
-`main` branch (`SOURCE` in `src/api.c`). Whatever is pushed to
-`main` is what people get, so keep its checks green.
-
-## 5. After the release
-
-Set the next development version (`scripts/bump_version.sh 0.2.0-dev`)
-and update the version in the docs examples again.
+- The program is ad-hoc signed only (arm64 must be signed to run). It
+  is not notarised: a copy downloaded with a browser needs `xattr -d
+  com.apple.quarantine` (see
+  [Install](install.md#a-program-downloaded-with-a-browser)). `curl`
+  sets no quarantine, so the release tells people to use that.
+- `codeosx --upgrade` does not use releases: it builds the `main`
+  branch (`SOURCE` in `src/api.c`). Whatever is pushed to `main` is
+  what people get, so keep its checks green.
+- For a new macOS, change `RELEASE_MACOS` in the `Makefile` and
+  `runs-on` of the `macos` job in `.github/workflows/ci.yml`.
+- `make dist` packs the committed `HEAD` as a source tarball
+  (`build/codeosx-X.Y.Z.tar.gz`), to copy to an old Mac without a
+  release. It contains the generated `src/strpack.c`, so building it
+  needs no Python.

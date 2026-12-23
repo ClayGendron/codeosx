@@ -11,7 +11,8 @@
 #                        Mac OS X 10.0/10.1, whose SDKs lack SecureTransport
 #   make NW=0            macOS: SecureTransport only, no Network.framework
 #   make NOPIE=1         Linux only: non-PIE executable (no load-time relocations)
-#   make release         macOS universal binary (arm64 + x86_64), needs Xcode
+#   make release         what is released: Apple silicon and the newest macOS,
+#                        build/codeosx-VERSION-macos-arm64.tar.gz
 #   make test            docs check, then offline tests (no network, no API key)
 #   make test-docs       docs check only: docs/ against the code (tests/docs.sh)
 #   make fuzz            fuzz targets in build/fuzz/ (test code; see fuzz/README.md)
@@ -117,7 +118,7 @@ ifndef SANITIZE
 GC_LD   += $(if $(call cc_flag,-ftrampoline-impl=heap),$(call ld_flag,-nodefaultlibs -lSystem))
 endif
 # System functions are looked up at start, not at their first call: for a
-# target before macOS 12 (make release) that saves about 1.8 KB of stubs.
+# target before macOS 12 that saves about 1.8 KB of stubs.
 # For a later one it saves nothing and the linker warns, so it is left out.
 GC_LD   += $(if $(call ld_flag,$(LDFLAGS) -Wl$(comma)-fatal_warnings \
                -Wl$(comma)-bind_at_load),-Wl$(comma)-bind_at_load)
@@ -219,18 +220,21 @@ size: $(TARGET)
 	 n=`wc -c < $(TARGET)`; if [ $$n -ge $(SIZE_LIMIT) ]; then \
 	     echo "$(TARGET): $$n bytes, over the $(SIZE_LIMIT)-byte limit"; exit 1; fi
 
-# Universal build for modern Macs: arm64 (macOS 11+) and x86_64 (10.13+).
+# What is released: one program, for Apple silicon and the newest macOS. Every
+# other Mac builds from source. (docs/how-to/maintain-release.md)
+RELEASE_MACOS := 27.0
+RELEASE_FLAGS := -arch arm64 -mmacosx-version-min=$(RELEASE_MACOS)
+RELEASE       := codeosx-$(VERSION)-macos-arm64
+
 release:
 	$(MAKE) clean
-	$(MAKE) CFLAGS="-arch arm64 -mmacosx-version-min=11.0" LDFLAGS="-arch arm64 -mmacosx-version-min=11.0" TARGET=build/codeosx-arm64
-	rm -rf build/obj
-	$(MAKE) CFLAGS="-arch x86_64 -mmacosx-version-min=10.13" LDFLAGS="-arch x86_64 -mmacosx-version-min=10.13" TARGET=build/codeosx-x86_64
-	lipo -create -output build/codeosx build/codeosx-arm64 build/codeosx-x86_64
-	@# The objects are x86_64 now; drop them so a plain make starts clean.
-	rm -rf build/obj
-	@ls -l build/codeosx build/codeosx-arm64 build/codeosx-x86_64
-	@for f in build/codeosx-arm64 build/codeosx-x86_64; do n=`wc -c < $$f`; \
-	     if [ $$n -ge $(SIZE_LIMIT) ]; then echo "$$f: $$n bytes, over the limit"; exit 1; fi; done
+	$(MAKE) CFLAGS="$(RELEASE_FLAGS) $(CFLAGS)" LDFLAGS="$(RELEASE_FLAGS) $(LDFLAGS)"
+	$(MAKE) size
+	mkdir build/$(RELEASE)
+	cp build/codeosx LICENSE build/$(RELEASE)
+	cd build && COPYFILE_DISABLE=1 tar czf $(RELEASE).tar.gz $(RELEASE)
+	cd build && shasum -a 256 $(RELEASE).tar.gz > $(RELEASE).tar.gz.sha256
+	@cat build/$(RELEASE).tar.gz.sha256
 
 test: $(TARGET)
 	@sh tests/docs.sh $(TARGET)

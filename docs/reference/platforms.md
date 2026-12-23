@@ -9,7 +9,7 @@ CodeOSX is written for every Mac OS X and macOS release from 10.0
 | Platform | Status |
 |---|---|
 | macOS 26.5, Apple silicon, Apple clang 17 | Built and tested: `make`, `make test`, the real API through Network.framework and through pqpipe. |
-| macOS (GitHub's `macos-latest`), Apple clang | Built with `-Werror` and tested in CI; `make release` builds the universal binary. |
+| macOS 27, Apple silicon (GitHub's `xcode-27`), Apple clang | Built with `-Werror` and tested in CI. The program of a release is this one. |
 | Linux (Ubuntu, GCC and clang) | Built with `-Werror`, tested, tested under ASan/UBSan, and fuzzed in CI. HTTPS through pqpipe only. |
 | Mac OS X 10.7.5, Intel (Core 2 Duo), Apple clang 4.1 and llvm-gcc 4.2 | Built as x86_64 and as i386 with both, and as i386 with `OLD=1`, all with `-Werror`; the offline test suites pass on each (2026-12-22, with Python 2.7 through a small adapter that is not in the tree). `make` uses clang for x86_64; the llvm-gcc and i386 builds are over the [size limit](sizes.md#binary). See the [known problems](tests.md#known-problems). |
 | The other versions from 10.0 to 10.15, and PowerPC | Not yet run. The code and the Makefile are written for them, as below. |
@@ -48,8 +48,8 @@ See [HTTPS providers](https.md).
 
 | System | Command |
 |---|---|
-| macOS 11 and later | `make` (or `make release` for a universal binary) |
-| macOS 10.13 and later, Intel | `make`, or the x86_64 slice of `make release` |
+| macOS 11 and later | `make`, or a [release](https://github.com/ClayGendron/codeosx/releases) for macOS 27 on Apple silicon |
+| macOS 10.13 and later, Intel | `make` |
 | Mac OS X 10.4 to 10.12 | `make` |
 | Mac OS X 10.2 and 10.3 (GCC 3.x) | `make OLD=1` |
 | Mac OS X 10.0 and 10.1 (GCC 2.95) | `make OLD=1 SYSTLS=0` |

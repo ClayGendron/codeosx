@@ -115,7 +115,7 @@ The prices are built in; those of every model CodeOSX knows are in
   Folder    /Users/you/project
   API key   ANTHROPIC_API_KEY
   TLS       system, TLS 1.3 (Network.framework)
-  Version   0.1.0-dev
+  Version   0.1.0
 ```
 
 - `Effort` is `default` when none is sent, with `(not sent: this model
